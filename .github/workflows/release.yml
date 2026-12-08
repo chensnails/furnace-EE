@@ -152,4 +152,12 @@ jobs:
           generate_release_notes: true
           body: |
             唯一客户端资源：`furnace-clinet_${{ needs.check.outputs.version }}_x64.exe`（桌面端）。
-            收集端不提供可执行文件，请在服务器部署目录用 Docker Compose 从源码构建并运行：`docker compose -f docker/compose.yaml up -d --build`。
+            收集端通过 Docker Compose 从源码部署：
+
+            ```bash
+            git clone https://github.com/chensnails/furnace-EE.git
+            cd furnace-EE
+            docker compose -f docker/compose.yaml up -d --build
+            ```
+
+            已部署时，在源码目录执行 `git pull --ff-only`，然后执行 `docker compose -f docker/compose.yaml up -d --build`。

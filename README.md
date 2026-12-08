@@ -147,11 +147,21 @@ Dashboard 的设备详情会把最新快照中的完整配置分区展示：系�
 
 ### Docker Compose 部署（唯一方式）
 
-服务器目录已提供多阶段 Docker 构建和 Compose 配置，镜像内从源码编译服务端，数据库、配置文件与 WAL 文件会持久化到命名卷。
+在已安装 Git、Docker 和 Docker Compose 的服务器上，执行以下命令下载源码并启动服务。数据库、配置文件与 WAL 文件会持久化到命名卷。
 
-```powershell
+```bash
+git clone https://github.com/chensnails/furnace-EE.git
+cd furnace-EE
 docker compose -f docker/compose.yaml up -d --build
 docker compose -f docker/compose.yaml logs furnace-server
+```
+
+以后升级时，在 `furnace-EE` 目录执行：
+
+```bash
+git pull --ff-only
+docker compose -f docker/compose.yaml up -d --build
+docker compose -f docker/compose.yaml ps
 ```
 
 无需 `.env`：首次启动会在卷内自动生成客户端上传令牌和管理端账号密码，并打印到日志。查看完整配置可执行 `docker compose -f docker/compose.yaml exec furnace-server cat /data/furnace-server.json`。需要固定令牌或密码时，把 `docker/.env.example` 复制为仓库根目录的 `.env`（Compose 从执行目录读取），按注释取消对应行并填写即可覆盖自动生成值。

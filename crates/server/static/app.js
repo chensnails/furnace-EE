@@ -232,7 +232,7 @@
   function onServerUpdateClick() {
     if (serverUpdateInfo?.update_available) {
       if (serverUpdateInfo.method === "docker-compose" || serverUpdateInfo.supported === false) {
-        showToast(serverUpdateInfo.command || "请在服务器部署目录执行 docker compose -f docker/compose.yaml up -d --build");
+        showToast(serverUpdateInfo.command || "在服务器源码目录执行：\ngit pull --ff-only\ndocker compose -f docker/compose.yaml up -d --build");
         return;
       }
       void installServerUpdate();
