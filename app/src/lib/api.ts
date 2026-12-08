@@ -341,7 +341,7 @@ export interface AgentStatus {
 
 export interface AppInfo {
   version: string;
-  /** 当前派生版项目主页,如 https://github.com/chensnails/furnace */
+  /** 当前派生版项目主页,如 https://github.com/chensnails/furnace-EE */
   repository: string;
   /** 历史记录存放目录 */
   data_dir: string | null;

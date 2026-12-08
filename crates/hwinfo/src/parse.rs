@@ -81,7 +81,40 @@ pub fn clean_serial(s: &str) -> Option<String> {
     Some(value)
 }
 
-/// CPU 厂商:WMI 和 CPUID 给的都是 `AuthenticAMD` / `GenuineIntel` 这种。
+/// 常见整机和主板厂商使用中文名称，未知厂商保留原文。
+pub fn manufacturer(raw: &str) -> Option<String> {
+    let value = clean(raw)?;
+    let name = match value.to_ascii_lowercase().as_str() {
+        "lenovo" | "lenovo group limited" => "\u{8054}\u{60f3} (Lenovo)",
+        "dell inc." | "dell inc" | "dell" => "\u{6234}\u{5c14} (Dell)",
+        "hp" | "hp inc." | "hewlett-packard" => "\u{60e0}\u{666e} (HP)",
+        "asus" | "asustek computer inc." => "\u{534e}\u{7855} (ASUS)",
+        "gigabyte technology co., ltd." | "gigabyte" => "\u{6280}\u{5609} (GIGABYTE)",
+        "micro-star international co., ltd." | "msi" => "\u{5fae}\u{661f} (MSI)",
+        "huawei" | "huawei technologies co., ltd." => "\u{534e}\u{4e3a} (Huawei)",
+        "samsung" | "samsung electronics co., ltd." => "\u{4e09}\u{661f} (Samsung)",
+        _ => return Some(value),
+    };
+    Some(name.to_string())
+}
+
+#[cfg(test)]
+mod manufacturer_tests {
+    use super::manufacturer;
+
+    #[test]
+    fn known_and_unknown_names() {
+        assert_eq!(manufacturer("LENOVO").as_deref(), Some("联想 (Lenovo)"));
+        assert_eq!(manufacturer("Dell Inc.").as_deref(), Some("戴尔 (Dell)"));
+        assert_eq!(
+            manufacturer("Unknown Vendor").as_deref(),
+            Some("Unknown Vendor")
+        );
+        assert_eq!(manufacturer("Unknown"), None);
+    }
+}
+
+/// CPU ???? WMI ? CPUID?
 pub fn cpu_vendor(raw: &str) -> Option<String> {
     let v = clean(raw)?;
     Some(

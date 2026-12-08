@@ -21,6 +21,7 @@ pub struct ClientSummary {
     pub manufacturer: Option<String>,
     pub model: Option<String>,
     pub os_name: Option<String>,
+    pub app_version: Option<String>,
     pub first_seen: String,
     pub last_seen: String,
     pub snapshot_count: i64,
@@ -546,7 +547,8 @@ pub fn clients(connection: &Connection) -> Result<Vec<ClientSummary>, ApiError> 
                  WHERE s.client_id = c.client_id AND s.changes_json NOT IN ('[]', ''))
                     AS part_change_versions,
                 t.received_at, t.payload_json,
-                c.ip_addresses, c.mac_addresses, c.note
+                c.ip_addresses, c.mac_addresses, c.note,
+                (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1)
          FROM clients c
          LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
          WHERE c.deleted_at IS NULL
@@ -554,6 +556,101 @@ pub fn clients(connection: &Connection) -> Result<Vec<ClientSummary>, ApiError> 
     )?;
     let rows = statement.query_map([], client_from_row)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(ApiError::from)
+}
+
+/// 搜索全部快照，仅返回匹配的设备编号，并区分最新快照和历史快照。
+#[derive(Debug, Default, Serialize)]
+pub struct SnapshotSearch {
+    pub latest_ids: BTreeSet<String>,
+    pub historical_ids: BTreeSet<String>,
+}
+
+pub fn search_snapshot_clients(
+    connection: &Connection,
+    query: &str,
+) -> Result<SnapshotSearch, ApiError> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Ok(SnapshotSearch::default());
+    }
+    let compact = compact_search(&query);
+    let mut statement = connection.prepare(
+        "SELECT c.client_id, s.payload_json, s.id =
+         (SELECT id FROM snapshots WHERE client_id = c.client_id ORDER BY id DESC LIMIT 1)
+         FROM clients c JOIN snapshots s ON s.client_id = c.client_id
+         WHERE c.deleted_at IS NULL",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
+    })?;
+    let mut result = SnapshotSearch::default();
+    for row in rows {
+        let (id, text, latest) = row?;
+        let Ok(payload) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let matches = |value: &Value| {
+            value.as_str().is_some_and(|text| {
+                let text = text.to_lowercase();
+                text.contains(&query)
+                    || (!compact.is_empty() && compact_search(&text).contains(&compact))
+            })
+        };
+        let programs = payload
+            .pointer("/hardware/installed_programs")
+            .and_then(Value::as_array);
+        let program_match = programs.is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item.get("name").is_some_and(matches))
+        });
+        let serials = payload.get("serials");
+        let serial_match = serials.and_then(Value::as_object).is_some_and(|fields| {
+            [
+                "computer",
+                "motherboard",
+                "bios",
+                "disks",
+                "memory",
+                "displays",
+            ]
+            .iter()
+            .any(|key| {
+                fields.get(*key).is_some_and(|part| {
+                    let part_matches = |item: &Value| {
+                        ["name", "serial"]
+                            .iter()
+                            .any(|field| item.get(*field).is_some_and(matches))
+                    };
+                    part.as_array().map_or_else(
+                        || part_matches(part),
+                        |items| items.iter().any(part_matches),
+                    )
+                })
+            })
+        });
+        if program_match || serial_match {
+            if latest {
+                result.latest_ids.insert(id);
+            } else {
+                result.historical_ids.insert(id);
+            }
+        }
+    }
+    result
+        .historical_ids
+        .retain(|id| !result.latest_ids.contains(id));
+    Ok(result)
+}
+
+fn compact_search(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace() && *c != ':' && *c != '-')
+        .collect()
 }
 
 /// 统一客户端编号后，同一台机器可能先以旧编号上报、升级后换成新编号。
@@ -711,6 +808,7 @@ fn client_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientSummary> {
         manufacturer: row.get(2)?,
         model: row.get(3)?,
         os_name: row.get(4)?,
+        app_version: row.get(14)?,
         first_seen: row.get(5)?,
         last_seen: row.get(6)?,
         snapshot_count: row.get(7)?,
@@ -1076,7 +1174,8 @@ fn find_client(
                      WHERE s.client_id = c.client_id AND s.changes_json NOT IN ('[]', ''))
                         AS part_change_versions,
                     t.received_at, t.payload_json,
-                    c.ip_addresses, c.mac_addresses, c.note
+                    c.ip_addresses, c.mac_addresses, c.note,
+                    (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1)
              FROM clients c
              LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
              WHERE c.client_id = ?1 AND c.deleted_at IS NULL",
@@ -1229,6 +1328,55 @@ mod tests {
     }
 
     #[test]
+    fn search_distinguishes_latest_and_historical_matches() {
+        use hwinfo::InstalledProgram;
+        let (_directory, mut connection) = test_database();
+        let mut first = payload("client-1", "host-1", "ABC-123");
+        first.hardware.installed_programs.push(InstalledProgram {
+            name: Some("Example 软件".into()),
+            ..Default::default()
+        });
+        upload(&mut connection, first).unwrap();
+        let mut other = payload("client-2", "host-2", "another");
+        other.serials.motherboard.as_mut().unwrap().name = Some("Different".into());
+        upload(&mut connection, other).unwrap();
+        for query in ["example", "软件", "board", "abc123"] {
+            assert_eq!(
+                search_snapshot_clients(&connection, query)
+                    .unwrap()
+                    .latest_ids,
+                BTreeSet::from(["client-1".to_string()])
+            );
+        }
+        assert!(
+            search_snapshot_clients(&connection, "nonexistent")
+                .unwrap()
+                .latest_ids
+                .is_empty()
+        );
+        let mut second = payload("client-1", "host-1", "new-serial");
+        second.hardware.installed_programs.push(InstalledProgram {
+            name: Some("New App".into()),
+            ..Default::default()
+        });
+        upload(&mut connection, second).unwrap();
+        for query in ["example", "ABC-123"] {
+            let result = search_snapshot_clients(&connection, query).unwrap();
+            assert!(result.latest_ids.is_empty());
+            assert_eq!(
+                result.historical_ids,
+                BTreeSet::from(["client-1".to_string()])
+            );
+        }
+        assert_eq!(
+            search_snapshot_clients(&connection, "new app")
+                .unwrap()
+                .latest_ids,
+            BTreeSet::from(["client-1".to_string()])
+        );
+    }
+
+    #[test]
     fn 首次快照建立设备且没有伪造差异() {
         let (_directory, mut connection) = test_database();
         let response = upload(&mut connection, payload("client-1", "host-1", "serial-1")).unwrap();
@@ -1237,6 +1385,7 @@ mod tests {
         let clients = clients(&connection).unwrap();
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].client_id, "client-1");
+        assert_eq!(clients[0].app_version.as_deref(), Some("0.1.1"));
         assert_eq!(clients[0].hostname.as_deref(), Some("host-1"));
         assert_eq!(clients[0].snapshot_count, 1);
         assert_eq!(clients[0].first_seen, clients[0].last_seen);

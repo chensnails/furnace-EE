@@ -1,10 +1,6 @@
-# 构建产物放到工作区外的兄弟目录:
-# 1) 编辑器/网盘/安全软件会实时扫描工作区内的几万个增量文件,容易把 rustc 卡住;
-# 2) 仓库本体保持几百 MB,不会被 20 GB 的 target 拖垮。
-# CI 在 job 级别用 CARGO_TARGET_DIR 覆盖回 ${GITHUB_WORKSPACE}/target,
-# 保证发布工作流里 target/release/furnace-clinet.exe 的路径不变。
+# 构建产物保存在工作区内，CI 也使用相同的 target 路径。
 [build]
-target-dir = "../furnace-target"
+target-dir = "target"
 
 # 本机 12 核 / 30 GB 内存。默认 jobs 会在杀毒软件扫描时把文件写操作排成长队,
 # 所有 rustc 一起睡眠,表现为"构建卡死"。适度并发反而更快、更稳。

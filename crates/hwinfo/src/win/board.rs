@@ -38,7 +38,7 @@ pub fn collect() -> SectionResult<Motherboard> {
     Ok(Motherboard {
         manufacturer: board
             .as_ref()
-            .and_then(|b| parse::clean_opt(b.manufacturer.clone())),
+            .and_then(|b| b.manufacturer.as_deref().and_then(parse::manufacturer)),
         product: board
             .as_ref()
             .and_then(|b| parse::clean_opt(b.product.clone())),

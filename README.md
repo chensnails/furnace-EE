@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <b>二次开发版</b> · 当前仓库 <a href="https://github.com/chensnails/furnace">chensnails/furnace</a><br>
+  <b>二次开发版</b> · 当前仓库 <a href="https://github.com/chensnails/furnace-EE">chensnails/furnace-EE</a><br>
   基于 <a href="https://github.com/eternity4719/furnace">eternity4719/furnace</a> 开发，保留 MIT 许可证
 </p>
 
@@ -45,7 +45,7 @@
 
 ## 关于此版本
 
-本项目是 [eternity4719/furnace](https://github.com/eternity4719/furnace) 的二次开发版本，当前代码与发布地址为 [chensnails/furnace](https://github.com/chensnails/furnace)。原作由 eternity4719 创建，本仓库沿用其 MIT 许可证。
+本项目是 [eternity4719/furnace](https://github.com/eternity4719/furnace) 的二次开发版本，当前代码与发布地址为 [chensnails/furnace-EE](https://github.com/chensnails/furnace-EE)。原作由 eternity4719 创建，本仓库沿用其 MIT 许可证。
 
 **定位：轻量、自托管的企业级 IT 电脑资产与状态管理工具。** 一台内网收集端 + 绿色单文件客户端，就能把分散在各部门的 Windows 电脑纳入统一管理：硬件资产自动盘点、序列号变更追踪、运行状态集中采集，全部数据留在自己的服务器。既是 IT 管理员的资产台账与巡检工具，也是普通用户自查电脑的 util。
 
@@ -93,7 +93,7 @@
 | 系统更新 | 补丁编号、说明、安装日期 |
 | 电池 | 名称、设计容量、满充容量、损耗、当前状态、充电功率、放电功率 |
 
-常规配置读不到的显示"未知"，硬盘健康字段只展示真正读到的项。处理器基础频率优先取 CPUID 0x16，取不到用系统标称频率（`Win32_Processor.MaxClockSpeed`，它在 AMD 和新一代 Intel 上给的就是基准频率）；最大频率优先用 CPUID 实测睿频，其次按型号查内置对照表补齐（覆盖常见 Core Ultra / 12–13 代酷睿 / 锐龙 3000–7000），两者都没有就留空——不会再把基准频率当成最大频率。Windows 更新补丁的安装日期优先取标准 CIM 时间，兼容多种区域化写法。电池充放电功率优先按电压×电流计算，读不到时回退系统上报速率。设备标识在独立“标识”页面查看与导出，默认开启采集。配置收集端后，普通配置与设备标识会在启动采集完成后自动同步到指定服务器；未配置时仅在本机显示。上传失败（如开机网络未就绪）不会等一整个刷新周期，按 15 秒 / 60 秒 / 5 分钟退避重试，成功后恢复常规间隔。网卡地址、程序清单和补丁记录遵循同一同步设置。各项并行采集，单项卡住最多等 5 秒，已经返回的结果不会因为等待顺序被丢弃；网卡走系统原生接口采集，不依赖 WMI 属性，Wi‑Fi 补充信息单独限时不影响网卡主体；补丁查询按兼容性逐级降级并以注册表兜底；硬盘优先走存储命名空间，不可用时退回 `Win32_DiskDrive`，内存读不到明细时仍给出系统接口的总容量。
+常规配置读不到的显示"未知"，硬盘健康字段只展示真正读到的项。处理器基础频率取 CPUID 0x16，无法可靠读取时留空；最大频率优先取 CPUID 返回值，其次按型号查内置对照表补齐（覆盖常见 Core Ultra / 12–13 代酷睿 / 锐龙 3000–7000），两者都没有就留空。Windows 更新补丁的安装日期优先取标准 CIM 时间，兼容多种区域化写法。电池充放电功率优先按电压×电流计算，读不到时回退系统上报速率。设备标识在独立“标识”页面查看与导出，默认开启采集。配置收集端后，普通配置与设备标识会在启动采集完成后自动同步到指定服务器；未配置时仅在本机显示。上传失败（如开机网络未就绪）不会等一整个刷新周期，按 15 秒 / 60 秒 / 5 分钟退避重试，成功后恢复常规间隔。网卡地址、程序清单和补丁记录遵循同一同步设置。各项并行采集，单项卡住最多等 5 秒，已经返回的结果不会因为等待顺序被丢弃；网卡走系统原生接口采集，不依赖 WMI 属性，Wi‑Fi 补充信息单独限时不影响网卡主体；补丁查询按兼容性逐级降级并以注册表兜底；硬盘优先走存储命名空间，不可用时退回 `Win32_DiskDrive`，内存读不到明细时仍给出系统接口的总容量。
 
 <p align="center">
   <img src="docs/screenshots/detail.png" width="80%" alt="配置详情">
@@ -233,7 +233,7 @@ furnace-clinet version    查看版本
 
 ## 下载
 
-到 [chensnails/furnace Releases](https://github.com/chensnails/furnace/releases) 下载客户端 `furnace-clinet_x.y.z_x64.exe`；需要集中收集时按 [Docker 部署文档](docs/docker-deploy.md) 用 Compose 部署服务端。客户端**只有一个文件，双击就能用**：界面、托盘和上传逻辑都在其中，不安装服务、不写驱动、不建开机自启项。把服务端生成的 `furnace-upload.json` 放到同目录即可自动上报。最小化或关闭窗口只会收进托盘，双击托盘图标可还原；只有托盘菜单的“退出”才结束进程并停止上报。彻底卸载只需删除 exe。
+到 [chensnails/furnace-EE Releases](https://github.com/chensnails/furnace-EE/releases) 下载客户端 `furnace-clinet_x.y.z_x64.exe`；需要集中收集时按 [Docker 部署文档](docs/docker-deploy.md) 用 Compose 部署服务端。客户端**只有一个文件，双击就能用**：界面、托盘和上传逻辑都在其中，不安装服务、不写驱动、不建开机自启项。把服务端生成的 `furnace-upload.json` 放到同目录即可自动上报。最小化或关闭窗口只会收进托盘，双击托盘图标可还原；只有托盘菜单的“退出”才结束进程并停止上报。彻底卸载只需删除 exe。
 
 升级同样简单：先在托盘退出程序，用新 exe 覆盖原文件，再重新打开。配置与历史记录都在独立目录，不受覆盖影响；“关于”页的“检查更新”只查询版本并打开发布页，不会自动下载或替换文件。
 
@@ -272,14 +272,14 @@ furnace-cli bench [cpu memory disk gpu]   跑分(默认全部)
 cd app
 pnpm install
 pnpm tauri dev        # 开发模式启动
-pnpm tauri build      # 出客户端:..\furnace-target\release\furnace-clinet.exe
+pnpm tauri build      # 出客户端:..\target\release\furnace-clinet.exe
 ```
 
 如果不用 Tauri CLI、直接 `cargo build --release -p furnace-app`，默认已启用 `custom-protocol`，会加载打包后的前端资源；需要热更新时用 `pnpm tauri dev` 或加 `--no-default-features`。直接构建前仍需先执行 `pnpm build` 生成 `app\dist`。
 
 服务端部署请按 [Docker 部署文档](docs/docker-deploy.md) 在服务器用 Compose 构建镜像。
 
-构建产物默认写到仓库**同级**的 `furnace-target\`（见 `.cargo/config.toml`）。这样编辑器、网盘和杀毒软件只扫描仓库文件，避免 rustc 被挂起形成“构建卡死”，仓库本身也能保持在几百 MB。需要改回仓库内路径时设置环境变量 `CARGO_TARGET_DIR=target`；本机编译并发固定为 6，可用 `CARGO_BUILD_JOBS` 覆盖。CI 已显式把 `CARGO_TARGET_DIR` 覆盖回 `${GITHUB_WORKSPACE}\target`，发布流程的产物路径不受影响。
+构建产物默认写到仓库内的 `target\`（见 `.cargo/config.toml`），可用环境变量 `CARGO_TARGET_DIR` 覆盖。构建并发默认为 6，可用 `CARGO_BUILD_JOBS` 覆盖。
 
 `crates/agent` 作为库由 `furnace-clinet` 统一编译。
 

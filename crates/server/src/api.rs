@@ -67,6 +67,11 @@ struct HistoryQuery {
 }
 
 #[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+#[derive(Deserialize)]
 struct NoteRequest {
     note: String,
 }
@@ -156,6 +161,7 @@ pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/upload", post(upload))
         .route("/clients", get(clients))
+        .route("/search", get(search))
         .route("/clients/{id}", get(client))
         .route("/clients/{id}/telemetry", get(telemetry_history))
         .route("/clients/{id}/changes", get(client_changes))
@@ -284,6 +290,19 @@ async fn clients(State(state): State<AppState>) -> Result<Json<Value>, ApiError>
         .with_database(|connection| db::clients(connection))
         .await?;
     Ok(Json(json!({ "clients": clients })))
+}
+
+async fn search(
+    State(state): State<AppState>,
+    JsonQuery(query): JsonQuery<SearchQuery>,
+) -> Result<Json<Value>, ApiError> {
+    if query.q.len() > 512 {
+        return Err(ApiError::bad_request("搜索内容过长"));
+    }
+    let ids = state
+        .with_database(move |connection| db::search_snapshot_clients(connection, &query.q))
+        .await?;
+    Ok(Json(json!(ids)))
 }
 
 async fn client(

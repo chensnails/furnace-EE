@@ -66,6 +66,10 @@
   let deviceWindow = null;
   let deviceScrollFrame = 0;
   let serverUpdateInfo = null;
+  let searchTimer = null;
+  let searchRequest = 0;
+  let snapshotMatches = new Set();
+  let latestSnapshotMatches = new Set();
 
   class AuthError extends Error {}
 
@@ -244,6 +248,10 @@
 
   function showLogin(message = "") {
     stopPolling();
+    clearTimeout(searchTimer);
+    searchRequest += 1;
+    snapshotMatches = new Set();
+    latestSnapshotMatches = new Set();
     credentials = "";
     saveCredentials("");
     dashboardView.hidden = true;
@@ -298,6 +306,7 @@
     try {
       const data = await api("/api/clients");
       clients = Array.isArray(data.clients) ? data.clients : [];
+      if (deviceSearch.value.trim()) scheduleSnapshotSearch();
       setConnection(true);
       renderClients();
       if (preferredId && clients.some((client) => client.client_id === preferredId)) {
@@ -398,6 +407,7 @@
     syncOsOptions();
     const query = deviceSearch.value.trim().toLocaleLowerCase();
     const compactQuery = query.replace(/[\s:-]/g, "");
+    const currentMatches = new Set();
     const filtered = clients.filter((client) => {
       const fields = [
         client.client_id,
@@ -411,9 +421,11 @@
       ]
         .filter(Boolean)
         .map((field) => String(field).toLocaleLowerCase());
-      const matchesSearch = fields.join(" ").includes(query)
+      const currentMatch = fields.join(" ").includes(query)
         // MAC 常见 AA:BB:CC 与 aa-bb-cc 两种写法，去掉分隔符再比一次
         || (compactQuery !== "" && fields.join("").replace(/[\s:-]/g, "").includes(compactQuery));
+      if (currentMatch) currentMatches.add(client.client_id);
+      const matchesSearch = currentMatch || snapshotMatches.has(client.client_id);
       if (!matchesSearch) return false;
       if (deviceView.status === "online" && !isOnline(client)) return false;
       if (deviceView.status === "offline" && isOnline(client)) return false;
@@ -423,7 +435,14 @@
       if (deviceView.change === "unchanged" && changes > 0) return false;
       return true;
     });
-    filtered.sort(compareClients);
+    filtered.sort((a, b) => {
+      if (query) {
+        const rank = (client) => currentMatches.has(client.client_id) || latestSnapshotMatches.has(client.client_id) ? 0 : 1;
+        const difference = rank(a) - rank(b);
+        if (difference) return difference;
+      }
+      return compareClients(a, b);
+    });
     const onlineCount = clients.filter(isOnline).length;
     byId("device-count").textContent = String(clients.length);
     byId("online-count").textContent = String(onlineCount);
@@ -484,7 +503,7 @@
     const machineParts = [client.manufacturer, client.model].filter(Boolean);
     if (client.note) machineParts.push(`原名 ${client.hostname || "未知主机"}`);
     const machine = machineParts.join(" ") || "整机信息未知";
-    card.append(top, element("p", "", machine), element("p", "", `${client.os_name || "系统未知"} · ${formatTime(client.last_seen)}`));
+    card.append(top, element("p", "", machine), element("p", "", `${client.os_name || "系统未知"} · 客户端 ${client.app_version || "未知"} · ${formatTime(client.last_seen)}`));
     // IP 会随 DHCP 变，展示最近一次采样值，便于确认搜索命中的是哪台
     const rawIps = client.ip_addresses || [];
     const primaryIp = rawIps.find((ip) => ip.includes(".")) || rawIps[0];
@@ -2055,7 +2074,28 @@
     }
   });
 
-  deviceSearch.addEventListener("input", () => renderClients({ resetScroll: true }));
+  function scheduleSnapshotSearch() {
+    clearTimeout(searchTimer);
+    const request = ++searchRequest;
+    const query = deviceSearch.value.trim();
+    snapshotMatches = new Set();
+    latestSnapshotMatches = new Set();
+    renderClients({ resetScroll: true });
+    if (!query) return;
+    searchTimer = setTimeout(async () => {
+      try {
+        const result = await api(`/api/search?q=${encodeURIComponent(query)}`);
+        if (request !== searchRequest || deviceSearch.value.trim() !== query) return;
+        latestSnapshotMatches = new Set(result.latest_ids || []);
+        snapshotMatches = new Set([...latestSnapshotMatches, ...(result.historical_ids || [])]);
+        renderClients();
+      } catch (error) {
+        if (request === searchRequest && !(error instanceof AuthError)) showToast(`搜索失败：${error.message}`);
+      }
+    }, 250);
+  }
+
+  deviceSearch.addEventListener("input", scheduleSnapshotSearch);
 
   function applyDeviceView() {
     saveDeviceView();
@@ -2076,6 +2116,10 @@
   filterResetButton.addEventListener("click", () => {
     deviceView = { ...DEVICE_VIEW_DEFAULTS };
     deviceSearch.value = "";
+    clearTimeout(searchTimer);
+    searchRequest += 1;
+    snapshotMatches = new Set();
+    latestSnapshotMatches = new Set();
     applyDeviceView();
   });
 

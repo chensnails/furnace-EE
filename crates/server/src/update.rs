@@ -10,7 +10,7 @@ use furnace_protocol::version_newer;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const LATEST_RELEASE: &str = "https://api.github.com/repos/chensnails/furnace/releases/latest";
+const LATEST_RELEASE: &str = "https://api.github.com/repos/chensnails/furnace-EE/releases/latest";
 const COMPOSE_COMMAND: &str =
     "在服务器部署目录执行 docker compose -f docker/compose.yaml up -d --build";
 

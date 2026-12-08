@@ -1,6 +1,6 @@
 //! 处理器:WMI `Win32_Processor` 给型号、核心数、标称频率、插槽;
 //! CPUID 0x16 补 Intel 的基础频率和睿频上限(AMD 没有这套叶子);缓存走 `GetLogicalProcessorInformationEx`;
-//! 指令集用标准库的运行时检测。注意 WMI 的 `MaxClockSpeed` 是标称(基础)频率,不是睿频上限。
+//! 指令集用标准库的运行时检测。WMI 的 MaxClockSpeed 无法可靠表示基础频率。
 
 use super::{SectionResult, util};
 use crate::{Cpu, parse};
@@ -53,6 +53,9 @@ pub fn collect() -> SectionResult<Cpu> {
         wmi_rows.first().and_then(|first| first.max_clock_speed),
         id.freq_mhz,
     );
+    if cpu.base_mhz.is_none() {
+        cpu.base_mhz = turbo::base_lookup(cpu.name.as_deref());
+    }
     // Windows 不暴露睿频上限,CPUID 在新平台上又给 0,只能按型号查表补齐;
     // 表里查不到就留空,不拿基础频率冒充最大频率
     if cpu.max_mhz.is_none() {
@@ -73,18 +76,15 @@ pub fn collect() -> SectionResult<Cpu> {
     Ok(cpu)
 }
 
-/// `Win32_Processor.MaxClockSpeed` 在 AMD 和新一代 Intel 上给的是**标称(基础)频率**,
-/// 不是睿频上限——把它当"最大频率"显示会把 3300 的基准频率写成最大频率(5600H、Ultra 5 225 都这样)。
-/// 所以:基础频率优先用 CPUID 0x16 的 EAX,取不到就用 WMI 的标称值;
-/// 最大频率只认 CPUID 0x16 的 EBX,且必须严格大于基础频率,否则留空宁可不说。
+/// 固件频率的含义因机器而异，基础频率只使用 CPUID。
 fn assign_frequencies(
     wmi_nominal: Option<u32>,
     cpuid: Option<(u32, u32)>,
 ) -> (Option<u32>, Option<u32>) {
     let plausible = |value: u32| (1..=10_000).contains(&value);
-    let nominal = wmi_nominal.filter(|&value| plausible(value));
+    let _ = wmi_nominal;
     let cpuid_base = cpuid.and_then(|(base, _)| plausible(base).then_some(base));
-    let base = cpuid_base.or(nominal);
+    let base = cpuid_base;
     let max = cpuid
         .and_then(|(_, max)| plausible(max).then_some(max))
         .filter(|&max| base.is_none_or(|base| max > base));
@@ -196,7 +196,7 @@ mod cpuid {
                 let (base, max) = (r[0] & 0xFFFF, r[1] & 0xFFFF);
                 // 新平台(Raptor Lake / Arrow Lake)常有 EBX 为 0 或等于基础频率的情况,
                 // 只要 EAX 有效就先保留,最大频率交给 assign_frequencies 判断
-                (base > 0).then_some((base, max))
+                (base > 0 || max > 0).then_some((base, max))
             });
 
         Info {
@@ -219,6 +219,10 @@ mod turbo {
     /// (型号关键字, 最大睿频 MHz)。关键字按大写、去噪后匹配,且要求后面不再跟字母数字,
     /// 这样 `I5-13500` 不会误配到 `I5-13500H`。
     const TABLE: &[(&str, u32)] = &[
+        // Intel 官方规格（服务器快照中出现的型号）
+        ("ULTRA 5 336H", 4600),
+        ("I5-14500", 5000),
+        ("I7-1165G7", 4700),
         // Intel Core Ultra 200S / 200H(Arrow Lake)
         ("ULTRA 5 225H", 4900),
         ("ULTRA 5 225", 4900),
@@ -276,6 +280,20 @@ mod turbo {
         ("RYZEN 9 7900", 5400),
     ];
 
+    /// 仅补充已核实的固定型号规格；未知型号保持空值。
+    pub fn base_lookup(name: Option<&str>) -> Option<u32> {
+        let name = normalize(name?);
+        [
+            ("RYZEN 5 5600H", 3300),
+            ("ULTRA 5 225", 3300),
+            ("ULTRA 5 336H", 1900),
+            ("I5-14500", 2600),
+            ("I7-13700", 2100),
+        ]
+        .into_iter()
+        .find_map(|(key, value)| matches(&name, key).then_some(value))
+    }
+
     /// 查表拿睿频;必须严格大于基础频率才算有效,否则宁可返回 None
     pub fn lookup(name: Option<&str>, base_mhz: Option<u32>) -> Option<u32> {
         let name = normalize(name?);
@@ -290,12 +308,17 @@ mod turbo {
     fn matches(name: &str, key: &str) -> bool {
         let mut from = 0;
         while let Some(pos) = name[from..].find(key) {
-            let end = from + pos + key.len();
+            let start = from + pos;
+            let end = start + key.len();
+            let prefix = name[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
             let boundary = name[end..]
                 .chars()
                 .next()
                 .is_none_or(|c| !c.is_ascii_alphanumeric());
-            if boundary {
+            if prefix && boundary {
                 return true;
             }
             from = end;
@@ -334,6 +357,17 @@ mod turbo {
 
         #[test]
         fn 常见型号能查到睿频() {
+            assert_eq!(
+                hit("Intel(R) Core(TM) Ultra 5 336H", Some(1900)),
+                Some(4600)
+            );
+            assert_eq!(hit("Intel(R) Core(TM) i5-14500", Some(2600)), Some(5000));
+            assert_eq!(hit("Intel(R) Core(TM) i7-1165G7", Some(2800)), Some(4700));
+            assert_eq!(
+                base_lookup(Some("AMD Ryzen 5 5600H with Radeon Graphics")),
+                Some(3300)
+            );
+            assert_eq!(base_lookup(Some("AMD Ryzen 5 5600HS")), None);
             assert_eq!(
                 hit("AMD Ryzen 5 5600H with Radeon Graphics", Some(3300)),
                 Some(4200)
@@ -401,7 +435,7 @@ mod tests {
     #[test]
     fn 标称频率当基础频率_最大频率只认睿频() {
         // AMD / 新 Intel 只有 WMI 的标称频率:它是基础频率,不能当最大频率
-        assert_eq!(assign_frequencies(Some(3300), None), (Some(3300), None));
+        assert_eq!(assign_frequencies(Some(3300), None), (None, None));
         // CPUID 0x16 给基础频率,EBX 明显更大时才算最大(睿频)
         assert_eq!(
             assign_frequencies(Some(3000), Some((2500, 5000))),
@@ -427,6 +461,10 @@ mod tests {
         );
         // 明显异常的值不当作有效频率
         assert_eq!(assign_frequencies(Some(0), Some((0, 0))), (None, None));
+        assert_eq!(
+            assign_frequencies(None, Some((0, 4800))),
+            (None, Some(4800))
+        );
         assert_eq!(assign_frequencies(Some(99_999), None), (None, None));
     }
 }

@@ -54,7 +54,7 @@ export default function AboutPage() {
   }
 
   // 显示时去掉协议头;后端还没返回时先用固定地址
-  const repoText = (info?.repository ?? "https://github.com/chensnails/furnace").replace(/^https?:\/\//, "");
+  const repoText = (info?.repository ?? "https://github.com/chensnails/furnace-EE").replace(/^https?:\/\//, "");
 
   return (
     <div className="page-in mx-auto flex w-full max-w-[600px] flex-col items-center px-6 pt-8 pb-10 text-center">

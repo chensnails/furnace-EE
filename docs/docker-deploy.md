@@ -30,7 +30,7 @@ docker compose version
 在服务器上克隆仓库（或把仓库打包上传后解压）：
 
 ```bash
-git clone https://github.com/chensnails/furnace.git
+git clone https://github.com/chensnails/furnace-EE.git
 cd furnace
 ```
 

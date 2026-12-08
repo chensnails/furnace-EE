@@ -30,7 +30,7 @@ pub fn collect_computer() -> SectionResult<Option<Computer>> {
     Ok(rows.into_iter().next().and_then(|r| {
         let model = parse::computer_model(r.model.as_deref()?, board.as_deref())?;
         Some(Computer {
-            manufacturer: parse::clean_opt(r.manufacturer),
+            manufacturer: r.manufacturer.as_deref().and_then(parse::manufacturer),
             model: Some(model),
         })
     }))

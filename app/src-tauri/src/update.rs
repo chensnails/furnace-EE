@@ -8,7 +8,7 @@ use furnace_protocol::version_newer;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-const LATEST_RELEASE: &str = "https://api.github.com/repos/chensnails/furnace/releases/latest";
+const LATEST_RELEASE: &str = "https://api.github.com/repos/chensnails/furnace-EE/releases/latest";
 const USER_AGENT: &str = "furnace-desktop-updater";
 
 #[derive(Debug, Deserialize)]

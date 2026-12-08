@@ -18,6 +18,12 @@ struct SystemEnclosure {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
+struct ComputerProduct {
+    identifying_number: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct BaseBoard {
     manufacturer: Option<String>,
     product: Option<String>,
@@ -85,14 +91,42 @@ pub fn collect() -> SerialInfo {
 
 fn collect_computer() -> SectionResult<Option<DeviceSerial>> {
     let con = util::wmi("ROOT\\CIMV2")?;
-    let rows: Vec<SystemEnclosure> = util::query(
+    let enclosure: SectionResult<Vec<SystemEnclosure>> = util::query(
         &con,
         "SELECT Manufacturer, Model, SerialNumber FROM Win32_SystemEnclosure",
-    )?;
-    Ok(rows.into_iter().next().map(|row| DeviceSerial {
-        name: join_name(row.manufacturer, row.model),
-        serial: row.serial_number.as_deref().and_then(parse::clean_serial),
-    }))
+    );
+    let mut result = enclosure.as_ref().ok().and_then(|rows| {
+        rows.iter()
+            .find(|row| {
+                row.serial_number
+                    .as_deref()
+                    .and_then(parse::clean_serial)
+                    .is_some()
+            })
+            .or_else(|| rows.first())
+            .map(|row| DeviceSerial {
+                name: join_name(row.manufacturer.clone(), row.model.clone()),
+                serial: row.serial_number.as_deref().and_then(parse::clean_serial),
+            })
+    });
+    if result.as_ref().is_none_or(|row| row.serial.is_none()) {
+        let product: SectionResult<Vec<ComputerProduct>> = util::query(
+            &con,
+            "SELECT IdentifyingNumber FROM Win32_ComputerSystemProduct",
+        );
+        if enclosure.is_err() && product.is_err() {
+            return Err(enclosure.err().unwrap());
+        }
+        if let Some(serial) = product
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| row.identifying_number)
+            .find_map(|value| parse::clean_serial(&value))
+        {
+            result.get_or_insert_with(DeviceSerial::default).serial = Some(serial);
+        }
+    }
+    Ok(result)
 }
 
 fn collect_motherboard() -> SectionResult<Option<DeviceSerial>> {
@@ -117,22 +151,70 @@ fn collect_bios() -> SectionResult<Option<DeviceSerial>> {
 }
 
 fn collect_disks() -> SectionResult<Vec<DeviceSerial>> {
-    if let Ok(rows) = storage_disks()
-        && !rows.is_empty()
+    let storage = storage_disks();
+    if storage
+        .as_ref()
+        .is_ok_and(|rows| !rows.is_empty() && rows.iter().all(|row| row.serial.is_some()))
     {
-        return Ok(rows);
+        return storage;
     }
-    // 存储命名空间不可用时退回老接口,序列号一样能取
-    let con = util::wmi("ROOT\\CIMV2")?;
-    let rows: Vec<DiskDrive> =
-        util::query(&con, "SELECT Model, SerialNumber FROM Win32_DiskDrive")?;
-    Ok(rows
-        .into_iter()
-        .map(|row| DeviceSerial {
-            name: parse::clean_opt(row.model),
-            serial: row.serial_number.as_deref().and_then(parse::clean_serial),
-        })
-        .collect())
+    let legacy = (|| {
+        let con = util::wmi("ROOT\\CIMV2")?;
+        let rows: Vec<DiskDrive> =
+            util::query(&con, "SELECT Model, SerialNumber FROM Win32_DiskDrive")?;
+        Ok::<_, String>(
+            rows.into_iter()
+                .map(|row| DeviceSerial {
+                    name: parse::clean_opt(row.model),
+                    serial: row.serial_number.as_deref().and_then(parse::clean_serial),
+                })
+                .collect::<Vec<_>>(),
+        )
+    })();
+    match (storage, legacy) {
+        (Ok(mut primary), Ok(fallback)) if !primary.is_empty() => {
+            merge_disk_serials(&mut primary, &fallback);
+            Ok(primary)
+        }
+        (Ok(primary), Err(_)) if !primary.is_empty() => Ok(primary),
+        (_, Ok(fallback)) => Ok(fallback),
+        (Err(error), Err(_)) => Err(error),
+        (Ok(primary), Err(_)) => Ok(primary),
+    }
+}
+
+fn merge_disk_serials(primary: &mut [DeviceSerial], fallback: &[DeviceSerial]) {
+    let names = primary
+        .iter()
+        .filter_map(|row| row.name.clone())
+        .collect::<Vec<_>>();
+    for row in primary {
+        if row.serial.is_some() {
+            continue;
+        }
+        let Some(name) = row.name.as_deref() else {
+            continue;
+        };
+        if names
+            .iter()
+            .filter(|other| other.eq_ignore_ascii_case(name))
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let mut matches = fallback.iter().filter(|candidate| {
+            candidate
+                .name
+                .as_deref()
+                .is_some_and(|other| other.eq_ignore_ascii_case(name))
+        });
+        if let Some(candidate) = matches.next()
+            && matches.next().is_none()
+        {
+            row.serial = candidate.serial.clone();
+        }
+    }
 }
 
 fn storage_disks() -> SectionResult<Vec<DeviceSerial>> {
@@ -180,5 +262,40 @@ fn join_name(first: Option<String>, second: Option<String>) -> Option<String> {
     ) {
         (Some(first), Some(second)) => Some(format!("{first} {second}")),
         (first, second) => first.or(second),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disk(name: &str, serial: Option<&str>) -> DeviceSerial {
+        DeviceSerial {
+            name: Some(name.into()),
+            serial: serial.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn disk_serial_fallback_requires_unique_names() {
+        let mut primary = vec![
+            disk("A", None),
+            disk("B", None),
+            disk("B", None),
+            disk("C", Some("existing")),
+        ];
+        let fallback = vec![
+            disk("a", Some("serial-a")),
+            disk("B", Some("wrong")),
+            disk("C", Some("other")),
+        ];
+        merge_disk_serials(&mut primary, &fallback);
+        assert_eq!(primary[0].serial.as_deref(), Some("serial-a"));
+        assert!(primary[1].serial.is_none());
+        assert!(primary[2].serial.is_none());
+        assert_eq!(primary[3].serial.as_deref(), Some("existing"));
+        let mut primary = vec![disk("A", None)];
+        merge_disk_serials(&mut primary, &[disk("A", Some("1")), disk("A", Some("2"))]);
+        assert!(primary[0].serial.is_none());
     }
 }

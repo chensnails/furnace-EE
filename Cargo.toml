@@ -3,10 +3,10 @@ resolver = "3"
 members = ["crates/hwinfo", "crates/bench", "crates/protocol", "crates/server", "crates/agent", "crates/cli", "app/src-tauri"]
 
 [workspace.package]
-version = "0.1.18"
+version = "0.1.19"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/chensnails/furnace"
+repository = "https://github.com/chensnails/furnace-EE"
 
 # Windows API 特性集中到一处声明。
 # 之前 5 个 crate 各自声明不同的 feature 子集,cargo 每换一次 -p 选择就会
