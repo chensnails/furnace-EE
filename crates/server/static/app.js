@@ -340,6 +340,10 @@
       if (preferredId && clients.some((client) => client.client_id === preferredId)) {
         currentClientId = preferredId;
         renderClients();
+        if (silent && currentClient && currentClient.client_id === preferredId) {
+          const refreshed = clients.find((client) => client.client_id === preferredId);
+          if (refreshed) { currentClient = refreshed; renderDeviceSummary(refreshed); }
+        }
         if (!silent) await loadDetails(preferredId);
       } else if (!clients.some((client) => client.client_id === currentClientId)) {
         currentClientId = null;
@@ -609,16 +613,31 @@
     if (client.note) machineParts.push(`原名 ${client.hostname || "未知主机"}`);
     byId("detail-machine").textContent = machineParts.join(" ") || "整机信息未知";
     byId("detail-count").textContent = `${snapshots.length} 个版本`;
+    renderDeviceSummary(client);
+    deleteButton.hidden = !currentClient;
+    deleteButton.title = "删除设备及其全部历史记录";
+    noteButton.hidden = !currentClient;
+    noteButton.title = "为设备设置备注名，不改变原始主机名";
+    selectDetailTab(detailTab);
+    renderSnapshots();
+  }
+
+  function renderDeviceSummary(client) {
+    const online = isOnline(client);
+    const status = byId("detail-status");
+    status.textContent = online ? "● 在线" : "● 离线";
+    status.classList.toggle("is-online", online);
     const meta = byId("device-meta");
     clear(meta);
+    const ip = (client.ip_addresses || []).find((value) => value.includes(".")) || (client.ip_addresses || [])[0];
     const rows = [
-      ["设备备注", client.note || "未设置"],
       ["操作系统", client.os_name || "未知"],
-      ["首次上报", formatTime(client.first_seen)],
-      ["最后上报", formatTime(client.last_seen)],
+      [client.client_kind === "probe" ? "agnet 版本" : "客户端版本", client.app_version || "未知"],
+      ["IP 地址", ip || "未采集"],
+      ["CPU / 内存", `${formatPercent(client.cpu_percent)} / ${formatPercent(client.memory_percent)}`],
+      ["最后上报", client.last_seen ? relativeTime(client.last_seen) : "未上报"],
       ["遥测状态", client.telemetry_at ? relativeTime(client.telemetry_at) : "未上报"],
       ["部件更换", Number(client.part_change_versions) > 0 ? `${client.part_change_versions} 个版本有变更` : "未检测到"],
-      ["CPU / 内存", `${formatPercent(client.cpu_percent)} / ${formatPercent(client.memory_percent)}`],
       ["设备标识", client.client_id],
     ];
     for (const [label, value] of rows) {
@@ -626,12 +645,6 @@
       wrapper.append(element("dt", "", label), element("dd", "", value));
       meta.append(wrapper);
     }
-    deleteButton.hidden = !currentClient;
-    deleteButton.title = "删除设备及其全部历史记录";
-    noteButton.hidden = !currentClient;
-    noteButton.title = "为设备设置备注名，不改变原始主机名";
-    selectDetailTab(detailTab);
-    renderSnapshots();
   }
 
   function showEmptyDetail() {

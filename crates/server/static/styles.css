@@ -214,6 +214,8 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .device-meta > div { min-width: 0; padding: 11px 12px; border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--surface-1); }
 .device-meta dt { color: var(--muted); font-size: 10.5px; letter-spacing: .03em; }
 .device-meta dd { margin: 5px 0 0; color: var(--ink-soft); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.detail-status { display: inline-flex; align-items: center; min-height: 26px; padding: 3px 9px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.detail-status.is-online { border-color: rgba(147,207,135,.3); background: rgba(147,207,135,.08); color: var(--mint); }
 .detail-tabs { display: flex; gap: 4px; overflow-x: auto; margin: 0 0 18px; padding-bottom: 1px; border-bottom: 1px solid var(--line); }
 .detail-tabs button { flex: none; padding: 11px 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-weight: 600; }
 .detail-tabs button:hover { color: var(--ink); }
