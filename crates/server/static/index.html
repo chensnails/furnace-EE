@@ -42,6 +42,7 @@
         <span id="connection-status" class="status"><i></i>已连接</span>
         <span id="update-status" class="muted small">版本 —</span>
         <button id="server-update-button" class="ghost" type="button" title="从 GitHub Releases 检查并更新收集端">检查更新</button>
+        <button id="probe-management-button" class="ghost" type="button">探针管理</button>
         <button id="logout-button" class="ghost" type="button">退出</button>
       </div>
     </header>
@@ -51,6 +52,7 @@
         <div><p class="eyebrow">LOCAL INVENTORY</p><h1>内网设备资产</h1><p id="overview-copy" class="muted">正在读取设备列表…</p></div>
         <div class="metrics">
           <div class="metric"><span>设备</span><strong id="device-count">—</strong></div>
+          <div class="metric"><span>探针</span><strong id="probe-count">—</strong></div>
           <div class="metric"><span>在线</span><strong id="online-count">—</strong></div>
           <div class="metric"><span>快照版本</span><strong id="snapshot-count">—</strong></div>
         </div>
@@ -200,6 +202,19 @@
     <p id="delete-target" class="warning-text"></p>
     <p class="muted small">将立即删除该设备的全部快照与遥测记录，客户端下次上报时会重新建立记录。此操作不可撤销。</p>
     <div class="dialog-actions"><button id="cancel-delete" class="ghost" type="button">取消</button><button id="confirm-delete" class="danger" type="button">确认删除</button></div>
+  </dialog>
+  <dialog id="probe-dialog" class="json-dialog">
+    <div class="dialog-heading"><div><p class="eyebrow">PROBE MANAGEMENT</p><h2>探针管理</h2></div><button id="close-probe" class="icon-button" type="button" aria-label="关闭">×</button></div>
+    <p class="muted small">单台密钥首次上报后绑定一台设备；通用密钥可用于多台设备。撤销后，使用该密钥的探针将无法继续上报。</p>
+    <label for="probe-server-url">探针访问的服务器地址</label>
+    <input id="probe-server-url" type="url" placeholder="http://服务器地址:8787">
+    <label for="probe-key-name">密钥名称</label>
+    <input id="probe-key-name" maxlength="80" placeholder="例如：财务部电脑">
+    <label for="probe-key-scope">密钥用途</label>
+    <select id="probe-key-scope"><option value="single">单台设备</option><option value="shared">通用密钥（批量装机）</option></select>
+    <div class="dialog-actions"><button id="create-probe-key" class="primary compact" type="button">生成密钥和部署脚本</button></div>
+    <div id="probe-created" hidden><p class="muted small">密钥仅在创建时显示。部署脚本包含密钥，请妥善保管；关闭此窗口后不能再次下载，请重新生成。</p><input id="probe-token" readonly aria-label="新生成的密钥"><div class="dialog-actions"><button id="download-probe-windows" class="ghost compact" type="button">下载 Windows 脚本</button><button id="download-probe-unix" class="ghost compact" type="button">下载 Linux / macOS 脚本</button></div></div>
+    <h3>已创建的密钥</h3><div id="probe-keys" class="live-list"></div>
   </dialog>
   <dialog id="note-dialog" class="json-dialog note-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">DEVICE ALIAS</p><h2>设备备注命名</h2></div><button id="close-note" class="icon-button" type="button" aria-label="关闭">×</button></div>

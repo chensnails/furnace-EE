@@ -158,6 +158,19 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS probe_keys (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            token_hash BLOB NOT NULL UNIQUE,
+            scope TEXT NOT NULL CHECK(scope IN ('single', 'shared')),
+            bound_client_id TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS probe_key_clients (
+            key_id INTEGER NOT NULL REFERENCES probe_keys(id) ON DELETE CASCADE,
+            client_id TEXT NOT NULL,
+            PRIMARY KEY(key_id, client_id)
         );",
     )?;
     let columns = connection
@@ -1034,7 +1047,7 @@ pub fn telemetry_history(
     Ok(TelemetryHistory { latest, samples })
 }
 
-fn validate_telemetry(payload: &TelemetryPayload) -> Result<(), ApiError> {
+pub fn validate_telemetry(payload: &TelemetryPayload) -> Result<(), ApiError> {
     if payload.schema_version != TELEMETRY_SCHEMA_VERSION {
         return Err(ApiError::bad_request(format!(
             "不支持的遥测 schema_version：{}（当前支持 {}）",

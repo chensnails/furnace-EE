@@ -8,11 +8,13 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use axum::{Router, extract::rejection::BytesRejection};
+use axum::{Extension, Router, extract::rejection::BytesRejection};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use furnace_protocol::{TelemetryPayload, TelemetryResponse, UploadPayload, UploadResponse};
+use rand::RngCore;
 use rusqlite::Connection;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -75,6 +77,15 @@ struct SearchQuery {
 struct NoteRequest {
     note: String,
 }
+
+#[derive(Deserialize)]
+struct CreateProbeKey {
+    name: String,
+    scope: String,
+}
+
+#[derive(Clone)]
+struct ProbeCredential([u8; 32]);
 struct JsonPath<T>(pub T);
 
 impl<T, S> FromRequestParts<S> for JsonPath<T>
@@ -175,6 +186,8 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
 
     let admin = Router::new()
+        .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
+        .route("/probe-keys/{id}", delete(delete_probe_key))
         .route("/clients/{id}", delete(admin_delete_client))
         .route("/clients/{id}/note", put(admin_set_note))
         .route("/update/install", post(crate::update::install))
@@ -199,7 +212,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn authenticate(State(state): State<AppState>, request: Request, next: Next) -> Response {
+async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let authorized = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -211,6 +224,37 @@ async fn authenticate(State(state): State<AppState>, request: Request, next: Nex
                 || (scheme.eq_ignore_ascii_case("Basic")
                     && constant_time(&admin_credential_hash(credential), &state.admin_hash))
         });
+    if !authorized
+        && request.method() == axum::http::Method::POST
+        && matches!(
+            request.uri().path(),
+            "/api/upload" | "/api/telemetry" | "/upload" | "/telemetry"
+        )
+    {
+        let hash = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split_once(' '))
+            .filter(|(s, _)| s.eq_ignore_ascii_case("Bearer"))
+            .map(|(_, v)| sha256(v.as_bytes()));
+        if let Some(hash) = hash {
+            let exists = state
+                .with_database(move |db| {
+                    Ok(db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM probe_keys WHERE token_hash=?1)",
+                        params![hash.as_slice()],
+                        |row| row.get::<_, bool>(0),
+                    )?)
+                })
+                .await
+                .unwrap_or(false);
+            if exists {
+                request.extensions_mut().insert(ProbeCredential(hash));
+                return next.run(request).await;
+            }
+        }
+    }
     if authorized {
         next.run(request).await
     } else {
@@ -275,12 +319,122 @@ fn constant_time_hash(token: &str, expected: &[u8; 32]) -> bool {
         == 0
 }
 
+fn authorize_probe(db: &mut Connection, hash: &[u8; 32], client_id: &str) -> Result<(), ApiError> {
+    let key: Option<(i64, String, Option<String>)> = db
+        .query_row(
+            "SELECT id, scope, bound_client_id FROM probe_keys WHERE token_hash=?1",
+            params![hash.as_slice()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, scope, bound)) = key else {
+        return Err(ApiError::unauthorized());
+    };
+    if scope == "single" && bound.as_deref().is_some_and(|value| value != client_id) {
+        return Err(ApiError::unauthorized());
+    }
+    let desktop: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM clients WHERE client_id=?1 AND client_kind != 'probe')",
+        params![client_id],
+        |row| row.get(0),
+    )?;
+    if desktop {
+        return Err(ApiError::unauthorized());
+    }
+    let belongs_to_another_key: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM probe_key_clients WHERE client_id=?1 AND key_id != ?2)",
+        params![client_id, id],
+        |row| row.get(0),
+    )?;
+    if belongs_to_another_key {
+        return Err(ApiError::unauthorized());
+    }
+    if scope == "single" {
+        db.execute(
+            "UPDATE probe_keys SET bound_client_id=?1 WHERE id=?2 AND bound_client_id IS NULL",
+            params![client_id, id],
+        )?;
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO probe_key_clients(key_id, client_id) VALUES(?1, ?2)",
+        params![id, client_id],
+    )?;
+    Ok(())
+}
+
+async fn list_probe_keys(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let keys = state.with_database(|db| {
+        let mut stmt = db.prepare("SELECT k.id,k.name,k.scope,k.bound_client_id,k.created_at,COUNT(c.client_id) FROM probe_keys k LEFT JOIN probe_key_clients c ON c.key_id=k.id GROUP BY k.id ORDER BY k.id DESC")?;
+        let rows = stmt.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"scope":r.get::<_,String>(2)?,"bound_client_id":r.get::<_,Option<String>>(3)?,"created_at":r.get::<_,String>(4)?,"device_count":r.get::<_,i64>(5)?})))?.collect::<Result<Vec<_>,_>>()?;
+        Ok(rows)
+    }).await?;
+    Ok(Json(json!({"keys": keys})))
+}
+
+async fn create_probe_key(
+    State(state): State<AppState>,
+    Json(request): Json<CreateProbeKey>,
+) -> Result<Json<Value>, ApiError> {
+    let name = request.name.trim().to_owned();
+    if name.is_empty()
+        || name.chars().count() > 80
+        || name.chars().any(char::is_control)
+        || !matches!(request.scope.as_str(), "single" | "shared")
+    {
+        return Err(ApiError::bad_request("名称或密钥类型无效"));
+    }
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hash = sha256(token.as_bytes());
+    let id = state
+        .with_database(move |db| {
+            db.execute(
+                "INSERT INTO probe_keys(name,token_hash,scope,created_at) VALUES(?1,?2,?3,?4)",
+                params![
+                    name,
+                    hash.as_slice(),
+                    request.scope,
+                    chrono::Utc::now().to_rfc3339()
+                ],
+            )?;
+            Ok(db.last_insert_rowid())
+        })
+        .await?;
+    Ok(Json(json!({"id":id,"token":token})))
+}
+
+async fn delete_probe_key(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| {
+            if db.execute("DELETE FROM probe_keys WHERE id=?1", params![id])? == 0 {
+                return Err(ApiError::not_found("密钥"));
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(Json(json!({"ok":true})))
+}
+
 async fn upload(
     State(state): State<AppState>,
+    probe: Option<Extension<ProbeCredential>>,
     UploadJson(payload): UploadJson,
 ) -> Result<Json<UploadResponse>, ApiError> {
     let result = state
-        .with_database(move |connection| db::upload(connection, payload))
+        .with_database(move |connection| {
+            if let Some(Extension(key)) = probe {
+                db::validate_payload(&payload)?;
+                if payload.client_kind != furnace_protocol::ClientKind::Probe {
+                    return Err(ApiError::unauthorized());
+                }
+                authorize_probe(connection, &key.0, &payload.client_id)?;
+            }
+            db::upload(connection, payload)
+        })
         .await?;
     Ok(Json(result))
 }
@@ -337,10 +491,25 @@ async fn compare(
 
 async fn ingest_telemetry(
     State(state): State<AppState>,
+    probe: Option<Extension<ProbeCredential>>,
     Json(payload): Json<TelemetryPayload>,
 ) -> Result<Json<TelemetryResponse>, ApiError> {
     let response = state
-        .with_database(move |connection| db::ingest_telemetry(connection, payload))
+        .with_database(move |connection| {
+            if let Some(Extension(key)) = probe {
+                db::validate_telemetry(&payload)?;
+                authorize_probe(connection, &key.0, &payload.client_id)?;
+                let id = payload.client_id.clone();
+                let result = db::ingest_telemetry(connection, payload)?;
+                connection.execute(
+                    "UPDATE clients SET client_kind='probe' WHERE client_id=?1",
+                    params![id],
+                )?;
+                Ok(result)
+            } else {
+                db::ingest_telemetry(connection, payload)
+            }
+        })
         .await?;
     Ok(Json(response))
 }
@@ -540,6 +709,101 @@ mod tests {
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn probe_keys_bind_limit_access_and_revoke() {
+        let (app, _directory) = test_app();
+        async fn create(app: &Router, scope: &str) -> (i64, String) {
+            let req = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/admin/probe-keys")
+                .header(header::AUTHORIZATION, admin_header())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"name":"test","scope":scope}).to_string()))
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let data: Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            (
+                data["id"].as_i64().unwrap(),
+                data["token"].as_str().unwrap().to_owned(),
+            )
+        }
+        async fn submit(app: &Router, token: &str, id: &str, probe: bool) -> StatusCode {
+            let mut data = payload(id);
+            if probe {
+                data.client_kind = furnace_protocol::ClientKind::Probe;
+            }
+            let req = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/upload")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&data).unwrap()))
+                .unwrap();
+            app.clone().oneshot(req).await.unwrap().status()
+        }
+        let (id, token) = create(&app, "single").await;
+        assert_eq!(
+            submit(&app, &token, "probe-a", false).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(submit(&app, &token, "probe-a", true).await, StatusCode::OK);
+        assert_eq!(
+            submit(&app, &token, "probe-b", true).await,
+            StatusCode::UNAUTHORIZED
+        );
+        let req = axum::http::Request::builder()
+            .uri("/api/clients")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let req = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/admin/probe-keys/{id}"))
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            submit(&app, &token, "probe-a", true).await,
+            StatusCode::UNAUTHORIZED
+        );
+        let (_, shared) = create(&app, "shared").await;
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/telemetry")
+            .header(header::AUTHORIZATION, format!("Bearer {shared}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&telemetry("probe-first-telemetry")).unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            submit(&app, &shared, "probe-first-telemetry", true).await,
+            StatusCode::OK
+        );
+        assert_eq!(submit(&app, &shared, "probe-c", true).await, StatusCode::OK);
+        assert_eq!(submit(&app, &shared, "probe-d", true).await, StatusCode::OK);
+        upload_client(&app, "desktop").await;
+        assert_eq!(
+            submit(&app, &shared, "desktop", true).await,
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[tokio::test]

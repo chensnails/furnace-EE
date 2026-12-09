@@ -445,6 +445,7 @@
     });
     const onlineCount = clients.filter(isOnline).length;
     byId("device-count").textContent = String(clients.length);
+    byId("probe-count").textContent = String(clients.filter((client) => client.client_kind === "probe").length);
     byId("online-count").textContent = String(onlineCount);
     byId("snapshot-count").textContent = String(clients.reduce((total, client) => total + (Number(client.snapshot_count) || 0), 0));
     byId("overview-copy").textContent = clients.length
@@ -2132,6 +2133,63 @@
     });
   });
   window.addEventListener("resize", () => renderDeviceWindow());
+  const probeDialog = byId("probe-dialog");
+  let generatedProbe = null;
+  async function loadProbeKeys() {
+    const container = byId("probe-keys");
+    clear(container);
+    const data = await api("/api/admin/probe-keys");
+    if (!data.keys.length) { container.append(element("p", "muted small", "尚未创建密钥")); return; }
+    for (const key of data.keys) {
+      const row = element("div", "live-row");
+      row.append(element("span", "", `${key.name} · ${key.scope === "single" ? "单台" : "通用"} · ${key.device_count} 台${key.bound_client_id ? ` · ${key.bound_client_id}` : ""}`));
+      const revoke = element("button", "danger compact", "撤销");
+      revoke.type = "button";
+      revoke.addEventListener("click", async () => {
+        if (!window.confirm(`撤销密钥“${key.name}”？使用它的探针将停止上报。`)) return;
+        try { await api(`/api/admin/probe-keys/${key.id}`, { method: "DELETE" }); await loadProbeKeys(); showToast("密钥已撤销"); } catch (error) { showToast(error.message); }
+      });
+      row.append(revoke); container.append(row);
+    }
+  }
+  byId("probe-management-button").addEventListener("click", async () => {
+    byId("probe-server-url").value = window.location.origin;
+    probeDialog.showModal();
+    try { await loadProbeKeys(); } catch (error) { showToast(error.message); }
+  });
+  byId("close-probe").addEventListener("click", () => probeDialog.close());
+  probeDialog.addEventListener("close", () => { generatedProbe = null; byId("probe-token").value = ""; byId("probe-created").hidden = true; });
+  byId("create-probe-key").addEventListener("click", async () => {
+    try {
+      const url = new URL(byId("probe-server-url").value.trim());
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("请输入完整的服务器根地址，例如 http://10.100.20.51:8787");
+      const name = byId("probe-key-name").value.trim();
+      if (!name) throw new Error("请输入密钥名称");
+      const data = await api("/api/admin/probe-keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, scope: byId("probe-key-scope").value }) });
+      generatedProbe = { token: data.token, server: url.origin };
+      byId("probe-token").value = data.token; byId("probe-created").hidden = false;
+      await loadProbeKeys();
+    } catch (error) { showToast(error.message); }
+  });
+  function downloadProbeScript(windows) {
+    if (!generatedProbe) return;
+    const { token, server } = generatedProbe;
+    const url = "https://github.com/chensnails/furnace-EE/releases/latest/download/";
+    let script;
+    if (windows) {
+      const safeServer = server.replace(/'/g, "''");
+      script = `\uFEFF$ErrorActionPreference = 'Stop'\r\n$env:FURNACE_PROBE_TOKEN = '${token}'\r\n$temp = Join-Path $env:TEMP ('furnace-installer-' + [guid]::NewGuid().ToString('N') + '.ps1')\r\ntry {\r\n  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\r\n  Invoke-WebRequest -UseBasicParsing '${url}furnace-probe-install.ps1' -OutFile $temp\r\n  & $temp -ServerUrl '${safeServer}'\r\n} finally { Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }\r\n`;
+    } else {
+      const safeServer = server.replace(/'/g, "'\\''");
+      script = `#!/usr/bin/env bash\nset -euo pipefail\nif [ "$(id -u)" -ne 0 ]; then exec sudo bash "$0" "$@"; fi\nexport FURNACE_PROBE_TOKEN='${token}'\ntmp=$(mktemp)\ntrap 'rm -f -- "$tmp"' EXIT\ncurl -fsSL '${url}furnace-probe-install.sh' -o "$tmp"\nbash "$tmp" '${safeServer}'\n`;
+    }
+    const blob = new Blob([script], { type: "text/plain;charset=utf-8" });
+    const href = URL.createObjectURL(blob); const link = document.createElement("a");
+    link.href = href; link.download = windows ? "install-furnace-probe.ps1" : "install-furnace-probe.sh";
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(href), 1000);
+  }
+  byId("download-probe-windows").addEventListener("click", () => downloadProbeScript(true));
+  byId("download-probe-unix").addEventListener("click", () => downloadProbeScript(false));
   byId("refresh-button").addEventListener("click", () => loadClients());
   serverUpdateButton.addEventListener("click", onServerUpdateClick);
   byId("logout-button").addEventListener("click", () => logout());
