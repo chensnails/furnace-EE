@@ -1,6 +1,7 @@
 //! 无界面探针。安装命令保存配置，服务进程只从受保护文件读取令牌。
 mod collect;
 mod service;
+mod update;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -84,6 +85,8 @@ fn entry() -> Result<(), String> {
         Some("run") if args.len() == 1 => run(Arc::new(AtomicBool::new(false))),
         #[cfg(windows)]
         Some("--service") if args.len() == 1 => service::windows_service(),
+        #[cfg(windows)]
+        Some("--update-helper") if args.len() == 1 => update::windows_helper(),
         Some("version" | "--version") => { println!("furnace-probe {}", env!("CARGO_PKG_VERSION")); Ok(()) }
         _ => Err("用法：furnace-probe install --server-url URL --token TOKEN；或 run / uninstall / version".into()),
     }
@@ -183,6 +186,7 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
     let mut inventory_due = std::time::Instant::now();
     let mut telemetry_due = std::time::Instant::now() + Duration::from_secs(1);
     let mut failures = 0u32;
+    let mut update_due = std::time::Instant::now() + Duration::from_secs(120);
     while !stop.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
         if now >= inventory_due {
@@ -213,6 +217,14 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
                 log("CPU 或内存数据不可用，本次遥测未上报");
             }
             telemetry_due = now + Duration::from_secs(30);
+        }
+        if now >= update_due {
+            update_due = now + Duration::from_secs(6 * 3600);
+            match update::check(&client, &settings, &id).await {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => log(&format!("探针更新检查失败：{error}")),
+            }
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

@@ -82,10 +82,21 @@ struct NoteRequest {
 struct CreateProbeKey {
     name: String,
     scope: String,
+    server_url: String,
 }
 
 #[derive(Clone)]
 struct ProbeCredential([u8; 32]);
+
+#[derive(Deserialize)]
+struct ProbePolicyRequest {
+    client_id: String,
+}
+
+#[derive(Deserialize)]
+struct ProbeKeySettings {
+    auto_update: bool,
+}
 struct JsonPath<T>(pub T);
 
 impl<T, S> FromRequestParts<S> for JsonPath<T>
@@ -179,6 +190,7 @@ pub fn router(state: AppState) -> Router {
         .route("/snapshots/{id}", get(snapshot))
         .route("/compare", get(compare))
         .route("/telemetry", post(ingest_telemetry))
+        .route("/probe/policy", post(probe_policy))
         .route("/update/check", get(crate::update::check))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -187,7 +199,10 @@ pub fn router(state: AppState) -> Router {
 
     let admin = Router::new()
         .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
-        .route("/probe-keys/{id}", delete(delete_probe_key))
+        .route(
+            "/probe-keys/{id}",
+            delete(delete_probe_key).put(update_probe_key),
+        )
         .route("/clients/{id}", delete(admin_delete_client))
         .route("/clients/{id}/note", put(admin_set_note))
         .route("/update/install", post(crate::update::install))
@@ -228,7 +243,12 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
         && request.method() == axum::http::Method::POST
         && matches!(
             request.uri().path(),
-            "/api/upload" | "/api/telemetry" | "/upload" | "/telemetry"
+            "/api/upload"
+                | "/api/telemetry"
+                | "/api/probe/policy"
+                | "/upload"
+                | "/telemetry"
+                | "/probe/policy"
         )
     {
         let hash = request
@@ -364,17 +384,71 @@ fn authorize_probe(db: &mut Connection, hash: &[u8; 32], client_id: &str) -> Res
 
 async fn list_probe_keys(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let keys = state.with_database(|db| {
-        let mut stmt = db.prepare("SELECT k.id,k.name,k.scope,k.bound_client_id,k.created_at,COUNT(c.client_id) FROM probe_keys k LEFT JOIN probe_key_clients c ON c.key_id=k.id GROUP BY k.id ORDER BY k.id DESC")?;
-        let rows = stmt.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"scope":r.get::<_,String>(2)?,"bound_client_id":r.get::<_,Option<String>>(3)?,"created_at":r.get::<_,String>(4)?,"device_count":r.get::<_,i64>(5)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let mut stmt = db.prepare("SELECT k.id,k.name,k.scope,k.bound_client_id,k.created_at,COUNT(c.client_id),k.auto_update FROM probe_keys k LEFT JOIN probe_key_clients c ON c.key_id=k.id GROUP BY k.id ORDER BY k.id DESC")?;
+        let rows = stmt.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"scope":r.get::<_,String>(2)?,"bound_client_id":r.get::<_,Option<String>>(3)?,"created_at":r.get::<_,String>(4)?,"device_count":r.get::<_,i64>(5)?,"auto_update":r.get::<_,bool>(6)?})))?.collect::<Result<Vec<_>,_>>()?;
         Ok(rows)
     }).await?;
     Ok(Json(json!({"keys": keys})))
+}
+
+async fn update_probe_key(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+    Json(settings): Json<ProbeKeySettings>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| {
+            if db.execute(
+                "UPDATE probe_keys SET auto_update=?1 WHERE id=?2",
+                params![settings.auto_update, id],
+            )? == 0
+            {
+                return Err(ApiError::not_found("密钥"));
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+async fn probe_policy(
+    State(state): State<AppState>,
+    probe: Option<Extension<ProbeCredential>>,
+    Json(request): Json<ProbePolicyRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(Extension(key)) = probe else {
+        return Err(ApiError::unauthorized());
+    };
+    if request.client_id.is_empty()
+        || request.client_id.len() > 128
+        || request.client_id.chars().any(char::is_whitespace)
+    {
+        return Err(ApiError::bad_request("设备编号无效"));
+    }
+    let enabled = state.with_database(move |db| {
+        // 只能查询已经完成上报注册的探针，避免策略请求提前占用单台密钥。
+        let enabled = db.query_row("SELECT k.auto_update FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2", params![key.0.as_slice(),request.client_id], |row| row.get::<_,bool>(0)).optional()?;
+        enabled.ok_or_else(ApiError::unauthorized)
+    }).await?;
+    Ok(Json(json!({"auto_update":enabled})))
 }
 
 async fn create_probe_key(
     State(state): State<AppState>,
     Json(request): Json<CreateProbeKey>,
 ) -> Result<Json<Value>, ApiError> {
+    let url = reqwest::Url::parse(&request.server_url)
+        .map_err(|_| ApiError::bad_request("服务器地址无效"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return Err(ApiError::bad_request("请输入 HTTP(S) 服务器根地址"));
+    }
+    let server_url = url.origin().ascii_serialization();
     let name = request.name.trim().to_owned();
     if name.is_empty()
         || name.chars().count() > 80
@@ -401,7 +475,19 @@ async fn create_probe_key(
             Ok(db.last_insert_rowid())
         })
         .await?;
-    Ok(Json(json!({"id":id,"token":token})))
+    let safe_ps = server_url.replace('\'', "''");
+    let safe_sh = server_url.replace('\'', "'\\''");
+    let ps_template = include_str!("../templates/probe-install.ps1").trim_start_matches('\u{feff}');
+    let sh_template = include_str!("../templates/probe-install.sh");
+    let windows_script = format!(
+        "\u{feff}$env:FURNACE_PROBE_TOKEN = '{token}'\r\ntry {{\r\n& {{\r\n{ps_template}\r\n}} -ServerUrl '{safe_ps}'\r\n}} finally {{ Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue }}\r\n"
+    );
+    let unix_script = format!(
+        "#!/usr/bin/env bash\nset -euo pipefail\nif [ \"$(id -u)\" -ne 0 ]; then exec sudo bash \"$0\" \"$@\"; fi\nexport FURNACE_PROBE_TOKEN='{token}'\nset -- '{safe_sh}'\n{sh_template}\n"
+    );
+    Ok(Json(
+        json!({"id":id,"token":token,"windows_script":windows_script,"unix_script":unix_script}),
+    ))
 }
 
 async fn delete_probe_key(
@@ -720,13 +806,22 @@ mod tests {
                 .uri("/api/admin/probe-keys")
                 .header(header::AUTHORIZATION, admin_header())
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"name":"test","scope":scope}).to_string()))
+                .body(Body::from(
+                    json!({"name":"test","scope":scope,"server_url":"http://localhost:8787"})
+                        .to_string(),
+                ))
                 .unwrap();
             let res = app.clone().oneshot(req).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK);
             let data: Value =
                 serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
                     .unwrap();
+            for key in ["windows_script", "unix_script"] {
+                let script = data[key].as_str().unwrap();
+                assert!(script.contains("http://localhost:8787"));
+                assert!(script.contains(data["token"].as_str().unwrap()));
+                assert!(!script.contains("releases/latest/download/furnace-probe-install"));
+            }
             (
                 data["id"].as_i64().unwrap(),
                 data["token"].as_str().unwrap().to_owned(),
@@ -752,6 +847,31 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(submit(&app, &token, "probe-a", true).await, StatusCode::OK);
+        async fn policy(app: &Router, token: &str, id: &str) -> Value {
+            let req = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/probe/policy")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"client_id":id}).to_string()))
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap()
+        }
+        assert_eq!(policy(&app, &token, "probe-a").await["auto_update"], false);
+        let req = axum::http::Request::builder()
+            .method("PUT")
+            .uri(format!("/api/admin/probe-keys/{id}"))
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"auto_update":true}).to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(policy(&app, &token, "probe-a").await["auto_update"], true);
         assert_eq!(
             submit(&app, &token, "probe-b", true).await,
             StatusCode::UNAUTHORIZED

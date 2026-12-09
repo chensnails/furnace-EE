@@ -118,7 +118,6 @@ jobs:
           $setup = @(Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe')
           if ($setup.Count -ne 1) { throw "Expected one NSIS installer; found $($setup.Count)" }
           Copy-Item $setup[0].FullName "out/furnace-EE_${version}_setup_x64.exe"
-          Copy-Item scripts/furnace-probe-install.* out/
           Get-ChildItem out -Filter '*.exe' | Sort-Object Name | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
           } | Set-Content -Encoding ascii out/SHA256SUMS.txt

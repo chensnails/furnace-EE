@@ -2143,6 +2143,15 @@
     for (const key of data.keys) {
       const row = element("div", "live-row");
       row.append(element("span", "", `${key.name} · ${key.scope === "single" ? "单台" : "通用"} · ${key.device_count} 台${key.bound_client_id ? ` · ${key.bound_client_id}` : ""}`));
+      const updateLabel = element("label", "", "自动更新 ");
+      const updateBox = document.createElement("input"); updateBox.type = "checkbox"; updateBox.checked = key.auto_update;
+      updateBox.addEventListener("change", async () => {
+        updateBox.disabled = true;
+        try { await api(`/api/admin/probe-keys/${key.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto_update: updateBox.checked }) }); showToast("探针更新设置已保存"); }
+        catch (error) { updateBox.checked = !updateBox.checked; showToast(error.message); }
+        finally { updateBox.disabled = false; }
+      });
+      updateLabel.append(updateBox); row.append(updateLabel);
       const revoke = element("button", "danger compact", "撤销");
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
@@ -2165,24 +2174,15 @@
       if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("请输入完整的服务器根地址，例如 http://10.100.20.51:8787");
       const name = byId("probe-key-name").value.trim();
       if (!name) throw new Error("请输入密钥名称");
-      const data = await api("/api/admin/probe-keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, scope: byId("probe-key-scope").value }) });
-      generatedProbe = { token: data.token, server: url.origin };
+      const data = await api("/api/admin/probe-keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, scope: byId("probe-key-scope").value, server_url: url.origin }) });
+      generatedProbe = { windows: data.windows_script, unix: data.unix_script };
       byId("probe-token").value = data.token; byId("probe-created").hidden = false;
       await loadProbeKeys();
     } catch (error) { showToast(error.message); }
   });
   function downloadProbeScript(windows) {
     if (!generatedProbe) return;
-    const { token, server } = generatedProbe;
-    const url = "https://github.com/chensnails/furnace-EE/releases/latest/download/";
-    let script;
-    if (windows) {
-      const safeServer = server.replace(/'/g, "''");
-      script = `\uFEFF$ErrorActionPreference = 'Stop'\r\n$env:FURNACE_PROBE_TOKEN = '${token}'\r\n$temp = Join-Path $env:TEMP ('furnace-installer-' + [guid]::NewGuid().ToString('N') + '.ps1')\r\ntry {\r\n  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\r\n  Invoke-WebRequest -UseBasicParsing '${url}furnace-probe-install.ps1' -OutFile $temp\r\n  & $temp -ServerUrl '${safeServer}'\r\n} finally { Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }\r\n`;
-    } else {
-      const safeServer = server.replace(/'/g, "'\\''");
-      script = `#!/usr/bin/env bash\nset -euo pipefail\nif [ "$(id -u)" -ne 0 ]; then exec sudo bash "$0" "$@"; fi\nexport FURNACE_PROBE_TOKEN='${token}'\ntmp=$(mktemp)\ntrap 'rm -f -- "$tmp"' EXIT\ncurl -fsSL '${url}furnace-probe-install.sh' -o "$tmp"\nbash "$tmp" '${safeServer}'\n`;
-    }
+    const script = windows ? generatedProbe.windows : generatedProbe.unix;
     const blob = new Blob([script], { type: "text/plain;charset=utf-8" });
     const href = URL.createObjectURL(blob); const link = document.createElement("a");
     link.href = href; link.download = windows ? "install-furnace-probe.ps1" : "install-furnace-probe.sh";

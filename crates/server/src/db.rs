@@ -196,6 +196,15 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             "ALTER TABLE clients ADD COLUMN client_kind TEXT NOT NULL DEFAULT 'desktop'",
         )?;
     }
+    let key_columns = connection
+        .prepare("PRAGMA table_info(probe_keys)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !key_columns.iter().any(|column| column == "auto_update") {
+        connection.execute_batch(
+            "ALTER TABLE probe_keys ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
     recompute_changes(connection)?;
     Ok(())
 }
