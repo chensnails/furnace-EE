@@ -71,6 +71,20 @@
   let searchRequest = 0;
   let snapshotMatches = new Set();
   let latestSnapshotMatches = new Set();
+  let detailTab = "live";
+
+  function selectDetailTab(name, focus = false) {
+    if (!["live", "hardware", "parts", "history"].includes(name)) return;
+    detailTab = name;
+    for (const tab of ["live", "hardware", "parts", "history"]) {
+      const selected = tab === name;
+      const button = byId(`detail-tab-${tab}`);
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      byId(`detail-page-${tab}`).hidden = !selected;
+      if (selected && focus) button.focus();
+    }
+  }
 
   class AuthError extends Error {}
 
@@ -462,9 +476,11 @@
     byId("probe-count").textContent = String(clients.filter((client) => client.client_kind === "probe").length);
     byId("online-count").textContent = String(onlineCount);
     byId("snapshot-count").textContent = String(clients.reduce((total, client) => total + (Number(client.snapshot_count) || 0), 0));
+    byId("attention-offline-count").textContent = String(clients.length - onlineCount);
+    byId("attention-changed-count").textContent = String(clients.filter((client) => Number(client.part_change_versions) > 0).length);
     byId("overview-copy").textContent = clients.length
       ? `共 ${clients.length} 台设备 · 数据仅存储于内网收集端`
-      : "尚无设备上报，请在客户端配置收集端地址与令牌。";
+      : "尚无设备上报，请在 agnet 管理中生成安装命令。";
     const filteredActive = Boolean(query) || deviceView.status !== "all" || deviceView.os !== "all" || deviceView.change !== "all";
     listMessage.textContent = filteredActive
       ? `找到 ${filtered.length} / ${clients.length} 台设备`
@@ -516,7 +532,7 @@
     if (client.note) nameLine.append(element("em", "note-flag", "备注"));
     top.append(nameLine, badges);
     const machineParts = [client.manufacturer, client.model].filter(Boolean);
-    if (client.note) machineParts.push(`原名 ${client.hostname || "未知主机"}`);
+    if (client.note) machineParts.unshift(`主机 ${client.hostname || "未知"}`);
     const machine = machineParts.join(" ") || "整机信息未知";
     const clientLabel = client.client_kind === "probe" ? "agnet" : "客户端";
     card.append(top, element("p", "", machine), element("p", "", `${client.os_name || "系统未知"} · ${clientLabel} ${client.app_version || "未知"} · ${formatTime(client.last_seen)}`));
@@ -614,6 +630,7 @@
     deleteButton.title = "删除设备及其全部历史记录";
     noteButton.hidden = !currentClient;
     noteButton.title = "为设备设置备注名，不改变原始主机名";
+    selectDetailTab(detailTab);
     renderSnapshots();
   }
 
@@ -2243,6 +2260,25 @@
     } catch (error) { showToast(error.message); }
   });
   byId("refresh-button").addEventListener("click", () => loadClients());
+  function applyAttentionFilter(status, change) {
+    clearTimeout(searchTimer); searchRequest += 1;
+    deviceSearch.value = ""; snapshotMatches = new Set(); latestSnapshotMatches = new Set();
+    deviceView = { ...DEVICE_VIEW_DEFAULTS, status, change };
+    syncDeviceControls(); saveDeviceView(); renderClients({ resetScroll: true });
+    byId("device-search").focus();
+  }
+  byId("attention-offline").addEventListener("click", () => applyAttentionFilter("offline", "all"));
+  byId("attention-changed").addEventListener("click", () => applyAttentionFilter("all", "changed"));
+  for (const [index, tab] of ["live", "hardware", "parts", "history"].entries()) {
+    const button = byId(`detail-tab-${tab}`);
+    button.addEventListener("click", () => selectDetailTab(tab));
+    button.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      const tabs = ["live", "hardware", "parts", "history"];
+      selectDetailTab(tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length], true);
+    });
+  }
   serverUpdateButton.addEventListener("click", onServerUpdateClick);
   byId("logout-button").addEventListener("click", () => logout());
   compareButton.addEventListener("click", compareSelected);

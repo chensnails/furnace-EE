@@ -59,6 +59,14 @@
         </div>
       </section>
 
+      <section class="attention panel" aria-label="需要关注">
+        <div><p class="eyebrow">ATTENTION</p><h2>需要关注</h2><p class="muted small">按当前设备状态快速筛选</p></div>
+        <div class="attention-actions">
+          <button id="attention-offline" class="attention-item" type="button"><span>离线设备</span><strong id="attention-offline-count">—</strong><small>查看设备 →</small></button>
+          <button id="attention-changed" class="attention-item" type="button"><span>有部件更换记录</span><strong id="attention-changed-count">—</strong><small>查看设备 →</small></button>
+        </div>
+      </section>
+
       <div class="content-grid">
         <aside class="device-panel panel" aria-label="设备列表">
           <div class="panel-heading">
@@ -121,9 +129,15 @@
               </div>
             </div>
             <dl id="device-meta" class="device-meta"></dl>
-            <section class="telemetry-section" aria-label="实时遥测">
+            <div class="detail-tabs" role="tablist" aria-label="设备详情分类">
+              <button id="detail-tab-live" type="button" role="tab" aria-selected="true" aria-controls="detail-page-live" tabindex="0">实时状态</button>
+              <button id="detail-tab-hardware" type="button" role="tab" aria-selected="false" aria-controls="detail-page-hardware" tabindex="-1">硬件配置</button>
+              <button id="detail-tab-parts" type="button" role="tab" aria-selected="false" aria-controls="detail-page-parts" tabindex="-1">零部件更换</button>
+              <button id="detail-tab-history" type="button" role="tab" aria-selected="false" aria-controls="detail-page-history" tabindex="-1">历史快照</button>
+            </div>
+            <section id="detail-page-live" class="telemetry-section" role="tabpanel" aria-labelledby="detail-tab-live">
               <div class="section-title"><h3>实时状态</h3><span id="telemetry-age" class="badge">尚无遥测</span></div>
-              <div id="telemetry-empty" class="telemetry-empty muted small">该设备尚未上报遥测。在设备上打开炉大师客户端后会在此显示 CPU、内存、显卡、磁盘、网络、温度与电池状态。</div>
+              <div id="telemetry-empty" class="telemetry-empty muted small">该设备尚未上报遥测。安装并运行 agnet 后可查看可采集的实时状态。</div>
               <div id="telemetry-live" hidden>
                 <div class="live-grid">
                   <article class="live-card"><span>CPU</span><strong id="live-cpu">—</strong><small id="live-cpu-extra"></small><div id="cpu-meter" class="live-meter" aria-hidden="true"></div></article>
@@ -165,19 +179,20 @@
                 </div>
               </div>
             </section>
-            <section class="parts-section" aria-label="零部件更换检测">
+            <section id="detail-page-parts" class="parts-section" role="tabpanel" aria-labelledby="detail-tab-parts" hidden>
               <div class="section-title"><h3>零部件更换</h3><span id="parts-status" class="badge">—</span></div>
               <p id="parts-summary" class="muted small">正在读取序列号历史…</p>
               <p class="muted small">不计入已识别为 USB 且容量不超过 128 GiB 的磁盘；对应关系不明确时仍参与比较。</p>
               <div id="parts-list" class="parts-list" hidden></div>
             </section>
-            <section class="hardware-section" aria-label="硬件配置">
+            <section id="detail-page-hardware" class="hardware-section" role="tabpanel" aria-labelledby="detail-tab-hardware" hidden>
               <div class="section-title"><h3>硬件配置</h3><span id="hardware-source" class="badge">尚无快照</span></div>
               <p id="hardware-empty" class="muted small">正在读取最新快照…</p>
               <div id="hardware-summary" class="hardware-summary" hidden></div>
               <div id="hardware-sections" class="hardware-sections" hidden></div>
               <div id="hardware-errors" class="hw-errors" hidden></div>
             </section>
+            <section id="detail-page-history" role="tabpanel" aria-labelledby="detail-tab-history" hidden>
             <div class="timeline-heading"><h3>版本时间线</h3><button id="compare-button" class="primary compact" type="button" disabled>比较所选版本</button></div>
             <p class="muted small">点击两个版本进行比较；点击“查看 JSON”查看含序列号的完整快照。</p>
             <div id="snapshot-list" class="snapshot-list"></div>
@@ -185,6 +200,7 @@
               <div class="section-title"><h3>版本差异</h3><span id="change-count" class="badge"></span></div>
               <p id="compare-summary" class="muted small"></p>
               <div id="changes-list" class="changes-list"></div>
+            </section>
             </section>
           </div>
         </section>
