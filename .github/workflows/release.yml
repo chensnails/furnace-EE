@@ -119,14 +119,6 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -186,7 +178,7 @@ jobs:
           generate_release_notes: true
           body: |
             Windows 离线便携版：`furnace-clinet_${{ needs.check.outputs.version }}_portable_x64.exe`。无需配置，不联网，关闭即退出。
-            无界面探针以 `furnace-agnet` 命名，提供 Windows x64、Linux x64/ARM64、macOS Apple Silicon/Intel 版本；`furnace-probe` 同内容附件供旧探针自动更新兼容。安装方式见 `docs/probe.md`。
+            Windows x64 无界面探针以 `furnace-agnet` 命名；`furnace-probe` 同内容附件供旧探针自动更新兼容。Linux 和 macOS 版本暂缓发布。安装方式见 `docs/probe.md`。
             收集端通过 Docker Compose 从源码部署：
 
             ```bash

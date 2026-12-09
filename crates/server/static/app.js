@@ -2135,6 +2135,29 @@
   window.addEventListener("resize", () => renderDeviceWindow());
   const probeDialog = byId("probe-dialog");
   let generatedProbe = null;
+  let selectedProbeKey = null;
+  function probeServerUrl() {
+    const url = new URL(byId("probe-server-url").value.trim());
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("请输入完整的服务器根地址，例如 http://10.100.20.51:8787");
+    return url;
+  }
+  function showProbeDetails(data) {
+    selectedProbeKey = data.id;
+    byId("probe-created").hidden = true;
+    byId("probe-recover").hidden = true;
+    byId("probe-token").value = "";
+    byId("probe-command-windows").value = "";
+    generatedProbe = null;
+    if (!data.token) { byId("probe-recover-title").textContent = data.name; byId("probe-recover").hidden = false; return; }
+    const url = probeServerUrl();
+    const query = `server_url=${encodeURIComponent(url.origin)}&auto_update=${Boolean(data.auto_update)}`;
+    const windowsUrl = `${url.origin}/api/probe/install/windows/${data.token}?${query}`;
+    generatedProbe = true;
+    byId("probe-detail-title").textContent = `${data.name} · ${data.scope === "single" ? "单台设备" : "通用密钥"} · 自动更新${data.auto_update ? "已开启" : "已关闭"}`;
+    byId("probe-token").value = data.token;
+    byId("probe-command-windows").value = `Invoke-RestMethod -Uri '${windowsUrl.replace(/'/g, "''")}' | Invoke-Expression`;
+    byId("probe-created").hidden = false;
+  }
   async function loadProbeKeys() {
     const container = byId("probe-keys");
     clear(container);
@@ -2142,7 +2165,13 @@
     if (!data.keys.length) { container.append(element("p", "muted small", "尚未创建密钥")); return; }
     for (const key of data.keys) {
       const row = element("div", "live-row");
-      row.append(element("span", "", `${key.name} · ${key.scope === "single" ? "单台" : "通用"} · ${key.device_count} 台${key.bound_client_id ? ` · ${key.bound_client_id}` : ""}`));
+      const open = element("button", "probe-key-open", `${key.name} · ${key.scope === "single" ? "单台" : "通用"} · ${key.device_count} 台${key.bound_client_id ? ` · ${key.bound_client_id}` : ""}`);
+      open.type = "button";
+      open.addEventListener("click", async () => {
+        try { showProbeDetails(await api(`/api/admin/probe-keys/${key.id}`)); }
+        catch (error) { showToast(error.message); }
+      });
+      row.append(open);
       const revoke = element("button", "danger compact", "撤销");
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
@@ -2158,23 +2187,19 @@
     try { await loadProbeKeys(); } catch (error) { showToast(error.message); }
   });
   byId("close-probe").addEventListener("click", () => probeDialog.close());
-  probeDialog.addEventListener("close", () => { generatedProbe = null; byId("probe-token").value = ""; byId("probe-command-windows").value = ""; byId("probe-command-unix").value = ""; byId("probe-created").hidden = true; });
+  byId("probe-server-url").addEventListener("change", async () => {
+    if (selectedProbeKey === null) return;
+    try { showProbeDetails(await api(`/api/admin/probe-keys/${selectedProbeKey}`)); } catch (error) { showToast(error.message); }
+  });
+  probeDialog.addEventListener("close", () => { generatedProbe = null; selectedProbeKey = null; byId("probe-token").value = ""; byId("probe-command-windows").value = ""; byId("probe-recover-token").value = ""; byId("probe-created").hidden = true; byId("probe-recover").hidden = true; });
   byId("create-probe-key").addEventListener("click", async () => {
     try {
-      const url = new URL(byId("probe-server-url").value.trim());
-      if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("请输入完整的服务器根地址，例如 http://10.100.20.51:8787");
+      const url = probeServerUrl();
       const name = byId("probe-key-name").value.trim();
       if (!name) throw new Error("请输入密钥名称");
       const autoUpdate = byId("probe-create-auto-update").checked;
       const data = await api("/api/admin/probe-keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, scope: byId("probe-key-scope").value, server_url: url.origin, auto_update: autoUpdate }) });
-      const base = `${url.origin}/api/probe/install`;
-      const query = `server_url=${encodeURIComponent(url.origin)}&auto_update=${autoUpdate}`;
-      const windowsUrl = `${base}/windows/${data.token}?${query}`;
-      const unixUrl = `${base}/unix/${data.token}?${query}`;
-      generatedProbe = true;
-      byId("probe-command-windows").value = `Invoke-RestMethod -Uri '${windowsUrl.replace(/'/g, "''")}' | Invoke-Expression`;
-      byId("probe-command-unix").value = `set -o pipefail; curl -fsSL '${unixUrl.replace(/'/g, "'\\''")}' | sudo bash`;
-      byId("probe-token").value = data.token; byId("probe-created").hidden = false;
+      showProbeDetails({ ...data, name, scope: byId("probe-key-scope").value, auto_update: autoUpdate });
       await loadProbeKeys();
     } catch (error) { showToast(error.message); }
   });
@@ -2185,7 +2210,17 @@
     catch { field.focus(); field.select(); if (document.execCommand("copy")) showToast("安装命令已复制"); else showToast("请手动复制所选命令"); }
   }
   byId("copy-probe-windows").addEventListener("click", () => copyProbeCommand("probe-command-windows"));
-  byId("copy-probe-unix").addEventListener("click", () => copyProbeCommand("probe-command-unix"));
+  byId("confirm-probe-recover").addEventListener("click", async () => {
+    if (selectedProbeKey === null) return;
+    const token = byId("probe-recover-token").value.trim();
+    try {
+      await api(`/api/admin/probe-keys/${selectedProbeKey}/recover`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+      byId("probe-recover-token").value = "";
+      showProbeDetails(await api(`/api/admin/probe-keys/${selectedProbeKey}`));
+      await loadProbeKeys();
+      showToast("密钥已恢复");
+    } catch (error) { showToast(error.message); }
+  });
   byId("refresh-button").addEventListener("click", () => loadClients());
   serverUpdateButton.addEventListener("click", onServerUpdateClick);
   byId("logout-button").addEventListener("click", () => logout());

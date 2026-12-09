@@ -205,6 +205,9 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             "ALTER TABLE probe_keys ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0",
         )?;
     }
+    if !key_columns.iter().any(|column| column == "encrypted_token") {
+        connection.execute_batch("ALTER TABLE probe_keys ADD COLUMN encrypted_token BLOB")?;
+    }
     recompute_changes(connection)?;
     Ok(())
 }

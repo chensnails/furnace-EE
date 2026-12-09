@@ -15,6 +15,7 @@ base64 = "0.22"
 chrono = { version = "0.4.45", features = ["serde"] }
 furnace-protocol = { path = "../protocol" }
 rand = "0.9.2"
+ring = "0.17.14"
 rusqlite = { version = "0.38.0", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy", "charset"] }
 serde = { version = "1.0", features = ["derive"] }

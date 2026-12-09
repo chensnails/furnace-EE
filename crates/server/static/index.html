@@ -205,7 +205,7 @@
   </dialog>
   <dialog id="probe-dialog" class="json-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">PROBE MANAGEMENT</p><h2>探针管理</h2></div><button id="close-probe" class="icon-button" type="button" aria-label="关闭">×</button></div>
-    <p class="muted small">单台密钥首次上报后绑定一台设备；通用密钥可用于多台设备。撤销后，使用该密钥的探针将无法继续上报。</p>
+    <p class="muted small">单台密钥首次上报后绑定一台设备；通用密钥可用于多台设备。点击密钥可再次查看安装命令。</p>
     <p class="muted small">自动更新默认关闭，勾选后对该密钥下所有探针生效；探针约每六小时检查一次。旧版探针需先手动升级。</p>
     <label for="probe-server-url">探针访问的服务器地址</label>
     <input id="probe-server-url" type="url" placeholder="http://服务器地址:8787">
@@ -215,7 +215,8 @@
     <select id="probe-key-scope"><option value="single">单台设备</option><option value="shared">通用密钥（批量装机）</option></select>
     <label class="probe-update-option"><input id="probe-create-auto-update" type="checkbox"><span>自动更新探针</span></label>
     <div class="dialog-actions"><button id="create-probe-key" class="primary compact" type="button">生成密钥和安装命令</button></div>
-    <div id="probe-created" hidden><p class="muted small">命令包含密钥，请妥善保管；关闭窗口后无法再次显示。Windows 命令需在管理员 PowerShell 运行；Linux/macOS 命令需要 sudo。密钥撤销后命令失效。</p><input id="probe-token" readonly aria-label="新生成的密钥"><label for="probe-command-windows">Windows 管理员 PowerShell</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制 Windows 命令</button><label for="probe-command-unix">Linux / macOS</label><textarea id="probe-command-unix" rows="3" readonly></textarea><button id="copy-probe-unix" class="ghost compact" type="button">复制 Linux / macOS 命令</button></div>
+    <div id="probe-created" hidden><p id="probe-detail-title" class="small"></p><p class="muted small">命令包含密钥，请妥善保管；在管理员 PowerShell 中运行。密钥撤销后命令失效。</p><input id="probe-token" readonly aria-label="探针密钥"><label for="probe-command-windows">Windows 管理员 PowerShell</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制 Windows 命令</button></div>
+    <div id="probe-recover" hidden><p id="probe-recover-title" class="small"></p><p class="muted small">此旧密钥仅保存了摘要，探针下次上报后可自动恢复。若设备尚未上报，也可输入原密钥恢复。</p><input id="probe-recover-token" type="password" autocomplete="off" placeholder="输入原密钥"><div class="dialog-actions"><button id="confirm-probe-recover" class="ghost compact" type="button">恢复密钥</button></div></div>
     <h3>已创建的密钥</h3><div id="probe-keys" class="live-list"></div>
   </dialog>
   <dialog id="note-dialog" class="json-dialog note-dialog">

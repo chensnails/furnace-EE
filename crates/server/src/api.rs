@@ -104,6 +104,18 @@ struct ProbePolicyRequest {
 struct ProbeKeySettings {
     auto_update: bool,
 }
+#[derive(Deserialize)]
+struct RecoverProbeKey {
+    token: String,
+}
+struct StoredProbeKey {
+    name: String,
+    scope: String,
+    auto_update: bool,
+    bound: Option<String>,
+    hash: Vec<u8>,
+    encrypted: Option<Vec<u8>>,
+}
 struct JsonPath<T>(pub T);
 
 impl<T, S> FromRequestParts<S> for JsonPath<T>
@@ -208,8 +220,11 @@ pub fn router(state: AppState) -> Router {
         .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
         .route(
             "/probe-keys/{id}",
-            delete(delete_probe_key).put(update_probe_key),
+            get(probe_key_detail)
+                .delete(delete_probe_key)
+                .put(update_probe_key),
         )
+        .route("/probe-keys/{id}/recover", post(recover_probe_key))
         .route("/clients/{id}", delete(admin_delete_client))
         .route("/clients/{id}/note", put(admin_set_note))
         .route("/update/install", post(crate::update::install))
@@ -262,21 +277,39 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
                 | "/probe/policy"
         )
     {
-        let hash = request
+        let credential = request
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split_once(' '))
             .filter(|(s, _)| s.eq_ignore_ascii_case("Bearer"))
-            .map(|(_, v)| sha256(v.as_bytes()));
-        if let Some(hash) = hash {
+            .map(|(_, v)| v.to_owned());
+        if let Some(credential) = credential {
+            let hash = sha256(credential.as_bytes());
+            let encryption_key = state.token_hash;
             let exists = state
                 .with_database(move |db| {
-                    Ok(db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM probe_keys WHERE token_hash=?1)",
-                        params![hash.as_slice()],
-                        |row| row.get::<_, bool>(0),
-                    )?)
+                    let stored = db
+                        .query_row(
+                            "SELECT encrypted_token FROM probe_keys WHERE token_hash=?1",
+                            params![hash.as_slice()],
+                            |row| row.get::<_, Option<Vec<u8>>>(0),
+                        )
+                        .optional()?;
+                    if let Some(stored) = stored {
+                        if stored.as_deref().is_none_or(|value| {
+                            decrypt_probe_token(&encryption_key, &hash, value).is_err()
+                        }) && let Ok(encrypted) =
+                            encrypt_probe_token(&encryption_key, &credential)
+                        {
+                            db.execute(
+                                "UPDATE probe_keys SET encrypted_token=?1 WHERE token_hash=?2",
+                                params![encrypted, hash.as_slice()],
+                            )?;
+                        }
+                        return Ok(true);
+                    }
+                    Ok(false)
                 })
                 .await
                 .unwrap_or(false);
@@ -350,6 +383,59 @@ fn constant_time_hash(token: &str, expected: &[u8; 32]) -> bool {
         == 0
 }
 
+fn probe_secret_key(server_token_hash: &[u8; 32]) -> Result<ring::aead::LessSafeKey, ApiError> {
+    let mut material = b"furnace-ee probe key encryption v1\0".to_vec();
+    material.extend_from_slice(server_token_hash);
+    let key = sha256(&material);
+    let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, &key)
+        .map_err(|_| ApiError::internal("无法初始化密钥加密"))?;
+    Ok(ring::aead::LessSafeKey::new(unbound))
+}
+
+fn encrypt_probe_token(server_token_hash: &[u8; 32], token: &str) -> Result<Vec<u8>, ApiError> {
+    let key = probe_secret_key(server_token_hash)?;
+    let mut nonce = [0u8; 12];
+    rand::rng().fill_bytes(&mut nonce);
+    let mut ciphertext = token.as_bytes().to_vec();
+    key.seal_in_place_append_tag(
+        ring::aead::Nonce::assume_unique_for_key(nonce),
+        ring::aead::Aad::from(sha256(token.as_bytes())),
+        &mut ciphertext,
+    )
+    .map_err(|_| ApiError::internal("无法加密密钥"))?;
+    let mut result = nonce.to_vec();
+    result.extend_from_slice(&ciphertext);
+    Ok(result)
+}
+
+fn decrypt_probe_token(
+    server_token_hash: &[u8; 32],
+    hash: &[u8],
+    encrypted: &[u8],
+) -> Result<String, ApiError> {
+    let (nonce, ciphertext) = encrypted
+        .split_at_checked(12)
+        .ok_or_else(|| ApiError::internal("密钥数据无效"))?;
+    let nonce: [u8; 12] = nonce
+        .try_into()
+        .map_err(|_| ApiError::internal("密钥数据无效"))?;
+    let mut buffer = ciphertext.to_vec();
+    let plaintext = probe_secret_key(server_token_hash)?
+        .open_in_place(
+            ring::aead::Nonce::assume_unique_for_key(nonce),
+            ring::aead::Aad::from(hash),
+            &mut buffer,
+        )
+        .map_err(|_| ApiError::internal("无法解密密钥，请检查服务端令牌是否变化"))?;
+    let token = std::str::from_utf8(plaintext)
+        .map_err(|_| ApiError::internal("密钥数据无效"))?
+        .to_owned();
+    if sha256(token.as_bytes()).as_slice() != hash {
+        return Err(ApiError::internal("密钥校验失败"));
+    }
+    Ok(token)
+}
+
 fn authorize_probe(db: &mut Connection, hash: &[u8; 32], client_id: &str) -> Result<(), ApiError> {
     let key: Option<(i64, String, Option<String>)> = db
         .query_row(
@@ -395,11 +481,60 @@ fn authorize_probe(db: &mut Connection, hash: &[u8; 32], client_id: &str) -> Res
 
 async fn list_probe_keys(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let keys = state.with_database(|db| {
-        let mut stmt = db.prepare("SELECT k.id,k.name,k.scope,k.bound_client_id,k.created_at,COUNT(c.client_id),k.auto_update FROM probe_keys k LEFT JOIN probe_key_clients c ON c.key_id=k.id GROUP BY k.id ORDER BY k.id DESC")?;
-        let rows = stmt.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"scope":r.get::<_,String>(2)?,"bound_client_id":r.get::<_,Option<String>>(3)?,"created_at":r.get::<_,String>(4)?,"device_count":r.get::<_,i64>(5)?,"auto_update":r.get::<_,bool>(6)?})))?.collect::<Result<Vec<_>,_>>()?;
+        let mut stmt = db.prepare("SELECT k.id,k.name,k.scope,k.bound_client_id,k.created_at,COUNT(c.client_id),k.auto_update,k.encrypted_token IS NOT NULL FROM probe_keys k LEFT JOIN probe_key_clients c ON c.key_id=k.id GROUP BY k.id ORDER BY k.id DESC")?;
+        let rows = stmt.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"scope":r.get::<_,String>(2)?,"bound_client_id":r.get::<_,Option<String>>(3)?,"created_at":r.get::<_,String>(4)?,"device_count":r.get::<_,i64>(5)?,"auto_update":r.get::<_,bool>(6)?,"recoverable":r.get::<_,bool>(7)?})))?.collect::<Result<Vec<_>,_>>()?;
         Ok(rows)
     }).await?;
     Ok(Json(json!({"keys": keys})))
+}
+
+async fn probe_key_detail(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Response, ApiError> {
+    let encryption_key = state.token_hash;
+    let data = state.with_database(move |db| {
+        let row = db.query_row(
+            "SELECT name,scope,auto_update,bound_client_id,token_hash,encrypted_token FROM probe_keys WHERE id=?1",
+            params![id], |row| Ok(StoredProbeKey { name:row.get(0)?, scope:row.get(1)?, auto_update:row.get(2)?, bound:row.get(3)?, hash:row.get(4)?, encrypted:row.get(5)? }),
+        ).optional()?;
+        let StoredProbeKey { name, scope, auto_update, bound, hash, encrypted } = row.ok_or_else(|| ApiError::not_found("密钥"))?;
+        // 服务器令牌更换后旧密文无法解开；可由探针下次上报或管理员提供原密钥恢复。
+        let token = encrypted.as_deref().and_then(|value| decrypt_probe_token(&encryption_key, &hash, value).ok());
+        Ok(json!({"id":id,"name":name,"scope":scope,"auto_update":auto_update,"bound_client_id":bound,"token":token}))
+    }).await?;
+    let mut response = Json(data).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
+async fn recover_probe_key(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+    Json(request): Json<RecoverProbeKey>,
+) -> Result<Json<Value>, ApiError> {
+    let token = request.token.trim().to_owned();
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ApiError::bad_request("密钥格式无效"));
+    }
+    let hash = sha256(token.as_bytes());
+    let encrypted = encrypt_probe_token(&state.token_hash, &token)?;
+    state
+        .with_database(move |db| {
+            if db.execute(
+                "UPDATE probe_keys SET encrypted_token=?1 WHERE id=?2 AND token_hash=?3",
+                params![encrypted, id, hash.as_slice()],
+            )? == 0
+            {
+                return Err(ApiError::bad_request("密钥与该记录不匹配"));
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn update_probe_key(
@@ -472,16 +607,18 @@ async fn create_probe_key(
     rand::rng().fill_bytes(&mut bytes);
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     let hash = sha256(token.as_bytes());
+    let encrypted = encrypt_probe_token(&state.token_hash, &token)?;
     let id = state
         .with_database(move |db| {
             db.execute(
-                "INSERT INTO probe_keys(name,token_hash,scope,created_at,auto_update) VALUES(?1,?2,?3,?4,?5)",
+                "INSERT INTO probe_keys(name,token_hash,scope,created_at,auto_update,encrypted_token) VALUES(?1,?2,?3,?4,?5,?6)",
                 params![
                     name,
                     hash.as_slice(),
                     request.scope,
                     chrono::Utc::now().to_rfc3339(),
-                    request.auto_update
+                    request.auto_update,
+                    encrypted
                 ],
             )?;
             Ok(db.last_insert_rowid())
@@ -1000,6 +1137,129 @@ mod tests {
         upload_client(&app, "desktop").await;
         assert_eq!(
             submit(&app, &shared, "desktop", true).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_key_can_be_reused_and_legacy_key_restored() {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = crate::db::open(&directory.path().join("test.db")).unwrap();
+        let state = AppState::new(
+            connection,
+            sha256(TOKEN.as_bytes()),
+            admin_hash_for(ADMIN_USER, ADMIN_PASSWORD),
+        );
+        let app = router(state.clone());
+        let create = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/admin/probe-keys")
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"name":"reuse","scope":"shared","server_url":"http://localhost:8787"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(create).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let id = data["id"].as_i64().unwrap();
+        let token = data["token"].as_str().unwrap().to_owned();
+        let encrypted: Vec<u8> = state
+            .database
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT encrypted_token FROM probe_keys WHERE id=?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            !encrypted
+                .windows(token.len())
+                .any(|part| part == token.as_bytes())
+        );
+        async fn detail(app: &Router, id: i64) -> Value {
+            let req = axum::http::Request::builder()
+                .uri(format!("/api/admin/probe-keys/{id}"))
+                .header(header::AUTHORIZATION, admin_header())
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                res.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-store"
+            );
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap()
+        }
+        assert_eq!(detail(&app, id).await["token"], token);
+        state
+            .database
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE probe_keys SET encrypted_token=NULL WHERE id=?1",
+                params![id],
+            )
+            .unwrap();
+        assert!(detail(&app, id).await["token"].is_null());
+        let bad = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/admin/probe-keys/{id}/recover"))
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"token":"a".repeat(64)}).to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(bad).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let recover = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/admin/probe-keys/{id}/recover"))
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"token":token}).to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(recover).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(detail(&app, id).await["token"], token);
+        state
+            .database
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE probe_keys SET encrypted_token=NULL WHERE id=?1",
+                params![id],
+            )
+            .unwrap();
+        let mut payload = payload("legacy-probe");
+        payload.client_kind = furnace_protocol::ClientKind::Probe;
+        let upload = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(upload).await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(detail(&app, id).await["token"], token);
+        let unauth = axum::http::Request::builder()
+            .uri(format!("/api/admin/probe-keys/{id}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(unauth).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
     }

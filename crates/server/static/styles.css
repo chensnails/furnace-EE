@@ -399,6 +399,9 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 #probe-dialog textarea { font: 12px/1.5 ui-monospace, Consolas, monospace; resize: vertical; overflow-wrap: anywhere; }
 #probe-created { margin: 14px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-sm); }
 #probe-token { font-family: ui-monospace, Consolas, monospace; }
+#probe-recover { margin: 14px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.probe-key-open { min-width: 0; flex: 1; padding: 3px 0; border: 0; background: transparent; color: var(--ink-soft); text-align: left; overflow-wrap: anywhere; }
+.probe-key-open:hover { color: var(--ember); }
 .warning-text { margin: 16px 0 12px; padding: 10px 12px 10px 13px; border: 1px solid rgba(255,180,92,.28); border-left: 3px solid var(--amber); border-radius: var(--r-sm); background: rgba(255,180,92,.05); color: var(--amber); font-size: 12.5px; line-height: 1.6; }
 .json-dialog pre { max-height: 55vh; margin: 0; padding: 16px; overflow: auto; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--inset); color: var(--ink-soft); font: 12px/1.7 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
 .uninstall-code { width: 100%; min-height: 96px; margin: 12px 0; padding: 12px; resize: vertical; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--inset); color: var(--ink-soft); font: 12px/1.6 ui-monospace, Consolas, monospace; word-break: break-all; }
