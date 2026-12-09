@@ -110,7 +110,7 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
     if !furnace_protocol::version_newer(version, env!("CARGO_PKG_VERSION")) {
         return Ok(false);
     }
-    let name = format!("furnace-probe_{version}_{target}");
+    let name = format!("furnace-agnet_{version}_{target}");
     let base = format!("{REPO}/{}", release.tag_name);
     let sums = download(client, &format!("{base}/SHA256SUMS.txt"), 256 * 1024).await?;
     let expected = checksum(
@@ -208,13 +208,13 @@ mod tests {
     #[test]
     fn checksum_must_match_exact_asset_and_valid_digest() {
         let hash = "a".repeat(64);
-        let sums = format!("{hash}  furnace-probe_1.2.3_x86_64-pc-windows-msvc.exe\n");
+        let sums = format!("{hash}  furnace-agnet_1.2.3_x86_64-pc-windows-msvc.exe\n");
         assert_eq!(
-            checksum(&sums, "furnace-probe_1.2.3_x86_64-pc-windows-msvc.exe"),
+            checksum(&sums, "furnace-agnet_1.2.3_x86_64-pc-windows-msvc.exe"),
             Some(hash)
         );
         assert_eq!(
-            checksum(&sums, "furnace-probe_1.2.4_x86_64-pc-windows-msvc.exe"),
+            checksum(&sums, "furnace-agnet_1.2.4_x86_64-pc-windows-msvc.exe"),
             None
         );
         assert_eq!(checksum("bad  probe", "probe"), None);

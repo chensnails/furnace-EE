@@ -1,10 +1,10 @@
 # 炉大师 Furnace EE
 
-从 1.0.0 开始，项目分为三个独立部分：Windows 离线便携客户端、跨平台后台探针和 Docker 部署的服务端。
+从 1.0.1 开始，项目分为三个独立部分：Windows 离线便携客户端、跨平台后台探针和 Docker 部署的服务端。
 
 ## Windows 离线便携客户端
 
-从 [GitHub Releases](https://github.com/chensnails/furnace-EE/releases) 下载 `furnace-clinet_1.0.0_portable_x64.exe`，可复制到 U 盘后在 Windows x64 上直接运行。程序查看硬件配置、序列号并提供跑分，不需要安装或配置文件，不上报数据、不检查更新，也不设置开机自启或驻留托盘；关闭窗口即退出。
+从 [GitHub Releases](https://github.com/chensnails/furnace-EE/releases) 下载 `furnace-clinet_1.0.1_portable_x64.exe`，可复制到 U 盘后在 Windows x64 上直接运行。程序查看硬件配置、序列号并提供跑分，不需要安装或配置文件，不上报数据、不检查更新，也不设置开机自启或驻留托盘；关闭窗口即退出。
 
 启动时会请求管理员权限，用于读取部分受限硬件信息；拒绝后仍可运行，个别指标可能无法读取。界面依赖系统中的 WebView2 Runtime。跑分历史优先写入程序旁的 `furnace-data/history`，目录不可写时回退到用户的应用数据目录；导出文件由用户主动生成。
 

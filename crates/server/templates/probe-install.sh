@@ -31,7 +31,7 @@ tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/r
 case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo '无法识别 GitHub 最新发布版本。' >&2; exit 1 ;; esac
 version=${tag#v}
 case "$version" in *[!0-9.]*) echo '版本号格式无效。' >&2; exit 1 ;; esac
-asset="furnace-probe_${version}_${target}"
+asset="furnace-agnet_${version}_${target}"
 base="https://github.com/chensnails/furnace-EE/releases/download/$tag"
 printf '检测到 %s，下载版本 %s…\n' "$target" "$version"
 curl -fsSL --connect-timeout 15 "$base/$asset" -o "$tmp/$asset"

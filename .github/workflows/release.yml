@@ -143,7 +143,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force probe-out | Out-Null
           $suffix = if ($env:RUNNER_OS -eq 'Windows') { '.exe' } else { '' }
-          Copy-Item "target/${{ matrix.target }}/release/furnace-probe$suffix" "probe-out/furnace-probe_${{ needs.check.outputs.version }}_${{ matrix.target }}$suffix"
+          $source = "target/${{ matrix.target }}/release/furnace-probe$suffix"
+          Copy-Item $source "probe-out/furnace-agnet_${{ needs.check.outputs.version }}_${{ matrix.target }}$suffix"
+          # 旧探针仅认识旧名称；此别名保证已启用的自动更新继续工作。
+          Copy-Item $source "probe-out/furnace-probe_${{ needs.check.outputs.version }}_${{ matrix.target }}$suffix"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: probe-${{ matrix.target }}
@@ -183,7 +186,7 @@ jobs:
           generate_release_notes: true
           body: |
             Windows 离线便携版：`furnace-clinet_${{ needs.check.outputs.version }}_portable_x64.exe`。无需配置，不联网，关闭即退出。
-            无界面探针提供 Windows x64、Linux x64/ARM64、macOS Apple Silicon/Intel 版本；安装方式见 `docs/probe.md`。
+            无界面探针以 `furnace-agnet` 命名，提供 Windows x64、Linux x64/ARM64、macOS Apple Silicon/Intel 版本；`furnace-probe` 同内容附件供旧探针自动更新兼容。安装方式见 `docs/probe.md`。
             收集端通过 Docker Compose 从源码部署：
 
             ```bash

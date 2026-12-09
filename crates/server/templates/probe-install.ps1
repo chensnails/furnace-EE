@@ -20,7 +20,7 @@ try {
     $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/chensnails/furnace-EE/releases/latest' -Headers @{ 'User-Agent' = 'Furnace-EE-Probe-Installer' }
     if ($release.tag_name -notmatch '^v(\d+\.\d+\.\d+)$') { throw '无法识别 GitHub 最新发布版本。' }
     $tag = $release.tag_name; $version = $Matches[1]
-    $asset = "furnace-probe_${version}_x86_64-pc-windows-msvc.exe"
+    $asset = "furnace-agnet_${version}_x86_64-pc-windows-msvc.exe"
     $base = "https://github.com/chensnails/furnace-EE/releases/download/$tag"
     Write-Host "检测到 Windows x64，下载版本 $version…"
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile (Join-Path $tmp $asset)

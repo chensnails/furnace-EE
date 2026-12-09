@@ -2,6 +2,8 @@
 
 探针以独立服务运行，不打开窗口，也不依赖桌面客户端。安装时提供收集端地址和上传令牌；令牌只写入受系统权限保护的本地配置，服务命令行不包含令牌。请在受信任网络中使用 HTTP，或为收集端配置 HTTPS。
 
+各平台的发布文件统一使用 `furnace-agnet_版本_平台` 名称。为兼容已安装的旧探针自动更新，Release 暂时保留内容相同的 `furnace-probe` 名称附件。
+
 ## 服务端生成部署脚本
 
 登录收集端点击“探针管理”，输入探针可访问的服务器地址，选择单台或通用密钥及是否自动更新，然后复制生成的安装命令。命令从收集端获取脚本；脚本自动识别系统，从 GitHub Release 下载探针、校验 SHA-256 并注册系统服务。
@@ -17,21 +19,21 @@ Windows 使用管理员 PowerShell 执行生成的命令；Linux 和 macOS 使�
 在管理员 PowerShell 中运行：
 
 ```powershell
-.\furnace-probe_1.0.0_x86_64-pc-windows-msvc.exe install --server-url http://服务器地址:8787 --token 上传令牌
+.\furnace-agnet_1.0.1_x86_64-pc-windows-msvc.exe install --server-url http://服务器地址:8787 --token 上传令牌
 sc.exe query FurnaceEEProbe
 ```
 
 服务设置为系统启动时自动运行，配置、程序、编号与日志存放在 `C:\Program Files (x86)\FurnaceEE Probe`，权限限制为系统和管理员。停止并移除服务：
 
 ```powershell
-.\furnace-probe_1.0.0_x86_64-pc-windows-msvc.exe uninstall
+.\furnace-agnet_1.0.1_x86_64-pc-windows-msvc.exe uninstall
 ```
 
 ## Linux x64 / ARM64（systemd）
 
 ```bash
-chmod +x ./furnace-probe_1.0.0_x86_64-unknown-linux-gnu
-sudo ./furnace-probe_1.0.0_x86_64-unknown-linux-gnu install --server-url http://服务器地址:8787 --token 上传令牌
+chmod +x ./furnace-agnet_1.0.1_x86_64-unknown-linux-gnu
+sudo ./furnace-agnet_1.0.1_x86_64-unknown-linux-gnu install --server-url http://服务器地址:8787 --token 上传令牌
 sudo systemctl status furnace-probe.service
 ```
 
@@ -40,7 +42,7 @@ sudo systemctl status furnace-probe.service
 ARM64 Linux 请将命令中的 `x86_64-unknown-linux-gnu` 替换为 `aarch64-unknown-linux-gnu`。
 
 ```bash
-sudo ./furnace-probe_1.0.0_x86_64-unknown-linux-gnu uninstall
+sudo ./furnace-agnet_1.0.1_x86_64-unknown-linux-gnu uninstall
 ```
 
 ## macOS（launchd）
@@ -48,15 +50,15 @@ sudo ./furnace-probe_1.0.0_x86_64-unknown-linux-gnu uninstall
 Apple Silicon 使用 `aarch64-apple-darwin`，Intel 使用 `x86_64-apple-darwin` 附件。以下以 Apple Silicon 为例：
 
 ```bash
-chmod +x ./furnace-probe_1.0.0_aarch64-apple-darwin
-sudo ./furnace-probe_1.0.0_aarch64-apple-darwin install --server-url http://服务器地址:8787 --token 上传令牌
+chmod +x ./furnace-agnet_1.0.1_aarch64-apple-darwin
+sudo ./furnace-agnet_1.0.1_aarch64-apple-darwin install --server-url http://服务器地址:8787 --token 上传令牌
 sudo launchctl print system/dev.furnace.ee.probe
 ```
 
 服务设置为系统启动时自动运行；程序、配置、编号和日志位于 `/Library/Application Support/FurnaceEE/probe`，目录仅 root 可访问。移除服务：
 
 ```bash
-sudo ./furnace-probe_1.0.0_aarch64-apple-darwin uninstall
+sudo ./furnace-agnet_1.0.1_aarch64-apple-darwin uninstall
 ```
 
 卸载服务保留本机配置、二进制、编号及日志，以免意外丢失设备身份；使用相同版本和配置可重新安装。配置变更或升级探针时，先卸载服务、备份配置与编号，再由管理员更新受保护目录内的 `probe.json` 和程序文件。需要彻底清除数据时，由管理员自行删除相应目录。
