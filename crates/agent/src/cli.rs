@@ -28,13 +28,18 @@ pub fn dispatch() -> Entry {
             print_help();
             Entry::Exit(0)
         }
-        None | Some("--elevated") => {
+        None | Some("--elevated" | "--minimized" | "--skip-pending-update") => {
             // --elevated 是提升权限后重新拉起的自己，同样进界面
             // 已有窗口（包括收进托盘的）时直接还原并退出，避免重复实例
-            if focus_existing_window() {
+            let silent = arguments.iter().any(|arg| arg == "--minimized");
+            if if silent {
+                gui_running()
+            } else {
+                focus_existing_window()
+            } {
                 return Entry::Exit(0);
             }
-            spawn_tray();
+            spawn_tray(silent);
             Entry::Gui
         }
         _ => {
@@ -53,18 +58,22 @@ fn print_help() {
          \x20 furnace-clinet --elevated 以管理员权限运行时由提权流程自动追加\n\
          \x20 furnace-clinet version\n\
          关闭窗口只会收进托盘；从托盘菜单“退出”才会结束程序并停止上报。\n\
-         绿色单文件，不需要安装、不写服务、不建开机自启项。",
+         绿色单文件，不需要安装或服务；可在关于页选择登录启动。",
         env!("CARGO_PKG_VERSION")
     );
 }
 
 #[cfg(windows)]
-fn spawn_tray() {
+fn spawn_tray(silent: bool) {
     let Ok(executable) = std::env::current_exe() else {
         return;
     };
-    let _ = Command::new(executable)
-        .arg("--tray")
+    let mut command = Command::new(executable);
+    command.arg("--tray");
+    if silent {
+        command.arg("--silent");
+    }
+    let _ = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -73,7 +82,7 @@ fn spawn_tray() {
 }
 
 #[cfg(not(windows))]
-fn spawn_tray() {}
+fn spawn_tray(_silent: bool) {}
 
 #[cfg(windows)]
 struct WindowSearch {

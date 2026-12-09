@@ -1,6 +1,7 @@
 // 发布版不弹控制台窗口
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod commands;
 mod elevate;
 mod history;
@@ -15,6 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const EXIT_EVENT: &str = "Local\\FurnaceAgentExit";
 
 fn main() {
+    if update::handle_update_helper() {
+        return;
+    }
     elevate::log(&format!(
         "启动 args={:?} 管理员={}",
         std::env::args().skip(1).collect::<Vec<_>>(),
@@ -33,7 +37,8 @@ fn main() {
     }
     // 先按需提权，再抢单实例：提权会重新拉起一个进程，
     // 如果这时已经持有互斥体，新进程会误判“已在运行”而直接退出。
-    if elevate::needed() {
+    let minimized = std::env::args().any(|arg| arg == "--minimized");
+    if !minimized && elevate::needed() {
         match elevate::relaunch() {
             // 管理员进程已经起来了，这一份立刻让位
             elevate::Elevation::Started => return,
@@ -181,9 +186,15 @@ fn spawn_exit_watcher(app: tauri::AppHandle, stop: Arc<AtomicBool>) {
 fn spawn_exit_watcher(_app: tauri::AppHandle, _stop: Arc<AtomicBool>) {}
 
 fn run_gui(stop: Arc<AtomicBool>) {
+    use tauri::Manager;
     let result = tauri::Builder::default()
         .manage(commands::BenchState::default())
         .setup(move |app| {
+            if !std::env::args().any(|arg| arg == "--minimized")
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.show();
+            }
             spawn_exit_watcher(app.handle().clone(), Arc::clone(&stop));
             Ok(())
         })
@@ -224,7 +235,11 @@ fn run_gui(stop: Arc<AtomicBool>) {
             commands::open_driver_page,
             commands::open_data_dir,
             update::check_update,
+            update::prepare_update,
+            update::install_update,
             update::open_release_page,
+            autostart::autostart_enabled,
+            autostart::set_autostart,
         ])
         .run(tauri::generate_context!());
     // 没有控制台,出错不能无声闪退:弹窗说明。缺 WebView2 是最常见的原因,单独提示去装

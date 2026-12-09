@@ -503,7 +503,8 @@
     const machineParts = [client.manufacturer, client.model].filter(Boolean);
     if (client.note) machineParts.push(`原名 ${client.hostname || "未知主机"}`);
     const machine = machineParts.join(" ") || "整机信息未知";
-    card.append(top, element("p", "", machine), element("p", "", `${client.os_name || "系统未知"} · 客户端 ${client.app_version || "未知"} · ${formatTime(client.last_seen)}`));
+    const clientLabel = client.client_kind === "probe" ? "探针" : "客户端";
+    card.append(top, element("p", "", machine), element("p", "", `${client.os_name || "系统未知"} · ${clientLabel} ${client.app_version || "未知"} · ${formatTime(client.last_seen)}`));
     // IP 会随 DHCP 变，展示最近一次采样值，便于确认搜索命中的是哪台
     const rawIps = client.ip_addresses || [];
     const primaryIp = rawIps.find((ip) => ip.includes(".")) || rawIps[0];

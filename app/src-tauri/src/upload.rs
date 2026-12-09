@@ -82,6 +82,7 @@ pub async fn upload(_app: AppHandle, hardware: HardwareInfo, serials: SerialInfo
         schema_version: SCHEMA_VERSION,
         client_id: client_id.clone(),
         app_version: env!("CARGO_PKG_VERSION").into(),
+        client_kind: furnace_protocol::ClientKind::Desktop,
         hardware,
         serials,
     };

@@ -94,30 +94,35 @@ jobs:
         working-directory: app
         run: pnpm install --frozen-lockfile
 
-      - name: 打包
+      - name: 打包便携版
         working-directory: app
         run: pnpm tauri build
 
-      # 只发一个 exe,下载就能运行。GitHub 的附件名不支持中文,文件名用英文
+      - name: 保存便携版
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target/release/furnace-clinet.exe "out/furnace-clinet_${{ needs.check.outputs.version }}_portable_x64.exe"
+
+      - name: 打包安装版
+        working-directory: app
+        run: pnpm tauri build --features installed --config src-tauri/tauri.installed.conf.json
+
+      # 安装版同时发布用于应用内更新的程序和 NSIS 安装包。
       - name: 整理发布文件
         shell: pwsh
         run: |
           $version = "${{ needs.check.outputs.version }}"
           New-Item -ItemType Directory -Force out | Out-Null
-          $exe = "out/furnace-clinet_${version}_x64.exe"
-          Copy-Item target/release/furnace-clinet.exe $exe
-
-          # 体积目标 ≤ 20 MB,超了就在构建摘要里标出来
-          $f = Get-Item $exe
-          $mb = [math]::Round($f.Length / 1MB, 2)
-          Write-Output "$($f.Name):$mb MB"
-          if ($f.Length -gt 20MB) {
-            Write-Output "::warning::$($f.Name) 有 $mb MB,超过 20 MB 的体积目标"
-          }
-
-          "{0}  {1}" -f (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower(), $f.Name |
-            Set-Content -Encoding ascii out/client.sha256
-          Get-Content out/client.sha256
+          Copy-Item target/release/furnace-clinet.exe "out/furnace-clinet_${version}_installed_x64.exe"
+          $setup = @(Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe')
+          if ($setup.Count -ne 1) { throw "Expected one NSIS installer; found $($setup.Count)" }
+          Copy-Item $setup[0].FullName "out/furnace-EE_${version}_setup_x64.exe"
+          Copy-Item scripts/furnace-probe-install.* out/
+          Get-ChildItem out -Filter '*.exe' | Sort-Object Name | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii out/SHA256SUMS.txt
+          Get-Content out/SHA256SUMS.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -125,9 +130,49 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  probe:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - name: 安装 Rust 目标
+        run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: 构建探针
+        run: cargo build --release --locked -p furnace-probe --target ${{ matrix.target }}
+      - name: 整理探针
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force probe-out | Out-Null
+          $suffix = if ($env:RUNNER_OS -eq 'Windows') { '.exe' } else { '' }
+          Copy-Item "target/${{ matrix.target }}/release/furnace-probe$suffix" "probe-out/furnace-probe_${{ needs.check.outputs.version }}_${{ matrix.target }}$suffix"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: probe-${{ matrix.target }}
+          path: probe-out/*
+          if-no-files-found: error
+
   # 只有这一步有写权限:不碰源码、不跑构建,只把上一步的产物发出去
   publish:
-    needs: [check, build]
+    needs: [check, build, probe]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -137,9 +182,15 @@ jobs:
           name: release-files
           path: out
 
-      - name: 汇总校验文件
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: probe-*
+          path: out
+          merge-multiple: true
+
+      - name: 更新全部附件校验值
         run: |
-          mv out/client.sha256 out/SHA256SUMS.txt
+          sha256sum out/furnace-* | sed 's#  out/#  #' > out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -151,7 +202,10 @@ jobs:
           make_latest: true
           generate_release_notes: true
           body: |
-            唯一客户端资源：`furnace-clinet_${{ needs.check.outputs.version }}_x64.exe`（桌面端）。
+            便携版：`furnace-clinet_${{ needs.check.outputs.version }}_portable_x64.exe`。
+            安装版：`furnace-EE_${{ needs.check.outputs.version }}_setup_x64.exe`。管理员命令行静默安装：`furnace-EE_${{ needs.check.outputs.version }}_setup_x64.exe /S`，默认安装到 `C:\Program Files (x86)\Furnace EE`。
+            `furnace-clinet_${{ needs.check.outputs.version }}_installed_x64.exe` 供安装版应用内更新使用。
+            无界面探针提供 Windows x64、Linux x64/ARM64、macOS Apple Silicon/Intel 版本；安装方式见 `docs/probe.md`。
             收集端通过 Docker Compose 从源码部署：
 
             ```bash

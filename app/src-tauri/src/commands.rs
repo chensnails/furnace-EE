@@ -338,6 +338,7 @@ pub struct AgentStatus {
 #[derive(Serialize)]
 pub struct AppInfo {
     pub version: String,
+    pub edition: &'static str,
     pub repository: String,
     /// 历史记录存放目录
     pub data_dir: Option<String>,
@@ -350,6 +351,11 @@ pub struct AppInfo {
 pub fn app_info(app: AppHandle) -> AppInfo {
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
+        edition: if cfg!(feature = "installed") {
+            "installed"
+        } else {
+            "portable"
+        },
         repository: env!("CARGO_PKG_REPOSITORY").into(),
         elevated: crate::elevate::is_elevated(),
         data_dir: history::dir_path(&app).map(|p| p.to_string_lossy().into_owned()),

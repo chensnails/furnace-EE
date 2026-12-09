@@ -489,6 +489,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             client_id: client_id.into(),
             app_version: "0.1.1".into(),
+            client_kind: furnace_protocol::ClientKind::Desktop,
             hardware: HardwareInfo {
                 os: Some(Os {
                     hostname: Some(format!("host-{client_id}")),

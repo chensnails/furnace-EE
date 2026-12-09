@@ -22,6 +22,7 @@ pub struct ClientSummary {
     pub model: Option<String>,
     pub os_name: Option<String>,
     pub app_version: Option<String>,
+    pub client_kind: String,
     pub first_seen: String,
     pub last_seen: String,
     pub snapshot_count: i64,
@@ -177,6 +178,11 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         connection
             .execute_batch("ALTER TABLE clients ADD COLUMN note TEXT NOT NULL DEFAULT '';")?;
     }
+    if !columns.iter().any(|column| column == "client_kind") {
+        connection.execute_batch(
+            "ALTER TABLE clients ADD COLUMN client_kind TEXT NOT NULL DEFAULT 'desktop'",
+        )?;
+    }
     recompute_changes(connection)?;
     Ok(())
 }
@@ -207,11 +213,8 @@ fn backfill_addresses(connection: &Connection) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// 版本模型改为按序列号驱动后，重算历史：同一序列号集合的相邻快照只保留最新内容，
-/// 相邻版本的差异也只记录序列号变化。
+/// 升级比较规则时重算历史指纹与差异，保留全部已有快照。
 fn recompute_changes(connection: &Connection) -> Result<(), ApiError> {
-    // serial-v2：序列号清洗掉不可见控制字符后重算指纹，旧快照不会因清洗被误判成新版本
-    const VERSION: &str = "serial-v2";
     let current: Option<String> = connection
         .query_row(
             "SELECT value FROM meta WHERE key = 'changes_version'",
@@ -219,7 +222,7 @@ fn recompute_changes(connection: &Connection) -> Result<(), ApiError> {
             |row| row.get(0),
         )
         .optional()?;
-    if current.as_deref() == Some(VERSION) {
+    if current.as_deref() == Some("serial-v3") {
         return Ok(());
     }
     let clients: Vec<String> = connection
@@ -228,12 +231,37 @@ fn recompute_changes(connection: &Connection) -> Result<(), ApiError> {
         .collect::<Result<Vec<_>, _>>()?;
     let transaction = connection.unchecked_transaction()?;
     for client_id in clients {
-        collapse_client_versions(&transaction, &client_id)?;
+        // 保留全部已有快照，只重算指纹和更换记录，历史快照仍可搜索。
+        let rows = transaction
+            .prepare("SELECT id, payload_json FROM snapshots WHERE client_id = ?1 ORDER BY id")?
+            .query_map(params![client_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut previous: Option<UploadPayload> = None;
+        for (id, text) in rows {
+            let Ok(payload) = serde_json::from_str::<UploadPayload>(&text) else {
+                continue;
+            };
+            let changes = previous
+                .as_ref()
+                .map(|before| diff_serials(before, &payload))
+                .unwrap_or_default();
+            transaction.execute(
+                "UPDATE snapshots SET changes_json = ?2, payload_hash = ?3 WHERE id = ?1",
+                params![
+                    id,
+                    serde_json::to_string(&changes).map_err(ApiError::internal)?,
+                    serials_hash(&payload)
+                ],
+            )?;
+            previous = Some(payload);
+        }
     }
     transaction.execute(
         "INSERT INTO meta (key, value) VALUES ('changes_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![VERSION],
+        params!["serial-v3"],
     )?;
     transaction.commit()?;
     Ok(())
@@ -428,21 +456,23 @@ fn upsert_client(
         .and_then(|os| os.name.as_deref());
     transaction.execute(
         "INSERT INTO clients
-            (client_id, hostname, manufacturer, model, os_name, first_seen, last_seen, snapshot_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0)
+            (client_id, hostname, manufacturer, model, os_name, first_seen, last_seen, snapshot_count, client_kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0, ?7)
          ON CONFLICT(client_id) DO UPDATE SET
             hostname = excluded.hostname,
             manufacturer = excluded.manufacturer,
             model = excluded.model,
             os_name = excluded.os_name,
-            last_seen = excluded.last_seen",
+            last_seen = excluded.last_seen,
+            client_kind = excluded.client_kind",
         params![
             payload.client_id,
             hostname,
             manufacturer,
             model,
             os_name,
-            now
+            now,
+            client_kind(payload)
         ],
     )?;
     let (ips, macs) = hardware_addresses(payload);
@@ -477,19 +507,27 @@ fn update_client(
         .and_then(|os| os.name.as_deref());
     transaction.execute(
         "UPDATE clients SET hostname = ?2, manufacturer = ?3, model = ?4, os_name = ?5,
-            last_seen = ?6 WHERE client_id = ?1",
+            last_seen = ?6, client_kind = ?7 WHERE client_id = ?1",
         params![
             payload.client_id,
             hostname,
             manufacturer,
             model,
             os_name,
-            now
+            now,
+            client_kind(payload)
         ],
     )?;
     let (ips, macs) = hardware_addresses(payload);
     save_addresses(transaction, &payload.client_id, &ips, &macs)?;
     Ok(())
+}
+
+fn client_kind(payload: &UploadPayload) -> &'static str {
+    match payload.client_kind {
+        furnace_protocol::ClientKind::Desktop => "desktop",
+        furnace_protocol::ClientKind::Probe => "probe",
+    }
 }
 
 /// 只更新非空列表：采集失败或旧客户端没带地址时保留上一份，避免把可用信息清空。
@@ -548,7 +586,8 @@ pub fn clients(connection: &Connection) -> Result<Vec<ClientSummary>, ApiError> 
                     AS part_change_versions,
                 t.received_at, t.payload_json,
                 c.ip_addresses, c.mac_addresses, c.note,
-                (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1)
+                (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1),
+                c.client_kind
          FROM clients c
          LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
          WHERE c.deleted_at IS NULL
@@ -659,10 +698,10 @@ fn compact_search(text: &str) -> String {
 fn merge_duplicate_clients(connection: &Connection) -> Result<(), ApiError> {
     let mut statement = connection.prepare(
         "SELECT lower(trim(hostname)), lower(trim(COALESCE(manufacturer, ''))),
-                lower(trim(COALESCE(model, '')))
+                lower(trim(COALESCE(model, ''))), client_kind
          FROM clients
          WHERE deleted_at IS NULL AND hostname IS NOT NULL AND trim(hostname) != ''
-         GROUP BY 1, 2, 3 HAVING COUNT(*) > 1",
+         GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1",
     )?;
     let groups = statement
         .query_map([], |row| {
@@ -670,22 +709,24 @@ fn merge_duplicate_clients(connection: &Connection) -> Result<(), ApiError> {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (hostname, manufacturer, model) in groups {
+    for (hostname, manufacturer, model, kind) in groups {
         let mut statement = connection.prepare(
             "SELECT client_id FROM clients
              WHERE deleted_at IS NULL
                AND lower(trim(hostname)) = ?1
                AND lower(trim(COALESCE(manufacturer, ''))) = ?2
                AND lower(trim(COALESCE(model, ''))) = ?3
+               AND client_kind = ?4
              ORDER BY (SELECT COALESCE(MIN(s.id), 9223372036854775807)
                        FROM snapshots s WHERE s.client_id = clients.client_id) ASC,
                       first_seen ASC, client_id ASC",
         )?;
         let ids = statement
-            .query_map(params![hostname, manufacturer, model], |row| {
+            .query_map(params![hostname, manufacturer, model, kind], |row| {
                 row.get::<_, String>(0)
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -809,6 +850,7 @@ fn client_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientSummary> {
         model: row.get(3)?,
         os_name: row.get(4)?,
         app_version: row.get(14)?,
+        client_kind: row.get(15)?,
         first_seen: row.get(5)?,
         last_seen: row.get(6)?,
         snapshot_count: row.get(7)?,
@@ -1175,7 +1217,8 @@ fn find_client(
                         AS part_change_versions,
                     t.received_at, t.payload_json,
                     c.ip_addresses, c.mac_addresses, c.note,
-                    (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1)
+                    (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1),
+                    c.client_kind
              FROM clients c
              LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
              WHERE c.client_id = ?1 AND c.deleted_at IS NULL",
@@ -1295,6 +1338,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             client_id: client_id.into(),
             app_version: "0.1.1".into(),
+            client_kind: furnace_protocol::ClientKind::Desktop,
             hardware: HardwareInfo {
                 computer: Some(Computer {
                     manufacturer: Some("Test Manufacturer".into()),
@@ -1374,6 +1418,20 @@ mod tests {
                 .latest_ids,
             BTreeSet::from(["client-1".to_string()])
         );
+    }
+
+    #[test]
+    fn probe_and_desktop_on_same_host_are_not_merged() {
+        let (_directory, mut connection) = test_database();
+        let desktop = payload("desktop-1", "same-host", "board");
+        let mut probe = payload("probe-1", "same-host", "board");
+        probe.client_kind = furnace_protocol::ClientKind::Probe;
+        upload(&mut connection, desktop).unwrap();
+        upload(&mut connection, probe).unwrap();
+        let clients = clients(&connection).unwrap();
+        assert_eq!(clients.len(), 2);
+        assert!(clients.iter().any(|client| client.client_kind == "probe"));
+        assert!(clients.iter().any(|client| client.client_kind == "desktop"));
     }
 
     #[test]
@@ -1704,7 +1762,7 @@ mod tests {
     }
 
     #[test]
-    fn 迁移折叠同序列号的旧快照() {
+    fn 迁移保留同序列号的旧快照() {
         let (_directory, mut connection) = test_database();
         upload(&mut connection, payload("client-1", "host-1", "serial-1")).unwrap();
         // 模拟旧版本留下的历史：同一序列号多次上报且硬件字段不同。
@@ -1718,7 +1776,7 @@ mod tests {
         recompute_changes(&connection).unwrap();
 
         let details = client_details(&connection, "client-1").unwrap();
-        assert_eq!(details.snapshots.len(), 1);
+        assert_eq!(details.snapshots.len(), 2);
         let stored = snapshot_details(&connection, details.snapshots[0].id).unwrap();
         assert_eq!(
             stored
@@ -1732,6 +1790,49 @@ mod tests {
             Some("host-2")
         );
         assert!(stored.changes.is_empty());
+    }
+
+    #[test]
+    fn usb_exclusion_migration_preserves_history() {
+        let (_directory, mut connection) = test_database();
+        let first = payload("client-1", "host-1", "board");
+        upload(&mut connection, first.clone()).unwrap();
+        let mut second = first;
+        second.hardware.disks.push(hwinfo::Disk {
+            model: Some("USB drive".into()),
+            bus: Some("USB".into()),
+            size_bytes: Some(64 * 1024 * 1024 * 1024),
+            ..Default::default()
+        });
+        second.serials.disks.push(DeviceSerial {
+            name: Some("USB drive".into()),
+            serial: Some("USB-123".into()),
+        });
+        insert_snapshot(&connection, &second);
+        connection
+            .execute(
+                "UPDATE meta SET value = 'serial-v2' WHERE key = 'changes_version'",
+                [],
+            )
+            .unwrap();
+        recompute_changes(&connection).unwrap();
+        let details = client_details(&connection, "client-1").unwrap();
+        assert_eq!(details.snapshots.len(), 2);
+        assert!(
+            details
+                .snapshots
+                .iter()
+                .all(|snapshot| snapshot.change_count == 0)
+        );
+        assert_eq!(
+            snapshot_details(&connection, details.snapshots[0].id)
+                .unwrap()
+                .payload
+                .serials
+                .disks
+                .len(),
+            1
+        );
     }
 
     fn insert_snapshot(connection: &Connection, payload: &UploadPayload) {

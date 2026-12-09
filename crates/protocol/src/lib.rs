@@ -34,8 +34,19 @@ pub struct UploadPayload {
     pub schema_version: u32,
     pub client_id: String,
     pub app_version: String,
+    /// 探针仅上报本平台可采集的字段。
+    #[serde(default)]
+    pub client_kind: ClientKind,
     pub hardware: HardwareInfo,
     pub serials: SerialInfo,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientKind {
+    #[default]
+    Desktop,
+    Probe,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
@@ -242,12 +253,46 @@ pub fn normalize_serials(payload: &UploadPayload) -> Value {
         }
         for key in ["disks", "memory", "displays"] {
             if let Some(Value::Array(items)) = object.get_mut(key) {
-                items.retain(has_serial);
+                items.retain(|item| {
+                    has_serial(item) && (key != "disks" || !is_small_usb_disk(item, payload))
+                });
             }
         }
     }
     sort_arrays(&mut value);
     value
+}
+
+/// 仅当名称能确定对应到小容量 USB 磁盘时排除；不确定时保留以免漏报。
+fn is_small_usb_disk(item: &Value, payload: &UploadPayload) -> bool {
+    const LIMIT: u64 = 128 * 1024 * 1024 * 1024;
+    let Some(name) = item
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(hwinfo::parse::clean)
+    else {
+        return false;
+    };
+    let matches: Vec<_> = payload
+        .hardware
+        .disks
+        .iter()
+        .filter(|disk| {
+            disk.model
+                .as_deref()
+                .and_then(hwinfo::parse::clean)
+                .is_some_and(|model| model.eq_ignore_ascii_case(&name))
+        })
+        .collect();
+    !matches.is_empty()
+        && matches.iter().all(|disk| {
+            disk.bus
+                .as_deref()
+                .is_some_and(|bus| bus.trim().eq_ignore_ascii_case("USB"))
+                && disk
+                    .size_bytes
+                    .is_some_and(|size| size > 0 && size <= LIMIT)
+        })
 }
 
 fn has_serial(value: &Value) -> bool {
@@ -491,6 +536,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             client_id: "client-1".into(),
             app_version: "0.1.1".into(),
+            client_kind: ClientKind::Desktop,
             hardware,
             serials,
         }
@@ -501,6 +547,46 @@ mod tests {
             name: Some(name.into()),
             serial: Some(serial.into()),
         }
+    }
+
+    #[test]
+    fn legacy_payload_without_kind_defaults_to_desktop() {
+        let mut value = serde_json::to_value(payload("host", "serial")).unwrap();
+        value.as_object_mut().unwrap().remove("client_kind");
+        let decoded: UploadPayload = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.client_kind, ClientKind::Desktop);
+    }
+
+    #[test]
+    fn small_usb_disks_do_not_create_part_changes() {
+        let before = payload("host", "board");
+        let mut after = before.clone();
+        after.serials.disks.push(disk("USB drive", "USB-123"));
+        after.hardware.disks.push(hwinfo::Disk {
+            model: Some("usb DRIVE".into()),
+            bus: Some("USB".into()),
+            size_bytes: Some(128 * 1024 * 1024 * 1024),
+            ..Default::default()
+        });
+        assert_eq!(serials_fingerprint(&before), serials_fingerprint(&after));
+        assert!(diff_serials(&before, &after).is_empty());
+        assert_eq!(after.serials.disks.len(), 1);
+
+        after.hardware.disks[0].size_bytes = Some(128 * 1024 * 1024 * 1024 + 1);
+        assert_ne!(serials_fingerprint(&before), serials_fingerprint(&after));
+        after.hardware.disks[0].size_bytes = None;
+        assert_ne!(serials_fingerprint(&before), serials_fingerprint(&after));
+        after.hardware.disks[0].size_bytes = Some(1024);
+        after.hardware.disks[0].bus = Some("NVMe".into());
+        assert_ne!(serials_fingerprint(&before), serials_fingerprint(&after));
+        after.hardware.disks[0].bus = Some("USB".into());
+        after.hardware.disks.push(hwinfo::Disk {
+            model: Some("USB drive".into()),
+            bus: Some("SATA".into()),
+            size_bytes: Some(1024),
+            ..Default::default()
+        });
+        assert_ne!(serials_fingerprint(&before), serials_fingerprint(&after));
     }
 
     #[test]

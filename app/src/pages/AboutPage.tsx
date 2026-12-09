@@ -7,7 +7,7 @@ import { useToast } from "../components/Toast";
 
 const PRINCIPLES: [string, string][] = [
   ["本机优先", "不连接官方云服务，数据仅保存在本机或你指定的服务器"],
-  ["绿色即用", "单文件运行，不安装服务、不写驱动、不建开机自启项"],
+  ["即装即用", "支持便携版和安装版，不安装后台服务或驱动"],
   ["即开即用", "打开程序即完成本机信息采集，从托盘退出后即停止"],
   ["按需提权", "启动时请求管理员权限；拒绝后仍以普通权限运行，仅少数指标缺失"],
 ];
@@ -17,6 +17,8 @@ export default function AboutPage() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+  const [savingAutostart, setSavingAutostart] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -24,6 +26,7 @@ export default function AboutPage() {
       .appInfo()
       .then((i) => alive && setInfo(i))
       .catch((e) => alive && toast({ text: `读取版本信息失败:${errText(e)}`, tone: "error" }));
+    api.autostartEnabled().then((value) => alive && setAutostart(value)).catch(() => {});
     return () => {
       alive = false;
     };
@@ -44,13 +47,23 @@ export default function AboutPage() {
     }
   }
 
-  async function openRelease() {
+  async function toggleAutostart() {
+    if (autostart === null) return;
+    setSavingAutostart(true);
+    try { setAutostart(await api.setAutostart(!autostart)); }
+    catch (e) { toast({ text: `修改登录启动失败：${errText(e)}`, tone: "error" }); }
+    finally { setSavingAutostart(false); }
+  }
+
+  async function downloadUpdate() {
+    setChecking(true);
     try {
-      await api.openReleasePage();
-      toast({ text: "已打开下载页；下载后退出程序，用新 exe 覆盖原文件即可" });
+      await api.prepareUpdate();
+      toast({ text: "更新已校验，正在退出并启动新版本…" });
+      await api.installUpdate();
     } catch (e) {
-      toast({ text: `打开下载页失败:${errText(e)}`, tone: "error" });
-    }
+      toast({ text: `下载更新失败:${errText(e)}`, tone: "error" });
+    } finally { setChecking(false); }
   }
 
   // 显示时去掉协议头;后端还没返回时先用固定地址
@@ -62,7 +75,7 @@ export default function AboutPage() {
         <FlameMark className="h-11 w-11" />
       </div>
       <h1 className="mt-4 text-[26px] font-bold tracking-[0.12em]">炉大师</h1>
-      <div className="num mt-1 text-[13px] text-hint">版本 {info?.version ?? "…"}</div>
+      <div className="num mt-1 text-[13px] text-hint">版本 {info?.version ?? "…"} · {info?.edition === "installed" ? "安装版" : "便携版"}</div>
 
       <div className="mt-5 w-full rounded-md border border-ash-800 bg-ash-900 px-4 py-3 text-left">
         <div className="flex items-center gap-3">
@@ -76,10 +89,11 @@ export default function AboutPage() {
           </div>
           {update?.update_available ? (
             <button
-              onClick={openRelease}
+              onClick={downloadUpdate}
+              disabled={checking}
               className="shrink-0 rounded border border-ember/60 px-3 py-1.5 text-[13px] text-ember transition-colors hover:bg-ember/10"
             >
-              打开发布页
+              {checking ? "正在更新…" : "一键更新"}
             </button>
           ) : (
             <button
@@ -93,10 +107,17 @@ export default function AboutPage() {
         </div>
         <p className="mt-2 text-xs leading-relaxed text-hint">
           {update?.update_available
-            ? `发现新版本 ${update.asset_name ?? ""}。下载后先在托盘退出本程序，用新 exe 覆盖原文件，再重新打开即可；配置与历史记录不受影响。`
-            : "只检查版本，不自动下载或替换；更新由你手工退出程序后覆盖完成。"}
+            ? `发现新版本 ${update.asset_name ?? ""}。点击后下载并校验，退出当前程序并启动新版本。`
+            : "检查 GitHub Releases，发现新版本后可一键更新。"}
         </p>
       </div>
+
+      {info?.edition === "installed" && <div className="mt-3 w-full rounded-md border border-ash-800 bg-ash-900 px-4 py-3 text-left">
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1"><div className="font-semibold">登录 Windows 时启动</div><div className="mt-0.5 text-[13px] text-ash-400">静默启动并驻留托盘，以普通权限运行</div></div>
+          <button disabled={autostart === null || savingAutostart} aria-pressed={autostart ?? false} onClick={toggleAutostart} className="shrink-0 rounded border border-ash-700 px-3 py-1.5 text-[13px] text-ash-400 hover:text-ember disabled:opacity-50">{autostart === null ? "读取中…" : autostart ? "已开启" : "已关闭"}</button>
+        </div>
+      </div>}
 
       <div className="mt-3 w-full rounded-md border border-ash-800 bg-ash-900 px-4 py-3 text-left">
         <div className="flex items-center gap-3">

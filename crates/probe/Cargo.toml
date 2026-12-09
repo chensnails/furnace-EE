@@ -1,0 +1,20 @@
+[package]
+name = "furnace-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hwinfo = { path = "../hwinfo" }
+furnace-protocol = { path = "../protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy", "charset"] }
+tokio = { version = "1", features = ["rt", "time", "signal", "macros"] }
+sysinfo = "0.37"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"

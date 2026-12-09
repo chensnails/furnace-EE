@@ -341,6 +341,7 @@ export interface AgentStatus {
 
 export interface AppInfo {
   version: string;
+  edition: "portable" | "installed";
   /** 当前派生版项目主页,如 https://github.com/chensnails/furnace-EE */
   repository: string;
   /** 历史记录存放目录 */
@@ -399,12 +400,16 @@ export const api = {
    */
   openDriverPage: (vendor: string) => invoke<void>("open_driver_page", { vendor }),
   appInfo: () => invoke<AppInfo>("app_info"),
+  autostartEnabled: () => invoke<boolean>("autostart_enabled"),
+  setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   /** 用浏览器打开项目主页(后端写死的地址) */
   openRepository: () => invoke<void>("open_repository"),
   /** 在资源管理器里打开历史记录目录 */
   openDataDir: () => invoke<void>("open_data_dir"),
-  /** 从 GitHub Releases 检查桌面端更新（只查询版本，不下载） */
+  /** 从 GitHub Releases 检查并准备更新。 */
   checkUpdate: () => invoke<UpdateInfo>("check_update"),
+  prepareUpdate: () => invoke<string>("prepare_update"),
+  installUpdate: () => invoke<void>("install_update"),
   /** 在浏览器打开发布页，由用户下载后手工覆盖 */
   openReleasePage: () => invoke<void>("open_release_page"),
 };

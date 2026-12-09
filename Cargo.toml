@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/hwinfo", "crates/bench", "crates/protocol", "crates/server", "crates/agent", "crates/cli", "app/src-tauri"]
+members = ["crates/hwinfo", "crates/bench", "crates/protocol", "crates/server", "crates/agent", "crates/cli", "crates/probe", "app/src-tauri"]
 
 [workspace.package]
-version = "0.1.20"
+version = "0.1.22"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/chensnails/furnace-EE"

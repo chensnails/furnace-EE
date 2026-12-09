@@ -1,0 +1,276 @@
+use furnace_protocol::{
+    CpuTelemetry, DiskTelemetry, MemoryTelemetry, SCHEMA_VERSION, TELEMETRY_SCHEMA_VERSION,
+    TelemetryPayload, UploadPayload,
+};
+#[cfg(not(windows))]
+use hwinfo::{Cpu, HardwareInfo, Memory, Os, SerialInfo};
+use sysinfo::{Disks, Networks, System};
+
+pub struct Sampler {
+    system: System,
+    networks: Networks,
+}
+
+impl Sampler {
+    pub fn new() -> Self {
+        let mut system = System::new();
+        system.refresh_cpu_all();
+        system.refresh_memory();
+        Self {
+            system,
+            networks: Networks::new_with_refreshed_list(),
+        }
+    }
+
+    pub fn collect(&mut self, id: &str) -> Option<TelemetryPayload> {
+        self.system.refresh_cpu_usage();
+        self.system.refresh_memory();
+        self.networks.refresh(true);
+        let total = self.system.total_memory();
+        let cpus = self.system.cpus();
+        if total == 0 || cpus.is_empty() {
+            return None;
+        }
+        let available = self.system.available_memory().min(total);
+        let used = total - available;
+        let usage = cpus.iter().map(|cpu| cpu.cpu_usage()).sum::<f32>() / cpus.len() as f32;
+        if !usage.is_finite() {
+            return None;
+        }
+        let disks = Disks::new_with_refreshed_list()
+            .list()
+            .iter()
+            .filter_map(|disk| {
+                let total = disk.total_space();
+                if total == 0 {
+                    return None;
+                }
+                let free = disk.available_space().min(total);
+                Some(DiskTelemetry {
+                    mount: disk.mount_point().to_string_lossy().into_owned(),
+                    total_bytes: total,
+                    free_bytes: free,
+                    usage_percent: ((total - free) as f64 * 100.0 / total as f64) as f32,
+                })
+            })
+            .collect();
+        let mut ip_addresses = Vec::new();
+        let mut mac_addresses = Vec::new();
+        for (_, interface) in &self.networks {
+            for network in interface.ip_networks() {
+                if !network.addr.is_loopback() && !network.addr.is_unspecified() {
+                    let address = network.addr.to_string();
+                    if !ip_addresses.contains(&address) {
+                        ip_addresses.push(address);
+                    }
+                }
+            }
+            let mac = interface.mac_address().to_string().to_uppercase();
+            if mac != "00:00:00:00:00:00" && !mac_addresses.contains(&mac) {
+                mac_addresses.push(mac);
+            }
+        }
+        Some(TelemetryPayload {
+            schema_version: TELEMETRY_SCHEMA_VERSION,
+            client_id: id.into(),
+            agent_version: env!("CARGO_PKG_VERSION").into(),
+            collected_at: chrono::Utc::now().to_rfc3339(),
+            uptime_seconds: System::uptime(),
+            cpu: CpuTelemetry {
+                usage_percent: usage.clamp(0.0, 100.0),
+                logical_cores: cpus.len() as u32,
+            },
+            memory: MemoryTelemetry {
+                total_bytes: total,
+                used_bytes: used,
+                available_bytes: available,
+                usage_percent: (used as f64 * 100.0 / total as f64) as f32,
+            },
+            disks,
+            ip_addresses,
+            mac_addresses,
+            sampling_interval_seconds: Some(30),
+            ..Default::default()
+        })
+    }
+}
+
+pub fn inventory(id: &str) -> UploadPayload {
+    #[cfg(windows)]
+    let (hardware, serials) = (hwinfo::collect(), hwinfo::collect_serials());
+    #[cfg(not(windows))]
+    let (hardware, serials) = unix_inventory();
+    UploadPayload {
+        schema_version: SCHEMA_VERSION,
+        client_id: id.into(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        client_kind: furnace_protocol::ClientKind::Probe,
+        hardware,
+        serials,
+    }
+}
+
+#[cfg(not(windows))]
+fn unix_inventory() -> (HardwareInfo, SerialInfo) {
+    let mut system = System::new();
+    system.refresh_cpu_all();
+    system.refresh_memory();
+    let cpus = system.cpus();
+    let cpu = cpus.first().map(|cpu| Cpu {
+        name: hwinfo::parse::clean(cpu.brand()),
+        vendor: hwinfo::parse::clean(cpu.vendor_id()),
+        cores: System::physical_core_count().and_then(|n| u32::try_from(n).ok()),
+        threads: u32::try_from(cpus.len()).ok(),
+        ..Default::default()
+    });
+    let os = Os {
+        name: System::long_os_version().or_else(System::name),
+        build: System::kernel_version(),
+        arch: Some(std::env::consts::ARCH.into()),
+        hostname: System::host_name(),
+        ..Default::default()
+    };
+    let mut info = HardwareInfo {
+        cpu,
+        os: Some(os),
+        memory: Some(Memory {
+            total_bytes: (system.total_memory() > 0).then_some(system.total_memory()),
+            ..Default::default()
+        }),
+        collected_at: chrono::Local::now().format("%F %T").to_string(),
+        ..Default::default()
+    };
+    info.errors.push(hwinfo::CollectError {
+        section: "探针采集".into(),
+        message: "此平台仅采集可读取的系统、CPU、内存和部分设备标识；未实现的字段保留未知".into(),
+    });
+    let mut serials = SerialInfo {
+        collected_at: info.collected_at.clone(),
+        ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    linux_inventory(&mut info, &mut serials);
+    #[cfg(target_os = "macos")]
+    mac_inventory(&mut info, &mut serials);
+    (info, serials)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_inventory(info: &mut HardwareInfo, serials: &mut SerialInfo) {
+    fn read(path: impl AsRef<std::path::Path>) -> Option<String> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| hwinfo::parse::clean(&s))
+    }
+    let base = std::path::Path::new("/sys/class/dmi/id");
+    let manufacturer = read(base.join("sys_vendor"));
+    let model = read(base.join("product_name"));
+    if manufacturer.is_some() || model.is_some() {
+        info.computer = Some(hwinfo::Computer {
+            manufacturer: manufacturer.clone(),
+            model: model.clone(),
+        });
+    }
+    let board_vendor = read(base.join("board_vendor"));
+    let board_name = read(base.join("board_name"));
+    if board_vendor.is_some() || board_name.is_some() {
+        info.motherboard = Some(hwinfo::Motherboard {
+            manufacturer: board_vendor.clone(),
+            product: board_name.clone(),
+            bios_vendor: read(base.join("bios_vendor")),
+            bios_version: read(base.join("bios_version")),
+            ..Default::default()
+        });
+    }
+    let device = |name: Option<String>, path: &str| {
+        let serial = read(base.join(path))
+            .as_deref()
+            .and_then(hwinfo::parse::clean_serial);
+        (name.is_some() || serial.is_some()).then_some(hwinfo::DeviceSerial { name, serial })
+    };
+    serials.computer = device(model, "product_serial");
+    serials.motherboard = device(board_name, "board_serial");
+    // Linux DMI 并没有独立的 BIOS 序列号，不把整机或主板编号冒充 BIOS 编号。
+    if let Ok(entries) = std::fs::read_dir("/sys/class/block") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.join("partition").exists() || !path.join("device").exists() {
+                continue;
+            }
+            let model = read(path.join("device/model"));
+            let sectors = read(path.join("size")).and_then(|s| s.parse::<u64>().ok());
+            let size_bytes = sectors.and_then(|n| n.checked_mul(512)).filter(|n| *n > 0);
+            let bus = std::fs::canonicalize(&path)
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_owned))
+                .filter(|p| p.contains("/usb"));
+            let serial = read(path.join("device/serial"))
+                .as_deref()
+                .and_then(hwinfo::parse::clean_serial);
+            if model.is_none() && size_bytes.is_none() {
+                continue;
+            }
+            info.disks.push(hwinfo::Disk {
+                model: model.clone(),
+                size_bytes,
+                bus: bus.map(|_| "USB".into()),
+                ..Default::default()
+            });
+            serials.disks.push(hwinfo::DeviceSerial {
+                name: model,
+                serial,
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn mac_inventory(info: &mut HardwareInfo, serials: &mut SerialInfo) {
+    let Ok(output) = std::process::Command::new("/usr/sbin/system_profiler")
+        .args(["SPHardwareDataType", "-json"])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return;
+    };
+    let Some(item) = value
+        .get("SPHardwareDataType")
+        .and_then(|v| v.as_array())
+        .and_then(|items| items.first())
+    else {
+        return;
+    };
+    let string = |key| {
+        item.get(key)
+            .and_then(|v| v.as_str())
+            .and_then(hwinfo::parse::clean)
+    };
+    let model = string("machine_model");
+    info.computer = Some(hwinfo::Computer {
+        manufacturer: Some("Apple".into()),
+        model: model.clone(),
+    });
+    serials.computer = Some(hwinfo::DeviceSerial {
+        name: model,
+        serial: string("serial_number")
+            .as_deref()
+            .and_then(hwinfo::parse::clean_serial),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inventory_marks_the_client_as_a_probe() {
+        let payload = inventory("test-probe-id");
+        assert_eq!(payload.client_kind, furnace_protocol::ClientKind::Probe);
+        assert_eq!(payload.client_id, "test-probe-id");
+    }
+}

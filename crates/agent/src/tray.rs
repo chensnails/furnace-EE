@@ -64,7 +64,11 @@ pub fn run() -> Result<(), String> {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
         uID: 1,
-        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO,
+        uFlags: if std::env::args().any(|arg| arg == "--silent") {
+            NIF_MESSAGE | NIF_ICON | NIF_TIP
+        } else {
+            NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO
+        },
         uCallbackMessage: TRAY_CALLBACK,
         hIcon: icon,
         dwInfoFlags: NIIF_INFO,
