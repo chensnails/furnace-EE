@@ -7,13 +7,13 @@
 use crate::error::ApiError;
 use axum::Json;
 use furnace_protocol::version_newer;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::time::Duration;
 
-const LATEST_RELEASE: &str = "https://api.github.com/repos/chensnails/furnace-EE/releases/latest";
+const LATEST_RELEASE: &str = "https://github.com/chensnails/furnace-EE/releases/latest";
 const COMPOSE_COMMAND: &str = "在服务器源码目录执行：\ngit pull --ff-only\ndocker compose -f docker/compose.yaml up -d --build";
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 struct GitHubRelease {
     tag_name: String,
     published_at: Option<String>,
@@ -55,17 +55,40 @@ async fn client() -> Result<reqwest::Client, ApiError> {
 
 async fn latest_release(http: &reqwest::Client) -> Result<GitHubRelease, ApiError> {
     let response = http
-        .get(LATEST_RELEASE)
-        .header("Accept", "application/vnd.github+json")
+        .head(LATEST_RELEASE)
         .send()
         .await
         .map_err(|e| ApiError::bad_request(format!("查询 GitHub 更新失败：{e}")))?
         .error_for_status()
         .map_err(|e| ApiError::bad_request(format!("查询 GitHub 更新失败：{e}")))?;
-    response
-        .json::<GitHubRelease>()
-        .await
-        .map_err(|e| ApiError::bad_request(format!("解析 GitHub 发布信息失败：{e}")))
+    let tag =
+        release_tag(response.url()).ok_or_else(|| ApiError::bad_request("GitHub 发布地址无效"))?;
+    Ok(GitHubRelease {
+        tag_name: tag.to_owned(),
+        published_at: None,
+        body: None,
+    })
+}
+
+fn release_tag(url: &reqwest::Url) -> Option<&str> {
+    if url.scheme() != "https"
+        || url.host_str()? != "github.com"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let tag = url
+        .path()
+        .strip_prefix("/chensnails/furnace-EE/releases/tag/v")?;
+    if tag.split('.').count() != 3
+        || tag
+            .split('.')
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(tag)
 }
 
 pub async fn check() -> Result<Json<ServerUpdateInfo>, ApiError> {
@@ -115,5 +138,25 @@ mod tests {
         use furnace_protocol::version_parts;
         assert_eq!(version_parts("v0.1.8+build"), vec![0, 1, 8]);
         assert_eq!(version_parts("0.1.8-rc1"), vec![0, 1, 8]);
+    }
+
+    #[test]
+    fn 发布地址必须指向本仓库的正式版本() {
+        assert_eq!(
+            release_tag(
+                &reqwest::Url::parse(
+                    "https://github.com/chensnails/furnace-EE/releases/tag/v1.2.3"
+                )
+                .unwrap()
+            ),
+            Some("1.2.3")
+        );
+        for url in [
+            "https://example.com/chensnails/furnace-EE/releases/tag/v1.2.3",
+            "https://github.com/other/repo/releases/tag/v1.2.3",
+            "https://github.com/chensnails/furnace-EE/releases/tag/v1.2.3-rc1",
+        ] {
+            assert_eq!(release_tag(&reqwest::Url::parse(url).unwrap()), None);
+        }
     }
 }

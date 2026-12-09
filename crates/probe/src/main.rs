@@ -1,4 +1,4 @@
-//! 无界面探针。安装命令保存配置，服务进程只从受保护文件读取令牌。
+//! 无界面agnet。安装命令保存配置，服务进程只从受保护文件读取令牌。
 mod collect;
 mod service;
 mod update;
@@ -87,8 +87,8 @@ fn entry() -> Result<(), String> {
         Some("--service") if args.len() == 1 => service::windows_service(),
         #[cfg(windows)]
         Some("--update-helper") if args.len() == 1 => update::windows_helper(),
-        Some("version" | "--version") => { println!("furnace-probe {}", env!("CARGO_PKG_VERSION")); Ok(()) }
-        _ => Err("用法：furnace-probe install --server-url URL --token TOKEN；或 run / uninstall / version".into()),
+        Some("version" | "--version") => { println!("furnace-agnet {}", env!("CARGO_PKG_VERSION")); Ok(()) }
+        _ => Err("用法：furnace-agnet install --server-url URL --token TOKEN；或 run / uninstall / version".into()),
     }
 }
 
@@ -100,7 +100,7 @@ fn config_dir() -> Result<PathBuf, String> {
                 .or_else(|| std::env::var_os("ProgramFiles"))
                 .ok_or("找不到 Program Files")?,
         )
-        .join("FurnaceEE Probe"))
+        .join("FurnaceEE Agnet"))
     }
     #[cfg(target_os = "linux")]
     {
@@ -123,7 +123,7 @@ fn client_id(dir: &Path) -> Result<String, String> {
     if let Ok(value) = std::fs::read_to_string(&path) {
         return uuid::Uuid::parse_str(value.trim())
             .map(|v| v.to_string())
-            .map_err(|_| "探针编号文件无效".into());
+            .map_err(|_| "agnet编号文件无效".into());
     }
     let id = uuid::Uuid::new_v4().to_string();
     match std::fs::OpenOptions::new()
@@ -134,28 +134,28 @@ fn client_id(dir: &Path) -> Result<String, String> {
         Ok(mut file) => {
             use std::io::Write;
             file.write_all(id.as_bytes())
-                .map_err(|e| format!("保存探针编号失败：{e}"))?;
+                .map_err(|e| format!("保存agnet编号失败：{e}"))?;
             Ok(id)
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let value = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
             uuid::Uuid::parse_str(value.trim())
                 .map(|v| v.to_string())
-                .map_err(|_| "探针编号文件无效".into())
+                .map_err(|_| "agnet编号文件无效".into())
         }
-        Err(e) => Err(format!("创建探针编号失败：{e}")),
+        Err(e) => Err(format!("创建agnet编号失败：{e}")),
     }
 }
 
 fn run(stop: Arc<AtomicBool>) -> Result<(), String> {
     let dir = config_dir()?;
     let settings: Config = serde_json::from_slice(
-        &std::fs::read(dir.join("probe.json")).map_err(|e| format!("读取探针配置失败：{e}"))?,
+        &std::fs::read(dir.join("probe.json")).map_err(|e| format!("读取agnet配置失败：{e}"))?,
     )
-    .map_err(|_| "探针配置格式无效")?;
+    .map_err(|_| "agnet配置格式无效")?;
     settings.validate()?;
     let id = client_id(&dir)?;
-    log("探针服务已启动");
+    log("agnet服务已启动");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -186,6 +186,9 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
     let mut inventory_due = std::time::Instant::now();
     let mut telemetry_due = std::time::Instant::now() + Duration::from_secs(1);
     let mut failures = 0u32;
+    #[cfg(windows)]
+    let mut update_due = std::time::Instant::now() + Duration::from_secs(30);
+    #[cfg(not(windows))]
     let mut update_due = std::time::Instant::now() + Duration::from_secs(120);
     while !stop.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
@@ -219,11 +222,18 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
             telemetry_due = now + Duration::from_secs(30);
         }
         if now >= update_due {
-            update_due = now + Duration::from_secs(6 * 3600);
+            #[cfg(windows)]
+            {
+                update_due = now + Duration::from_secs(5 * 60);
+            }
+            #[cfg(not(windows))]
+            {
+                update_due = now + Duration::from_secs(6 * 3600);
+            }
             match update::check(&client, &settings, &id).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
-                Err(error) => log(&format!("探针更新检查失败：{error}")),
+                Err(error) => log(&format!("agnet更新检查失败：{error}")),
             }
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

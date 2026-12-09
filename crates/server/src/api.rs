@@ -1396,6 +1396,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agnet_version_uses_latest_telemetry() {
+        let (app, _directory) = test_app();
+        let mut inventory = payload("version-probe");
+        inventory.client_kind = furnace_protocol::ClientKind::Probe;
+        let upload = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&inventory).unwrap()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(upload).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let mut telemetry = telemetry("version-probe");
+        telemetry.agent_version = "1.0.3".into();
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/telemetry")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&telemetry).unwrap()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let response = app.oneshot(authorized("/api/clients")).await.unwrap();
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(data["clients"][0]["app_version"], "1.0.3");
+    }
+
+    #[tokio::test]
     async fn 拒绝异常遥测数值() {
         let (app, _directory) = test_app();
         let mut payload = telemetry("client-1");

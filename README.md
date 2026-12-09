@@ -1,16 +1,16 @@
 # 炉大师 Furnace EE
 
-从 1.0.0 开始，项目分为三个独立部分：Windows 离线便携客户端、后台探针和 Docker 部署的服务端。当前聚焦 Windows 探针，Linux 和 macOS 版本暂停开发及发布。
+从 1.0.0 开始，项目分为三个独立部分：Windows 离线便携客户端、后台agnet和 Docker 部署的服务端。当前聚焦 Windows agnet，Linux 和 macOS 版本暂停开发及发布。
 
 ## Windows 离线便携客户端
 
-从 [GitHub Releases](https://github.com/chensnails/furnace-EE/releases) 下载 `furnace-clinet_1.0.2_portable_x64.exe`，可复制到 U 盘后在 Windows x64 上直接运行。程序查看硬件配置、序列号并提供跑分，不需要安装或配置文件，不上报数据、不检查更新，也不设置开机自启或驻留托盘；关闭窗口即退出。
+从 [GitHub Releases](https://github.com/chensnails/furnace-EE/releases) 下载 `furnace-clinet_1.0.3_portable_x64.exe`，可复制到 U 盘后在 Windows x64 上直接运行。程序查看硬件配置、序列号并提供跑分，不需要安装或配置文件，不上报数据、不检查更新，也不设置开机自启或驻留托盘；关闭窗口即退出。
 
 启动时会请求管理员权限，用于读取部分受限硬件信息；拒绝后仍可运行，个别指标可能无法读取。界面依赖系统中的 WebView2 Runtime。跑分历史优先写入程序旁的 `furnace-data/history`，目录不可写时回退到用户的应用数据目录；导出文件由用户主动生成。
 
-## Windows 探针
+## Windows agnet
 
-探针是独立的 Windows x64 无界面后台服务，负责采集并向服务端同步；安装命令、密钥和可选自动更新策略由服务端管理界面生成。未实现或无法读取的字段留空。详见[探针文档](docs/probe.md)。
+agnet是独立的 Windows x64 无界面后台服务，负责采集并向服务端同步；安装命令、密钥和可选自动更新策略由服务端管理界面生成。未实现或无法读取的字段留空。详见[agnet文档](docs/probe.md)。
 
 ## Docker Compose 服务端
 
@@ -23,7 +23,7 @@ docker compose -f docker/compose.yaml up -d --build
 docker compose -f docker/compose.yaml logs furnace-server
 ```
 
-首次启动会生成服务端配置和管理员密码，并写入持久化数据卷；日志显示初始管理凭据。打开 `http://服务器地址:8787/` 登录，进入“探针管理”创建单台密钥或通用密钥，复制对应系统的安装命令。安装命令含有密钥，请谨慎分发。探针数据由服务端保存和展示，包括设备搜索、快照、遥测和零部件更换记录。已识别为 USB 且容量不超过 128 GiB 的磁盘不计入零部件更换。
+首次启动会生成服务端配置和管理员密码，并写入持久化数据卷；日志显示初始管理凭据。打开 `http://服务器地址:8787/` 登录，进入“agnet管理”创建单台密钥或通用密钥，复制对应系统的安装命令。安装命令含有密钥，请谨慎分发。agnet数据由服务端保存和展示，包括设备搜索、快照、遥测和零部件更换记录。已识别为 USB 且容量不超过 128 GiB 的磁盘不计入零部件更换。
 
 更新已部署的服务端：
 
@@ -46,6 +46,6 @@ cargo build --release -p furnace-app
 cargo test --workspace --locked
 ```
 
-客户端产物为 `target/release/furnace-clinet.exe`。服务端通过 Docker Compose 构建；探针构建方法见[探针文档](docs/probe.md)。
+客户端产物为 `target/release/furnace-clinet.exe`。服务端通过 Docker Compose 构建；agnet构建方法见[agnet文档](docs/probe.md)。
 
 项目基于 [eternity4719/furnace](https://github.com/eternity4719/furnace) 开发，采用 MIT 许可证。

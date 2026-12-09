@@ -1,6 +1,6 @@
 # Docker Compose 部署
 
-服务端用于接收后台探针的数据；Windows 离线便携客户端不连接服务端。
+服务端用于接收后台agnet的数据；Windows 离线便携客户端不连接服务端。
 
 ## 首次部署
 
@@ -21,7 +21,7 @@ docker compose -f docker/compose.yaml logs furnace-server
 docker compose -f docker/compose.yaml exec furnace-server cat /data/furnace-server.json
 ```
 
-打开 `http://服务器地址:8787/` 登录，点击“探针管理”，填写探针实际可访问的服务器地址，创建单台或通用密钥，选择是否自动更新，然后复制安装命令。命令包含密钥，撤销密钥后对应命令和探针上报将失效。详情见[探针文档](probe.md)。
+打开 `http://服务器地址:8787/` 登录，点击“agnet管理”，填写agnet实际可访问的服务器地址，创建单台或通用密钥，选择是否自动更新，然后复制安装命令。命令包含密钥，撤销密钥后对应命令和agnet上报将失效。详情见[agnet文档](probe.md)。
 
 可参考 `docker/.env.example` 配置 `FURNACE_SERVER_TOKEN`、`FURNACE_ADMIN_USER`、`FURNACE_ADMIN_PASSWORD` 环境变量。请妥善保管环境变量、配置文件和数据库；跨不可信网络访问时配置 HTTPS 反向代理。
 
@@ -49,5 +49,5 @@ docker compose -f docker/compose.yaml down
 ## 常见问题
 
 - 无法访问管理界面：检查容器状态、端口映射、防火墙和服务端日志。
-- 探针无法上报：检查目标机器访问服务端的地址、密钥是否被撤销，以及后台服务日志。
-- GitHub 访问受限：探针安装与启用的自动更新需要访问 GitHub Releases，可按[探针文档](probe.md)手动部署。
+- agnet无法上报：检查目标机器访问服务端的地址、密钥是否被撤销，以及后台服务日志。
+- GitHub 访问受限：agnet安装与启用的自动更新需要访问 GitHub Releases，可按[agnet文档](probe.md)手动部署。

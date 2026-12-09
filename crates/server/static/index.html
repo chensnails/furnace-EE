@@ -42,7 +42,8 @@
         <span id="connection-status" class="status"><i></i>已连接</span>
         <span id="update-status" class="muted small">版本 —</span>
         <button id="server-update-button" class="ghost" type="button" title="从 GitHub Releases 检查并更新收集端">检查更新</button>
-        <button id="probe-management-button" class="ghost" type="button">探针管理</button>
+        <button id="probe-management-button" class="ghost" type="button">agnet管理</button>
+        <button id="theme-button" class="ghost" type="button" aria-pressed="false" title="切换暗色主题">GitHub 暗色</button>
         <button id="logout-button" class="ghost" type="button">退出</button>
       </div>
     </header>
@@ -52,7 +53,7 @@
         <div><p class="eyebrow">LOCAL INVENTORY</p><h1>内网设备资产</h1><p id="overview-copy" class="muted">正在读取设备列表…</p></div>
         <div class="metrics">
           <div class="metric"><span>设备</span><strong id="device-count">—</strong></div>
-          <div class="metric"><span>探针</span><strong id="probe-count">—</strong></div>
+          <div class="metric"><span>agnet</span><strong id="probe-count">—</strong></div>
           <div class="metric"><span>在线</span><strong id="online-count">—</strong></div>
           <div class="metric"><span>快照版本</span><strong id="snapshot-count">—</strong></div>
         </div>
@@ -204,19 +205,19 @@
     <div class="dialog-actions"><button id="cancel-delete" class="ghost" type="button">取消</button><button id="confirm-delete" class="danger" type="button">确认删除</button></div>
   </dialog>
   <dialog id="probe-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">PROBE MANAGEMENT</p><h2>探针管理</h2></div><button id="close-probe" class="icon-button" type="button" aria-label="关闭">×</button></div>
+    <div class="dialog-heading"><div><p class="eyebrow">AGNET MANAGEMENT</p><h2>agnet管理</h2></div><button id="close-probe" class="icon-button" type="button" aria-label="关闭">×</button></div>
     <p class="muted small">单台密钥首次上报后绑定一台设备；通用密钥可用于多台设备。点击密钥可再次查看安装命令。</p>
-    <p class="muted small">自动更新默认关闭，勾选后对该密钥下所有探针生效；探针约每六小时检查一次。旧版探针需先手动升级。</p>
-    <label for="probe-server-url">探针访问的服务器地址</label>
+    <p class="muted small">自动更新默认关闭，勾选后对该密钥下所有 Windows agnet生效；新版约每五分钟检查一次。旧版agnet需先手动升级。</p>
+    <label for="probe-server-url">agnet访问的服务器地址</label>
     <input id="probe-server-url" type="url" placeholder="http://服务器地址:8787">
     <label for="probe-key-name">密钥名称</label>
     <input id="probe-key-name" maxlength="80" placeholder="例如：财务部电脑">
     <label for="probe-key-scope">密钥用途</label>
     <select id="probe-key-scope"><option value="single">单台设备</option><option value="shared">通用密钥（批量装机）</option></select>
-    <label class="probe-update-option"><input id="probe-create-auto-update" type="checkbox"><span>自动更新探针</span></label>
+    <label class="probe-update-option"><input id="probe-create-auto-update" type="checkbox"><span>自动更新agnet</span></label>
     <div class="dialog-actions"><button id="create-probe-key" class="primary compact" type="button">生成密钥和安装命令</button></div>
-    <div id="probe-created" hidden><p id="probe-detail-title" class="small"></p><p class="muted small">命令包含密钥，请妥善保管；在管理员 PowerShell 中运行。密钥撤销后命令失效。</p><input id="probe-token" readonly aria-label="探针密钥"><label for="probe-command-windows">Windows 管理员 PowerShell</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制 Windows 命令</button></div>
-    <div id="probe-recover" hidden><p id="probe-recover-title" class="small"></p><p class="muted small">此旧密钥仅保存了摘要，探针下次上报后可自动恢复。若设备尚未上报，也可输入原密钥恢复。</p><input id="probe-recover-token" type="password" autocomplete="off" placeholder="输入原密钥"><div class="dialog-actions"><button id="confirm-probe-recover" class="ghost compact" type="button">恢复密钥</button></div></div>
+    <div id="probe-created" hidden><p id="probe-detail-title" class="small"></p><p class="muted small">安装命令包含密钥，请妥善保管；两条命令均需在管理员 PowerShell 中运行。重复执行安装命令可更新已有agnet；卸载保留配置和设备编号。</p><input id="probe-token" readonly aria-label="agnet密钥"><label for="probe-command-windows">Windows 安装 / 更新命令</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制安装 / 更新命令</button><label for="probe-command-uninstall">Windows 卸载命令</label><textarea id="probe-command-uninstall" rows="2" readonly></textarea><button id="copy-probe-uninstall" class="ghost compact" type="button">复制卸载命令</button></div>
+    <div id="probe-recover" hidden><p id="probe-recover-title" class="small"></p><p class="muted small">此旧密钥仅保存了摘要，agnet下次上报后可自动恢复。若设备尚未上报，也可输入原密钥恢复。</p><input id="probe-recover-token" type="password" autocomplete="off" placeholder="输入原密钥"><div class="dialog-actions"><button id="confirm-probe-recover" class="ghost compact" type="button">恢复密钥</button></div></div>
     <h3>已创建的密钥</h3><div id="probe-keys" class="live-list"></div>
   </dialog>
   <dialog id="note-dialog" class="json-dialog note-dialog">

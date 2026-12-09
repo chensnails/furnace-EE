@@ -96,7 +96,7 @@ fn print_startup(loaded: &LoadedConfig, address: SocketAddr) {
             println!("客户端上传令牌：{}", loaded.config.token);
         }
     }
-    println!("请在管理界面的探针管理中创建密钥和安装命令。");
+    println!("请在管理界面的 agnet 管理中创建密钥和安装命令。");
 }
 
 async fn shutdown_signal() {

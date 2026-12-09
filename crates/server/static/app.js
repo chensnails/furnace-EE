@@ -3,6 +3,7 @@
 (() => {
   const SESSION_KEY = "furnace-server.credentials";
   const DEVICE_VIEW_KEY = "furnace-server.device-view";
+  const THEME_KEY = "furnace-server.theme";
   const DEVICE_VIEW_DEFAULTS = { status: "all", os: "all", change: "all", sort: "recent", dir: "desc" };
   const ONLINE_WINDOW_MS = 120000;
   // Device list virtualization. Keep in sync with --device-row in styles.css.
@@ -72,6 +73,19 @@
   let latestSnapshotMatches = new Set();
 
   class AuthError extends Error {}
+
+  function setTheme(theme) {
+    const github = theme === "github";
+    document.documentElement.dataset.theme = github ? "github" : "furnace";
+    const button = byId("theme-button");
+    button.textContent = github ? "炉火暗色" : "GitHub 暗色";
+    button.setAttribute("aria-pressed", String(github));
+    try { localStorage.setItem(THEME_KEY, github ? "github" : "furnace"); } catch { /* retain current session theme */ }
+  }
+  let savedTheme = "furnace";
+  try { savedTheme = localStorage.getItem(THEME_KEY) || savedTheme; } catch { /* use default */ }
+  setTheme(savedTheme);
+  byId("theme-button").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "github" ? "furnace" : "github"));
 
   function readCredentials() {
     try { return sessionStorage.getItem(SESSION_KEY) || ""; } catch { return ""; }
@@ -504,7 +518,7 @@
     const machineParts = [client.manufacturer, client.model].filter(Boolean);
     if (client.note) machineParts.push(`原名 ${client.hostname || "未知主机"}`);
     const machine = machineParts.join(" ") || "整机信息未知";
-    const clientLabel = client.client_kind === "probe" ? "探针" : "客户端";
+    const clientLabel = client.client_kind === "probe" ? "agnet" : "客户端";
     card.append(top, element("p", "", machine), element("p", "", `${client.os_name || "系统未知"} · ${clientLabel} ${client.app_version || "未知"} · ${formatTime(client.last_seen)}`));
     // IP 会随 DHCP 变，展示最近一次采样值，便于确认搜索命中的是哪台
     const rawIps = client.ip_addresses || [];
@@ -2156,6 +2170,7 @@
     byId("probe-detail-title").textContent = `${data.name} · ${data.scope === "single" ? "单台设备" : "通用密钥"} · 自动更新${data.auto_update ? "已开启" : "已关闭"}`;
     byId("probe-token").value = data.token;
     byId("probe-command-windows").value = `Invoke-RestMethod -Uri '${windowsUrl.replace(/'/g, "''")}' | Invoke-Expression`;
+    byId("probe-command-uninstall").value = "& (Join-Path ${env:ProgramFiles(x86)} 'FurnaceEE Agnet\\furnace-agnet.exe') uninstall";
     byId("probe-created").hidden = false;
   }
   async function loadProbeKeys() {
@@ -2175,7 +2190,7 @@
       const revoke = element("button", "danger compact", "撤销");
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
-        if (!window.confirm(`撤销密钥“${key.name}”？使用它的探针将停止上报。`)) return;
+        if (!window.confirm(`撤销密钥“${key.name}”？使用它的agnet将停止上报。`)) return;
         try { await api(`/api/admin/probe-keys/${key.id}`, { method: "DELETE" }); await loadProbeKeys(); showToast("密钥已撤销"); } catch (error) { showToast(error.message); }
       });
       row.append(revoke); container.append(row);
@@ -2191,7 +2206,7 @@
     if (selectedProbeKey === null) return;
     try { showProbeDetails(await api(`/api/admin/probe-keys/${selectedProbeKey}`)); } catch (error) { showToast(error.message); }
   });
-  probeDialog.addEventListener("close", () => { generatedProbe = null; selectedProbeKey = null; byId("probe-token").value = ""; byId("probe-command-windows").value = ""; byId("probe-recover-token").value = ""; byId("probe-created").hidden = true; byId("probe-recover").hidden = true; });
+  probeDialog.addEventListener("close", () => { generatedProbe = null; selectedProbeKey = null; byId("probe-token").value = ""; byId("probe-command-windows").value = ""; byId("probe-command-uninstall").value = ""; byId("probe-recover-token").value = ""; byId("probe-created").hidden = true; byId("probe-recover").hidden = true; });
   byId("create-probe-key").addEventListener("click", async () => {
     try {
       const url = probeServerUrl();
@@ -2210,6 +2225,7 @@
     catch { field.focus(); field.select(); if (document.execCommand("copy")) showToast("安装命令已复制"); else showToast("请手动复制所选命令"); }
   }
   byId("copy-probe-windows").addEventListener("click", () => copyProbeCommand("probe-command-windows"));
+  byId("copy-probe-uninstall").addEventListener("click", () => copyProbeCommand("probe-command-uninstall"));
   byId("confirm-probe-recover").addEventListener("click", async () => {
     if (selectedProbeKey === null) return;
     const token = byId("probe-recover-token").value.trim();

@@ -20,12 +20,12 @@ fn command(program: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 fn prepare_directory(dir: &Path, settings: &Config) -> Result<std::path::PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("创建探针目录失败：{e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建agnet目录失败：{e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("保护探针目录失败：{e}"))?;
+            .map_err(|e| format!("保护agnet目录失败：{e}"))?;
     }
     #[cfg(windows)]
     {
@@ -47,7 +47,7 @@ fn prepare_directory(dir: &Path, settings: &Config) -> Result<std::path::PathBuf
             serde_json::from_slice(&std::fs::read(&config).map_err(|_| "无法读取现有配置")?)
                 .map_err(|_| "现有配置无效")?;
         if existing.server_url != settings.server_url || existing.token != settings.token {
-            return Err("探针配置已存在且不同；请先备份并手动调整配置".into());
+            return Err("agnet配置已存在且不同；请先备份并手动调整配置".into());
         }
     } else {
         let mut options = std::fs::OpenOptions::new();
@@ -65,19 +65,19 @@ fn prepare_directory(dir: &Path, settings: &Config) -> Result<std::path::PathBuf
             .map_err(|e| format!("保存配置失败：{e}"))?;
     }
     let binary = dir.join(if cfg!(windows) {
-        "furnace-probe.exe"
+        "furnace-agnet.exe"
     } else {
         "furnace-probe"
     });
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
     if binary.exists() {
-        let old = std::fs::read(&binary).map_err(|e| format!("读取已有探针失败：{e}"))?;
-        let new = std::fs::read(&current).map_err(|e| format!("读取当前探针失败：{e}"))?;
+        let old = std::fs::read(&binary).map_err(|e| format!("读取已有agnet失败：{e}"))?;
+        let new = std::fs::read(&current).map_err(|e| format!("读取当前agnet失败：{e}"))?;
         if old != new {
-            return Err("已有探针程序与当前版本不同；请先备份并移除旧程序".into());
+            return Err("已有agnet程序与当前版本不同；请先备份并移除旧程序".into());
         }
     } else {
-        std::fs::copy(current, &binary).map_err(|e| format!("复制探针失败：{e}"))?;
+        std::fs::copy(current, &binary).map_err(|e| format!("复制agnet失败：{e}"))?;
     }
     #[cfg(unix)]
     {
@@ -117,7 +117,7 @@ pub fn install(settings: &Config) -> Result<(), String> {
             OsStr::new("furnace-probe.service"),
         ],
     )?;
-    println!("探针服务已安装并设置开机启动");
+    println!("agnet服务已安装并设置开机启动");
     Ok(())
 }
 
@@ -154,7 +154,7 @@ pub fn install(settings: &Config) -> Result<(), String> {
             plist.as_os_str(),
         ],
     )?;
-    println!("探针服务已安装并设置开机启动");
+    println!("agnet服务已安装并设置开机启动");
     Ok(())
 }
 
@@ -170,20 +170,20 @@ pub fn install(settings: &Config) -> Result<(), String> {
         "sc.exe",
         &[
             OsStr::new("create"),
-            OsStr::new("FurnaceEEProbe"),
+            OsStr::new("FurnaceEEAgnet"),
             OsStr::new("binPath="),
             bin_path.as_os_str(),
             OsStr::new("start="),
             OsStr::new("auto"),
             OsStr::new("DisplayName="),
-            OsStr::new("Furnace EE Probe"),
+            OsStr::new("Furnace EE Agnet"),
         ],
     )?;
     command(
         "sc.exe",
-        &[OsStr::new("start"), OsStr::new("FurnaceEEProbe")],
+        &[OsStr::new("start"), OsStr::new("FurnaceEEAgnet")],
     )?;
-    println!("探针服务已安装并设置开机启动");
+    println!("agnet服务已安装并设置开机启动");
     Ok(())
 }
 
@@ -205,7 +205,7 @@ pub fn uninstall() -> Result<(), String> {
     )?;
     std::fs::remove_file("/etc/systemd/system/furnace-probe.service").map_err(|e| e.to_string())?;
     command("systemctl", &[OsStr::new("daemon-reload")])?;
-    println!("服务已移除；配置和探针编号保留在 /var/lib/furnace-probe");
+    println!("服务已移除；配置和agnet编号保留在 /var/lib/furnace-probe");
     Ok(())
 }
 
@@ -222,7 +222,7 @@ pub fn uninstall() -> Result<(), String> {
         ],
     )?;
     std::fs::remove_file(path).map_err(|e| e.to_string())?;
-    println!("服务已移除；配置和探针编号保留在系统数据目录");
+    println!("服务已移除；配置和agnet编号保留在系统数据目录");
     Ok(())
 }
 
@@ -231,7 +231,7 @@ pub fn uninstall() -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::process::CommandExt;
     let stop = std::process::Command::new("sc.exe")
-        .args(["stop", "FurnaceEEProbe"])
+        .args(["stop", "FurnaceEEAgnet"])
         .creation_flags(0x0800_0000)
         .status()
         .map_err(|e| format!("停止服务失败：{e}"))?;
@@ -240,9 +240,9 @@ pub fn uninstall() -> Result<(), String> {
     }
     command(
         "sc.exe",
-        &[OsStr::new("delete"), OsStr::new("FurnaceEEProbe")],
+        &[OsStr::new("delete"), OsStr::new("FurnaceEEAgnet")],
     )?;
-    println!("服务已移除；配置和探针编号保留在探针安装目录");
+    println!("服务已移除；配置和agnet编号保留在agnet安装目录");
     Ok(())
 }
 
@@ -253,7 +253,7 @@ pub fn uninstall() -> Result<(), String> {
 
 #[cfg(windows)]
 pub fn windows_service() -> Result<(), String> {
-    windows_service::service_dispatcher::start("FurnaceEEProbe", ffi_service_main)
+    windows_service::service_dispatcher::start("FurnaceEEAgnet", ffi_service_main)
         .map_err(|e| format!("连接 Windows 服务管理器失败：{e}"))
 }
 
@@ -279,7 +279,7 @@ fn service_main(_args: Vec<std::ffi::OsString>) {
     >::new());
     let event_handle = Arc::clone(&handle);
     let Ok(status) =
-        service_control_handler::register("FurnaceEEProbe", move |event| match event {
+        service_control_handler::register("FurnaceEEAgnet", move |event| match event {
             ServiceControl::Stop | ServiceControl::Shutdown => {
                 flag.store(true, Ordering::Relaxed);
                 if let Some(status) = event_handle.get() {

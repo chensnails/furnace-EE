@@ -141,7 +141,7 @@ fn unix_inventory() -> (HardwareInfo, SerialInfo) {
         ..Default::default()
     };
     info.errors.push(hwinfo::CollectError {
-        section: "探针采集".into(),
+        section: "agnet 采集".into(),
         message: "此平台仅采集可读取的系统、CPU、内存和部分设备标识；未实现的字段保留未知".into(),
     });
     let mut serials = SerialInfo {

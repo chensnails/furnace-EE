@@ -868,14 +868,24 @@ fn resolve_client_id(connection: &Connection, client_id: &str) -> Result<String,
 
 fn client_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientSummary> {
     let (telemetry_at, cpu_percent, memory_percent) = telemetry_summary(row, 9, 10)?;
+    let client_kind: String = row.get(15)?;
+    let snapshot_version: Option<String> = row.get(14)?;
+    let telemetry_version = if client_kind == "probe" {
+        let text: Option<String> = row.get(10)?;
+        text.and_then(|text| serde_json::from_str::<TelemetryPayload>(&text).ok())
+            .map(|payload| payload.agent_version)
+            .filter(|version| !version.is_empty())
+    } else {
+        None
+    };
     Ok(ClientSummary {
         client_id: row.get(0)?,
         hostname: row.get(1)?,
         manufacturer: row.get(2)?,
         model: row.get(3)?,
         os_name: row.get(4)?,
-        app_version: row.get(14)?,
-        client_kind: row.get(15)?,
+        app_version: telemetry_version.or(snapshot_version),
+        client_kind,
         first_seen: row.get(5)?,
         last_seen: row.get(6)?,
         snapshot_count: row.get(7)?,

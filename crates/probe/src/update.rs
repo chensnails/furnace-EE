@@ -6,16 +6,62 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const REPO: &str = "https://github.com/chensnails/furnace-EE/releases/download";
+#[cfg(not(windows))]
 const API: &str = "https://api.github.com/repos/chensnails/furnace-EE/releases/latest";
+#[cfg(windows)]
+const LATEST_RELEASE: &str = "https://github.com/chensnails/furnace-EE/releases/latest";
 const MAX_BINARY: usize = 100 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Policy {
     auto_update: bool,
 }
+#[cfg(not(windows))]
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+}
+
+#[cfg(windows)]
+fn release_tag(url: &reqwest::Url) -> Option<String> {
+    if url.scheme() != "https"
+        || url.host_str()? != "github.com"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let version = url
+        .path()
+        .strip_prefix("/chensnails/furnace-EE/releases/tag/v")?;
+    if version.split('.').count() != 3
+        || version
+            .split('.')
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some(format!("v{version}"))
+}
+
+#[cfg(windows)]
+async fn latest_tag(client: &reqwest::Client) -> Result<String, String> {
+    let response = client
+        .head(LATEST_RELEASE)
+        .header(reqwest::header::USER_AGENT, "furnace-probe-updater")
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+    release_tag(response.url()).ok_or_else(|| "GitHub 发布地址无效".into())
+}
+
+#[cfg(not(windows))]
+async fn latest_tag(client: &reqwest::Client) -> Result<String, String> {
+    let release: Release = serde_json::from_slice(&download(client, API, 512 * 1024).await?)
+        .map_err(|e| e.to_string())?;
+    Ok(release.tag_name)
 }
 
 fn target() -> Option<&'static str> {
@@ -97,9 +143,8 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
         return Ok(false);
     }
     let target = target().ok_or("不支持的更新平台")?;
-    let release: Release = serde_json::from_slice(&download(client, API, 512 * 1024).await?)
-        .map_err(|e| e.to_string())?;
-    let version = release.tag_name.strip_prefix('v').ok_or("版本号格式无效")?;
+    let tag = latest_tag(client).await?;
+    let version = tag.strip_prefix('v').ok_or("版本号格式无效")?;
     if version.split('.').count() != 3
         || version
             .split('.')
@@ -111,24 +156,24 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
         return Ok(false);
     }
     let name = format!("furnace-agnet_{version}_{target}");
-    let base = format!("{REPO}/{}", release.tag_name);
+    let base = format!("{REPO}/{tag}");
     let sums = download(client, &format!("{base}/SHA256SUMS.txt"), 256 * 1024).await?;
     let expected = checksum(
         std::str::from_utf8(&sums).map_err(|_| "校验文件格式无效")?,
         &name,
     )
-    .ok_or("缺少探针校验值")?;
+    .ok_or("缺少agnet校验值")?;
     let bytes = download(client, &format!("{base}/{name}"), MAX_BINARY).await?;
     let actual: String = Sha256::digest(&bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
     if actual != expected || bytes.len() < 4096 {
-        return Err("探针文件校验失败".into());
+        return Err("agnet文件校验失败".into());
     }
     let dir = crate::config_dir()?;
     let stage = dir.join(if cfg!(windows) {
-        "furnace-probe.pending.exe"
+        "furnace-agnet.pending.exe"
     } else {
         "furnace-probe.pending"
     });
@@ -142,13 +187,13 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
         let backup = dir.join("furnace-probe.previous");
         std::fs::copy(&binary, &backup).map_err(|e| format!("备份失败：{e}"))?;
         std::fs::rename(&stage, &binary).map_err(|e| format!("替换失败：{e}"))?;
-        crate::log(&format!("探针已更新至 {version}，服务将重新启动"));
+        crate::log(&format!("agnet已更新至 {version}，服务将重新启动"));
         Ok(true)
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let helper = dir.join("furnace-probe.updater.exe");
+        let helper = dir.join("furnace-agnet.updater.exe");
         std::fs::copy(std::env::current_exe().map_err(|e| e.to_string())?, &helper)
             .map_err(|e| e.to_string())?;
         std::process::Command::new(helper)
@@ -156,7 +201,7 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
             .creation_flags(0x0800_0000 | 0x0000_0008)
             .spawn()
             .map_err(|e| e.to_string())?;
-        crate::log(&format!("正在更新探针至 {version}"));
+        crate::log(&format!("正在更新agnet至 {version}"));
         Ok(false)
     }
 }
@@ -165,12 +210,12 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
 pub fn windows_helper() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let dir = crate::config_dir()?;
-    let binary = dir.join("furnace-probe.exe");
-    let stage = dir.join("furnace-probe.pending.exe");
-    let backup = dir.join("furnace-probe.previous.exe");
+    let binary = dir.join("furnace-agnet.exe");
+    let stage = dir.join("furnace-agnet.pending.exe");
+    let backup = dir.join("furnace-agnet.previous.exe");
     let sc = |action| {
         std::process::Command::new("sc.exe")
-            .args([action, "FurnaceEEProbe"])
+            .args([action, "FurnaceEEAgnet"])
             .creation_flags(0x0800_0000)
             .status()
     };
@@ -186,7 +231,7 @@ pub fn windows_helper() -> Result<(), String> {
     }
     if !renamed {
         let _ = sc("start");
-        return Err("无法停止旧探针并备份程序".into());
+        return Err("无法停止旧agnet并备份程序".into());
     }
     if let Err(error) = std::fs::rename(&stage, &binary) {
         let _ = std::fs::rename(&backup, &binary);
@@ -218,5 +263,24 @@ mod tests {
             None
         );
         assert_eq!(checksum("bad  probe", "probe"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn release_redirect_accepts_only_the_expected_repository() {
+        let valid =
+            reqwest::Url::parse("https://github.com/chensnails/furnace-EE/releases/tag/v1.2.3")
+                .unwrap();
+        assert_eq!(super::release_tag(&valid).as_deref(), Some("v1.2.3"));
+        for value in [
+            "https://example.com/chensnails/furnace-EE/releases/tag/v1.2.3",
+            "https://github.com/other/repo/releases/tag/v1.2.3",
+            "https://github.com/chensnails/furnace-EE/releases/tag/v1.2.3-rc1",
+        ] {
+            assert_eq!(
+                super::release_tag(&reqwest::Url::parse(value).unwrap()),
+                None
+            );
+        }
     }
 }
