@@ -104,6 +104,8 @@ struct ProbeCredential([u8; 32]);
 #[derive(Deserialize)]
 struct ProbePolicyRequest {
     client_id: String,
+    #[serde(default)]
+    agent_version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -642,6 +644,17 @@ async fn probe_policy(
         let enabled = db.query_row("SELECT k.auto_update FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2", params![key.0.as_slice(),request.client_id], |row| row.get::<_,bool>(0)).optional()?;
         enabled.ok_or_else(ApiError::unauthorized)
     }).await?;
+    // Versions before 1.0.6 can stop the Windows service during self-update.
+    // Require the agent to advertise a fixed updater; old agents need one manual upgrade.
+    let safe_updater = request.agent_version.as_deref().is_some_and(|version| {
+        let parts: Vec<_> = version.split('.').collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+            && !furnace_protocol::version_newer("1.0.6", version)
+    });
+    let enabled = enabled && safe_updater;
     let (proxy_enabled, proxy_url) = state.with_database(|db| proxy_from_db(db)).await?;
     let release = if enabled && proxy_enabled {
         Some(crate::update::agnet_release_metadata().await?)
@@ -1225,7 +1238,9 @@ mod tests {
                 .uri("/api/probe/policy")
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"client_id":id}).to_string()))
+                .body(Body::from(
+                    json!({"client_id":id,"agent_version":"1.0.6"}).to_string(),
+                ))
                 .unwrap();
             let res = app.clone().oneshot(req).await.unwrap();
             assert_eq!(res.status(), StatusCode::OK);
@@ -1244,6 +1259,21 @@ mod tests {
             StatusCode::OK
         );
         assert_eq!(policy(&app, &token, "probe-a").await["auto_update"], true);
+        // Older agents omit the updater version and must never be asked to self-update.
+        let old = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/probe/policy")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"client_id":"probe-a"}).to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(old).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["auto_update"], false);
+
         assert_eq!(
             submit(&app, &token, "probe-b", true).await,
             StatusCode::UNAUTHORIZED

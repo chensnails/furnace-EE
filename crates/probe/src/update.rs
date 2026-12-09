@@ -136,7 +136,7 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
     let policy: Policy = client
         .post(url)
         .bearer_auth(&settings.token)
-        .json(&serde_json::json!({"client_id":id}))
+        .json(&serde_json::json!({"client_id":id,"agent_version":env!("CARGO_PKG_VERSION")}))
         .send()
         .await
         .map_err(|e| e.without_url().to_string())?
@@ -228,8 +228,7 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
     {
         use std::os::windows::process::CommandExt;
         let helper = dir.join("furnace-agnet.updater.exe");
-        std::fs::copy(std::env::current_exe().map_err(|e| e.to_string())?, &helper)
-            .map_err(|e| e.to_string())?;
+        std::fs::copy(&stage, &helper).map_err(|e| e.to_string())?;
         std::process::Command::new(helper)
             .arg("--update-helper")
             .creation_flags(0x0800_0000 | 0x0000_0008)
@@ -242,42 +241,88 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
 
 #[cfg(windows)]
 pub fn windows_helper() -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
+    use std::ffi::OsStr;
+    use windows_service::service::{ServiceAccess, ServiceState};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
     let dir = crate::config_dir()?;
     let binary = dir.join("furnace-agnet.exe");
     let stage = dir.join("furnace-agnet.pending.exe");
     let backup = dir.join("furnace-agnet.previous.exe");
-    let sc = |action| {
-        std::process::Command::new("sc.exe")
-            .args([action, "FurnaceEEAgnet"])
-            .creation_flags(0x0800_0000)
-            .status()
-    };
-    let _ = sc("stop");
-    let _ = std::fs::remove_file(&backup);
-    let mut renamed = false;
-    for _ in 0..60 {
-        if std::fs::rename(&binary, &backup).is_ok() {
-            renamed = true;
-            break;
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .map_err(|e| format!("连接服务管理器失败：{e}"))?;
+    let service = manager
+        .open_service(
+            "FurnaceEEAgnet",
+            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START,
+        )
+        .map_err(|e| format!("打开agnet服务失败：{e}"))?;
+    let wait = |desired: ServiceState| -> Result<(), String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let state = service
+                .query_status()
+                .map_err(|e| format!("查询服务状态失败：{e}"))?
+                .current_state;
+            if state == desired {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!("等待服务状态 {desired:?} 超时，当前 {state:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
-        std::thread::sleep(Duration::from_secs(1));
+    };
+    let state = service
+        .query_status()
+        .map_err(|e| format!("查询服务状态失败：{e}"))?
+        .current_state;
+    if state != ServiceState::Stopped && state != ServiceState::StopPending {
+        service
+            .stop()
+            .map_err(|e| format!("停止旧agnet失败：{e}"))?;
     }
-    if !renamed {
-        let _ = sc("start");
-        return Err("无法停止旧agnet并备份程序".into());
+    wait(ServiceState::Stopped)?;
+    if backup.exists() {
+        std::fs::remove_file(&backup).map_err(|e| format!("清理旧备份失败：{e}"))?;
+    }
+    if let Err(error) = std::fs::rename(&binary, &backup) {
+        let _ = service.start::<&OsStr>(&[]);
+        return Err(format!("备份旧agnet失败：{error}"));
     }
     if let Err(error) = std::fs::rename(&stage, &binary) {
-        let _ = std::fs::rename(&backup, &binary);
-        let _ = sc("start");
-        return Err(format!("更新替换失败：{error}"));
+        let restored = std::fs::rename(&backup, &binary).is_ok();
+        if restored {
+            let _ = service.start::<&OsStr>(&[]);
+        }
+        return Err(format!(
+            "更新替换失败：{error}；旧版本恢复{}",
+            if restored { "成功" } else { "失败" }
+        ));
     }
-    if !sc("start").is_ok_and(|status| status.success()) {
-        let _ = std::fs::remove_file(&binary);
-        let _ = std::fs::rename(&backup, &binary);
-        let _ = sc("start");
-        return Err("更新后服务启动失败，已尝试恢复旧版本".into());
+    let started = service
+        .start::<&OsStr>(&[])
+        .map_err(|e| format!("启动新agnet失败：{e}"))
+        .and_then(|()| wait(ServiceState::Running));
+    if let Err(error) = started {
+        if service
+            .query_status()
+            .is_ok_and(|s| s.current_state != ServiceState::Stopped)
+        {
+            let _ = service.stop();
+            let _ = wait(ServiceState::Stopped);
+        }
+        let restored =
+            std::fs::remove_file(&binary).is_ok() && std::fs::rename(&backup, &binary).is_ok();
+        let restarted =
+            restored && service.start::<&OsStr>(&[]).is_ok() && wait(ServiceState::Running).is_ok();
+        return Err(format!(
+            "{error}；旧版本恢复{}，服务启动{}",
+            if restored { "成功" } else { "失败" },
+            if restarted { "成功" } else { "失败" }
+        ));
     }
+    crate::log("agnet更新完成，服务已启动");
     Ok(())
 }
 

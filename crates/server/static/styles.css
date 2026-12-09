@@ -502,8 +502,10 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 }
 
 .identity-candidates { display: grid; gap: 10px; max-height: 55vh; overflow-y: auto; }
-.identity-candidate { border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.identity-candidate { border: 1px solid var(--line-soft); border-radius: 10px; padding: 12px; }
 .identity-candidate p { margin: 8px 0 0; }
 .identity-links { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .identity-actions { margin-top: 12px; }
+
+#identity-dialog .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
