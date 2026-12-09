@@ -208,6 +208,11 @@
     <div class="dialog-heading"><div><p class="eyebrow">AGNET MANAGEMENT</p><h2>agnet管理</h2></div><button id="close-probe" class="icon-button" type="button" aria-label="关闭">×</button></div>
     <p class="muted small">单台密钥首次上报后绑定一台设备；通用密钥可用于多台设备。点击密钥可再次查看安装命令。</p>
     <p class="muted small">自动更新默认关闭，勾选后对该密钥下所有 Windows agnet生效；新版约每五分钟检查一次。旧版agnet需先手动升级。</p>
+    <label class="probe-update-option"><input id="agnet-proxy-enabled" type="checkbox"><span>使用 GitHub 加速站下载 agnet</span></label>
+    <label for="agnet-proxy-url">加速站地址（HTTPS）</label>
+    <input id="agnet-proxy-url" type="url" placeholder="https://proxy.9610000.xyz">
+    <div class="dialog-actions"><button id="save-agnet-proxy" class="ghost compact" type="button">保存下载设置</button></div>
+    <p class="muted small">下载设置对所有密钥生效；服务端从 GitHub 获取版本和校验值，agnet 通过加速站下载程序。</p>
     <label for="probe-server-url">agnet访问的服务器地址</label>
     <input id="probe-server-url" type="url" placeholder="http://服务器地址:8787">
     <label for="probe-key-name">密钥名称</label>

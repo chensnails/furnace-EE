@@ -70,6 +70,57 @@ async fn latest_release(http: &reqwest::Client) -> Result<GitHubRelease, ApiErro
     })
 }
 
+pub async fn agnet_release_metadata() -> Result<(String, String), ApiError> {
+    let http = client().await?;
+    let release = latest_release(&http).await?;
+    let version = release.tag_name;
+    let name = format!("furnace-agnet_{version}_x86_64-pc-windows-msvc.exe");
+    let url = format!(
+        "https://github.com/chensnails/furnace-EE/releases/download/v{version}/SHA256SUMS.txt"
+    );
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| ApiError::bad_request("服务端无法获取 GitHub 校验文件"))?
+        .error_for_status()
+        .map_err(|_| ApiError::bad_request("服务端无法获取 GitHub 校验文件"))?;
+    if response
+        .content_length()
+        .is_some_and(|size| size > 256 * 1024)
+    {
+        return Err(ApiError::bad_request("GitHub 校验文件过大"));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| ApiError::bad_request("读取 GitHub 校验文件失败"))?;
+    if bytes.len() > 256 * 1024 {
+        return Err(ApiError::bad_request("GitHub 校验文件过大"));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| ApiError::bad_request("GitHub 校验文件格式无效"))?;
+    let matches: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let hash = fields.next()?;
+            let file = fields.next()?;
+            (file == name
+                && fields.next().is_none()
+                && hash.len() == 64
+                && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+        })
+        .collect();
+    if matches.len() != 1 {
+        return Err(ApiError::bad_request(
+            "GitHub 校验文件缺少唯一的 Windows agnet 校验值",
+        ));
+    }
+    Ok((version, matches[0].clone()))
+}
+
 fn release_tag(url: &reqwest::Url) -> Option<&str> {
     if url.scheme() != "https"
         || url.host_str()? != "github.com"

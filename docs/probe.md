@@ -10,6 +10,8 @@ Windows 发布文件使用 `furnace-agnet_版本_平台` 名称。Linux 和 macO
 
 Windows 使用管理员 PowerShell 执行生成的命令。命令和脚本包含明文密钥，应仅交给受信任的管理员。点击已创建的密钥可再次查看命令；密钥以服务端令牌派生的密钥加密保存在数据库中，请同时备份服务端配置和数据库。历史密钥只有摘要时，已连接agnet下次上报会自动恢复；也可输入原密钥恢复，无法凭摘要找回遗失的密钥。命令中的 `auto_update` 表示创建时选择的设置，实际更新策略以服务端当前设置为准。
 
+若设备直连 GitHub 下载失败，可在 agnet 管理中勾选 GitHub 加速站并保存 HTTPS 地址。该设置对所有密钥生效；服务端必须能够直接访问 GitHub，以获取最新版本和官方 SHA-256 校验值，Windows agnet 通过加速站下载程序并校验。已有 1.0.3 及更早版本不认识该设置，需先重新运行管理界面生成的安装命令升级一次。加速站由第三方运营，请选择可信站点。
+
 创建密钥时可以勾选“自动更新”，设置适用于该密钥关联的所有agnet，默认关闭。如需更改，请撤销原密钥并创建新密钥，再在设备上更新agnet配置。Windows agnet启动约 30 秒后检查策略，之后每五分钟检查一次；启用时从 GitHub 下载较新版本，验证发布文件的 SHA-256，并重启服务。旧版可能以六小时为间隔，需要先手动升级才能使用新的检查周期。
 
 再次执行相同的 Windows 安装命令可更新已有服务；程序会验证服务器地址和密钥是否一致，保留设备编号和配置，替换失败时尝试恢复旧版本。管理界面还提供卸载命令，卸载保留配置、编号和日志。
@@ -21,14 +23,14 @@ Windows 使用管理员 PowerShell 执行生成的命令。命令和脚本包含
 在管理员 PowerShell 中运行：
 
 ```powershell
-.\furnace-agnet_1.0.3_x86_64-pc-windows-msvc.exe install --server-url http://服务器地址:8787 --token 上传令牌
+.\furnace-agnet_1.0.4_x86_64-pc-windows-msvc.exe install --server-url http://服务器地址:8787 --token 上传令牌
 sc.exe query FurnaceEEAgnet
 ```
 
 服务设置为系统启动时自动运行，配置、程序、编号与日志存放在 `C:\Program Files (x86)\FurnaceEE Agnet`，权限限制为系统和管理员。停止并移除服务：
 
 ```powershell
-.\furnace-agnet_1.0.3_x86_64-pc-windows-msvc.exe uninstall
+.\furnace-agnet_1.0.4_x86_64-pc-windows-msvc.exe uninstall
 ```
 
 ## Linux x64 / ARM64（历史版本，暂停更新）

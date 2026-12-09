@@ -105,6 +105,11 @@ struct ProbeKeySettings {
     auto_update: bool,
 }
 #[derive(Deserialize)]
+struct GithubProxySettings {
+    enabled: bool,
+    url: String,
+}
+#[derive(Deserialize)]
 struct RecoverProbeKey {
     token: String,
 }
@@ -217,6 +222,7 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
 
     let admin = Router::new()
+        .route("/agnet-proxy", get(get_agnet_proxy).put(set_agnet_proxy))
         .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
         .route(
             "/probe-keys/{id}",
@@ -488,6 +494,54 @@ async fn list_probe_keys(State(state): State<AppState>) -> Result<Json<Value>, A
     Ok(Json(json!({"keys": keys})))
 }
 
+fn proxy_from_db(db: &Connection) -> Result<(bool, String), ApiError> {
+    let value: Option<String> = db
+        .query_row(
+            "SELECT value FROM meta WHERE key='agnet_github_proxy'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match value {
+        Some(value) => {
+            let settings: GithubProxySettings =
+                serde_json::from_str(&value).map_err(ApiError::internal)?;
+            Ok((settings.enabled, settings.url))
+        }
+        None => Ok((false, "https://proxy.9610000.xyz".into())),
+    }
+}
+
+async fn get_agnet_proxy(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let (enabled, url) = state.with_database(|db| proxy_from_db(db)).await?;
+    Ok(Json(json!({"enabled":enabled,"url":url})))
+}
+
+async fn set_agnet_proxy(
+    State(state): State<AppState>,
+    Json(settings): Json<GithubProxySettings>,
+) -> Result<Json<Value>, ApiError> {
+    let url = reqwest::Url::parse(settings.url.trim())
+        .map_err(|_| ApiError::bad_request("加速站地址无效"))?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return Err(ApiError::bad_request("加速站必须是 HTTPS 根地址"));
+    }
+    let normalized = url.origin().ascii_serialization();
+    let value = json!({"enabled":settings.enabled,"url":normalized}).to_string();
+    state.with_database(move |db| {
+        db.execute("INSERT INTO meta(key,value) VALUES('agnet_github_proxy',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![value])?;
+        Ok(())
+    }).await?;
+    Ok(Json(json!({"enabled":settings.enabled,"url":normalized})))
+}
+
 async fn probe_key_detail(
     State(state): State<AppState>,
     JsonPath(id): JsonPath<i64>,
@@ -576,7 +630,15 @@ async fn probe_policy(
         let enabled = db.query_row("SELECT k.auto_update FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2", params![key.0.as_slice(),request.client_id], |row| row.get::<_,bool>(0)).optional()?;
         enabled.ok_or_else(ApiError::unauthorized)
     }).await?;
-    Ok(Json(json!({"auto_update":enabled})))
+    let (proxy_enabled, proxy_url) = state.with_database(|db| proxy_from_db(db)).await?;
+    let release = if enabled && proxy_enabled {
+        Some(crate::update::agnet_release_metadata().await?)
+    } else {
+        None
+    };
+    Ok(Json(
+        json!({"auto_update":enabled,"github_proxy":if proxy_enabled { Some(proxy_url) } else { None },"latest_version":release.as_ref().map(|v| &v.0),"sha256":release.as_ref().map(|v| &v.1)}),
+    ))
 }
 
 async fn create_probe_key(
@@ -664,12 +726,28 @@ async fn probe_install_script(
     if !exists {
         return Err(ApiError::unauthorized());
     }
+    let (proxy_enabled, proxy_url) = state.with_database(|db| proxy_from_db(db)).await?;
+    let metadata = if platform == "windows" && proxy_enabled {
+        Some(crate::update::agnet_release_metadata().await?)
+    } else {
+        None
+    };
     let safe_ps = server_url.replace('\'', "''");
     let safe_sh = server_url.replace('\'', "'\\''");
     let ps_template = include_str!("../templates/probe-install.ps1").trim_start_matches('\u{feff}');
     let sh_template = include_str!("../templates/probe-install.sh");
+    let proxy_args = metadata
+        .map(|(version, hash)| {
+            format!(
+                " -ProxyUrl '{}' -PinnedVersion '{}' -PinnedHash '{}'",
+                proxy_url.replace('\'', "''"),
+                version,
+                hash
+            )
+        })
+        .unwrap_or_default();
     let windows_script = format!(
-        "$env:FURNACE_PROBE_TOKEN = '{token}'\r\ntry {{\r\n& {{\r\n{ps_template}\r\n}} -ServerUrl '{safe_ps}'\r\n}} finally {{ Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue }}\r\n"
+        "$env:FURNACE_PROBE_TOKEN = '{token}'\r\ntry {{\r\n& {{\r\n{ps_template}\r\n}} -ServerUrl '{safe_ps}'{proxy_args}\r\n}} finally {{ Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue }}\r\n"
     );
     let unix_script = format!(
         "#!/usr/bin/env bash\nset -euo pipefail\nif [ \"$(id -u)\" -ne 0 ]; then exec sudo bash \"$0\" \"$@\"; fi\nexport FURNACE_PROBE_TOKEN='{token}'\nset -- '{safe_sh}'\n{sh_template}\n"
@@ -1139,6 +1217,64 @@ mod tests {
             submit(&app, &shared, "desktop", true).await,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn agnet_proxy_settings_require_admin_and_https() {
+        let (app, _directory) = test_app();
+        async fn save(app: &Router, authorization: &str, url: &str, enabled: bool) -> StatusCode {
+            let request = axum::http::Request::builder()
+                .method("PUT")
+                .uri("/api/admin/agnet-proxy")
+                .header(header::AUTHORIZATION, authorization)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"enabled":enabled,"url":url}).to_string()))
+                .unwrap();
+            app.clone().oneshot(request).await.unwrap().status()
+        }
+        assert_eq!(
+            save(
+                &app,
+                &format!("Bearer {TOKEN}"),
+                "https://example.test",
+                true
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            save(&app, &admin_header(), "http://example.test", true).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            save(
+                &app,
+                &admin_header(),
+                "https://user:password@example.test",
+                true
+            )
+            .await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            save(&app, &admin_header(), "https://example.test/path", true).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            save(&app, &admin_header(), "https://example.test/", true).await,
+            StatusCode::OK
+        );
+        let request = axum::http::Request::builder()
+            .uri("/api/admin/agnet-proxy")
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(data["enabled"], true);
+        assert_eq!(data["url"], "https://example.test");
     }
 
     #[tokio::test]

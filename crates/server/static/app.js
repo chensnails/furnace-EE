@@ -2199,7 +2199,12 @@
   byId("probe-management-button").addEventListener("click", async () => {
     byId("probe-server-url").value = window.location.origin;
     probeDialog.showModal();
-    try { await loadProbeKeys(); } catch (error) { showToast(error.message); }
+    try { const proxy = await api("/api/admin/agnet-proxy"); byId("agnet-proxy-enabled").checked = proxy.enabled; byId("agnet-proxy-url").value = proxy.url; await loadProbeKeys(); } catch (error) { showToast(error.message); }
+  });
+  byId("save-agnet-proxy").addEventListener("click", async () => {
+    const button = byId("save-agnet-proxy"); button.disabled = true;
+    try { const result = await api("/api/admin/agnet-proxy", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: byId("agnet-proxy-enabled").checked, url: byId("agnet-proxy-url").value.trim() }) }); byId("agnet-proxy-url").value = result.url; showToast("下载设置已保存"); }
+    catch (error) { showToast(error.message); } finally { button.disabled = false; }
   });
   byId("close-probe").addEventListener("click", () => probeDialog.close());
   byId("probe-server-url").addEventListener("change", async () => {

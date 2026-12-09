@@ -15,6 +15,12 @@ const MAX_BINARY: usize = 100 * 1024 * 1024;
 #[derive(Deserialize)]
 struct Policy {
     auto_update: bool,
+    #[serde(default)]
+    github_proxy: Option<String>,
+    #[serde(default)]
+    latest_version: Option<String>,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 #[cfg(not(windows))]
 #[derive(Deserialize)]
@@ -143,7 +149,11 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
         return Ok(false);
     }
     let target = target().ok_or("不支持的更新平台")?;
-    let tag = latest_tag(client).await?;
+    let tag = if let Some(version) = policy.latest_version.as_deref() {
+        format!("v{version}")
+    } else {
+        latest_tag(client).await?
+    };
     let version = tag.strip_prefix('v').ok_or("版本号格式无效")?;
     if version.split('.').count() != 3
         || version
@@ -157,13 +167,37 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
     }
     let name = format!("furnace-agnet_{version}_{target}");
     let base = format!("{REPO}/{tag}");
-    let sums = download(client, &format!("{base}/SHA256SUMS.txt"), 256 * 1024).await?;
-    let expected = checksum(
-        std::str::from_utf8(&sums).map_err(|_| "校验文件格式无效")?,
-        &name,
-    )
-    .ok_or("缺少agnet校验值")?;
-    let bytes = download(client, &format!("{base}/{name}"), MAX_BINARY).await?;
+    let (expected, download_url) = if let Some(proxy) = policy.github_proxy.as_deref() {
+        let proxy = reqwest::Url::parse(proxy).map_err(|_| "加速站地址无效")?;
+        if proxy.scheme() != "https"
+            || !proxy.username().is_empty()
+            || proxy.password().is_some()
+            || proxy.query().is_some()
+            || proxy.fragment().is_some()
+            || proxy.path() != "/"
+        {
+            return Err("加速站地址无效".into());
+        }
+        let expected = policy
+            .sha256
+            .as_deref()
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("服务端缺少校验值")?
+            .to_ascii_lowercase();
+        (
+            expected,
+            format!("{}/{base}/{name}", proxy.origin().ascii_serialization()),
+        )
+    } else {
+        let sums = download(client, &format!("{base}/SHA256SUMS.txt"), 256 * 1024).await?;
+        let expected = checksum(
+            std::str::from_utf8(&sums).map_err(|_| "校验文件格式无效")?,
+            &name,
+        )
+        .ok_or("缺少agnet校验值")?;
+        (expected, format!("{base}/{name}"))
+    };
+    let bytes = download(client, &download_url, MAX_BINARY).await?;
     let actual: String = Sha256::digest(&bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

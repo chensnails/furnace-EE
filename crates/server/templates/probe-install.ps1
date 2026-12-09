@@ -1,4 +1,4 @@
-﻿param([string]$ServerUrl = $env:FURNACE_SERVER_URL)
+﻿param([string]$ServerUrl = $env:FURNACE_SERVER_URL, [string]$ProxyUrl = '', [string]$PinnedVersion = '', [string]$PinnedHash = '')
 $ErrorActionPreference = 'Stop'
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请在管理员 PowerShell 中运行此脚本。' }
@@ -17,18 +17,26 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('furnace-probe-' + [guid]::NewGuid(
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ($ProxyUrl) {
+        if ($PinnedVersion -notmatch '^\d+\.\d+\.\d+$' -or $PinnedHash -notmatch '^[a-f0-9]{64}$') { throw '服务端版本或校验值无效。' }
+        $version = $PinnedVersion; $tag = "v$version"
+    } else {
     $release = Invoke-WebRequest -UseBasicParsing -Method Head -Uri 'https://github.com/chensnails/furnace-EE/releases/latest' -Headers @{ 'User-Agent' = 'Furnace-EE-Probe-Installer' }
     $releaseUri = if ($release.BaseResponse.ResponseUri) { $release.BaseResponse.ResponseUri } else { $release.BaseResponse.RequestMessage.RequestUri }
     if ($releaseUri.Scheme -ne 'https' -or $releaseUri.Host -ne 'github.com' -or $releaseUri.Query -or $releaseUri.Fragment -or $releaseUri.AbsolutePath -cnotmatch '^/chensnails/furnace-EE/releases/tag/v(\d+\.\d+\.\d+)$') { throw '无法识别 GitHub 最新发布版本。' }
     $version = $Matches[1]; $tag = "v$version"
+    }
     $asset = "furnace-agnet_${version}_x86_64-pc-windows-msvc.exe"
     $base = "https://github.com/chensnails/furnace-EE/releases/download/$tag"
     Write-Host "检测到 Windows x64，下载版本 $version…"
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile (Join-Path $tmp $asset)
+    $downloadUrl = if ($ProxyUrl) { $ProxyUrl.TrimEnd('/') + '/' + "$base/$asset" } else { "$base/$asset" }
+    Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -OutFile (Join-Path $tmp $asset)
+    if ($ProxyUrl) { $expected = $PinnedHash } else {
     Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -OutFile (Join-Path $tmp 'SHA256SUMS.txt')
     $line = @(Get-Content (Join-Path $tmp 'SHA256SUMS.txt') | Where-Object { $_ -match ('^([a-fA-F0-9]{64})  ' + [regex]::Escape($asset) + '$') })
     if ($line.Count -ne 1) { throw '发布文件缺少唯一的 SHA-256 校验值。' }
     $expected = $line[0].Substring(0, 64).ToLowerInvariant()
+    }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $asset)).Hash.ToLowerInvariant() -ne $expected) { throw 'agnet校验失败，已停止安装。' }
     $downloaded = Join-Path $tmp $asset
     $directory = Join-Path ${env:ProgramFiles(x86)} 'FurnaceEE Agnet'
