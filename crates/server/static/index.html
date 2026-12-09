@@ -213,8 +213,9 @@
     <input id="probe-key-name" maxlength="80" placeholder="例如：财务部电脑">
     <label for="probe-key-scope">密钥用途</label>
     <select id="probe-key-scope"><option value="single">单台设备</option><option value="shared">通用密钥（批量装机）</option></select>
+    <label><input id="probe-create-auto-update" type="checkbox"> 自动更新探针</label>
     <div class="dialog-actions"><button id="create-probe-key" class="primary compact" type="button">生成密钥和部署脚本</button></div>
-    <div id="probe-created" hidden><p class="muted small">密钥仅在创建时显示。部署脚本包含密钥，请妥善保管；关闭此窗口后不能再次下载，请重新生成。</p><input id="probe-token" readonly aria-label="新生成的密钥"><div class="dialog-actions"><button id="download-probe-windows" class="ghost compact" type="button">下载 Windows 脚本</button><button id="download-probe-unix" class="ghost compact" type="button">下载 Linux / macOS 脚本</button></div></div>
+    <div id="probe-created" hidden><p class="muted small">命令包含密钥，请妥善保管；关闭窗口后无法再次显示。Windows 命令需在管理员 PowerShell 运行；Linux/macOS 命令需要 sudo。密钥撤销后命令失效。</p><input id="probe-token" readonly aria-label="新生成的密钥"><label for="probe-command-windows">Windows 管理员 PowerShell</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制 Windows 命令</button><label for="probe-command-unix">Linux / macOS</label><textarea id="probe-command-unix" rows="3" readonly></textarea><button id="copy-probe-unix" class="ghost compact" type="button">复制 Linux / macOS 命令</button></div>
     <h3>已创建的密钥</h3><div id="probe-keys" class="live-list"></div>
   </dialog>
   <dialog id="note-dialog" class="json-dialog note-dialog">

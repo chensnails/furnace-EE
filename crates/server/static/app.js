@@ -2167,29 +2167,34 @@
     try { await loadProbeKeys(); } catch (error) { showToast(error.message); }
   });
   byId("close-probe").addEventListener("click", () => probeDialog.close());
-  probeDialog.addEventListener("close", () => { generatedProbe = null; byId("probe-token").value = ""; byId("probe-created").hidden = true; });
+  probeDialog.addEventListener("close", () => { generatedProbe = null; byId("probe-token").value = ""; byId("probe-command-windows").value = ""; byId("probe-command-unix").value = ""; byId("probe-created").hidden = true; });
   byId("create-probe-key").addEventListener("click", async () => {
     try {
       const url = new URL(byId("probe-server-url").value.trim());
       if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("请输入完整的服务器根地址，例如 http://10.100.20.51:8787");
       const name = byId("probe-key-name").value.trim();
       if (!name) throw new Error("请输入密钥名称");
-      const data = await api("/api/admin/probe-keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, scope: byId("probe-key-scope").value, server_url: url.origin }) });
-      generatedProbe = { windows: data.windows_script, unix: data.unix_script };
+      const autoUpdate = byId("probe-create-auto-update").checked;
+      const data = await api("/api/admin/probe-keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, scope: byId("probe-key-scope").value, server_url: url.origin, auto_update: autoUpdate }) });
+      const base = `${url.origin}/api/probe/install`;
+      const query = `server_url=${encodeURIComponent(url.origin)}&auto_update=${autoUpdate}`;
+      const windowsUrl = `${base}/windows/${data.token}?${query}`;
+      const unixUrl = `${base}/unix/${data.token}?${query}`;
+      generatedProbe = true;
+      byId("probe-command-windows").value = `Invoke-RestMethod -Uri '${windowsUrl.replace(/'/g, "''")}' | Invoke-Expression`;
+      byId("probe-command-unix").value = `set -o pipefail; curl -fsSL '${unixUrl.replace(/'/g, "'\\''")}' | sudo bash`;
       byId("probe-token").value = data.token; byId("probe-created").hidden = false;
       await loadProbeKeys();
     } catch (error) { showToast(error.message); }
   });
-  function downloadProbeScript(windows) {
+  async function copyProbeCommand(id) {
     if (!generatedProbe) return;
-    const script = windows ? generatedProbe.windows : generatedProbe.unix;
-    const blob = new Blob([script], { type: "text/plain;charset=utf-8" });
-    const href = URL.createObjectURL(blob); const link = document.createElement("a");
-    link.href = href; link.download = windows ? "install-furnace-probe.ps1" : "install-furnace-probe.sh";
-    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(href), 1000);
+    const field = byId(id);
+    try { await navigator.clipboard.writeText(field.value); showToast("安装命令已复制"); }
+    catch { field.focus(); field.select(); if (document.execCommand("copy")) showToast("安装命令已复制"); else showToast("请手动复制所选命令"); }
   }
-  byId("download-probe-windows").addEventListener("click", () => downloadProbeScript(true));
-  byId("download-probe-unix").addEventListener("click", () => downloadProbeScript(false));
+  byId("copy-probe-windows").addEventListener("click", () => copyProbeCommand("probe-command-windows"));
+  byId("copy-probe-unix").addEventListener("click", () => copyProbeCommand("probe-command-unix"));
   byId("refresh-button").addEventListener("click", () => loadClients());
   serverUpdateButton.addEventListener("click", onServerUpdateClick);
   byId("logout-button").addEventListener("click", () => logout());

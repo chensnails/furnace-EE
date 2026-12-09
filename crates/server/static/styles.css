@@ -390,7 +390,8 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .json-dialog h2 { margin: 0; font-size: 19px; }
 #probe-dialog { width: min(680px, calc(100% - 32px)); }
 #probe-dialog label { display: block; margin: 12px 0 5px; color: var(--muted); }
-#probe-dialog input:not([type="checkbox"]), #probe-dialog select { width: 100%; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--inset); color: var(--ink); }
+#probe-dialog input:not([type="checkbox"]), #probe-dialog select, #probe-dialog textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--inset); color: var(--ink); }
+#probe-dialog textarea { font: 12px/1.5 ui-monospace, Consolas, monospace; resize: vertical; overflow-wrap: anywhere; }
 #probe-created { margin: 14px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-sm); }
 #probe-token { font-family: ui-monospace, Consolas, monospace; }
 .warning-text { margin: 16px 0 12px; padding: 10px 12px 10px 13px; border: 1px solid rgba(255,180,92,.28); border-left: 3px solid var(--amber); border-radius: var(--r-sm); background: rgba(255,180,92,.05); color: var(--amber); font-size: 12.5px; line-height: 1.6; }

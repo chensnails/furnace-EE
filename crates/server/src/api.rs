@@ -83,6 +83,13 @@ struct CreateProbeKey {
     name: String,
     scope: String,
     server_url: String,
+    #[serde(default)]
+    auto_update: bool,
+}
+
+#[derive(Deserialize)]
+struct InstallQuery {
+    server_url: String,
 }
 
 #[derive(Clone)]
@@ -217,6 +224,10 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/api/health", get(health))
+        .route(
+            "/api/probe/install/{platform}/{token}",
+            get(probe_install_script),
+        )
         .nest("/api", protected)
         .nest("/api/admin", admin)
         .route("/", get(index))
@@ -464,17 +475,58 @@ async fn create_probe_key(
     let id = state
         .with_database(move |db| {
             db.execute(
-                "INSERT INTO probe_keys(name,token_hash,scope,created_at) VALUES(?1,?2,?3,?4)",
+                "INSERT INTO probe_keys(name,token_hash,scope,created_at,auto_update) VALUES(?1,?2,?3,?4,?5)",
                 params![
                     name,
                     hash.as_slice(),
                     request.scope,
-                    chrono::Utc::now().to_rfc3339()
+                    chrono::Utc::now().to_rfc3339(),
+                    request.auto_update
                 ],
             )?;
             Ok(db.last_insert_rowid())
         })
         .await?;
+    let _ = server_url;
+    Ok(Json(json!({"id":id,"token":token})))
+}
+
+async fn probe_install_script(
+    State(state): State<AppState>,
+    JsonPath((platform, token)): JsonPath<(String, String)>,
+    JsonQuery(query): JsonQuery<InstallQuery>,
+) -> Result<Response, ApiError> {
+    if token.len() != 64
+        || !token.bytes().all(|b| b.is_ascii_hexdigit())
+        || !matches!(platform.as_str(), "windows" | "unix")
+    {
+        return Err(ApiError::unauthorized());
+    }
+    let url = reqwest::Url::parse(&query.server_url)
+        .map_err(|_| ApiError::bad_request("服务器地址无效"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return Err(ApiError::bad_request("服务器地址无效"));
+    }
+    let server_url = url.origin().ascii_serialization();
+    let hash = sha256(token.as_bytes());
+    let exists = state
+        .with_database(move |db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM probe_keys WHERE token_hash=?1)",
+                params![hash.as_slice()],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })
+        .await?;
+    if !exists {
+        return Err(ApiError::unauthorized());
+    }
     let safe_ps = server_url.replace('\'', "''");
     let safe_sh = server_url.replace('\'', "'\\''");
     let ps_template = include_str!("../templates/probe-install.ps1").trim_start_matches('\u{feff}');
@@ -485,9 +537,21 @@ async fn create_probe_key(
     let unix_script = format!(
         "#!/usr/bin/env bash\nset -euo pipefail\nif [ \"$(id -u)\" -ne 0 ]; then exec sudo bash \"$0\" \"$@\"; fi\nexport FURNACE_PROBE_TOKEN='{token}'\nset -- '{safe_sh}'\n{sh_template}\n"
     );
-    Ok(Json(
-        json!({"id":id,"token":token,"windows_script":windows_script,"unix_script":unix_script}),
-    ))
+    let mut response = if platform == "windows" {
+        windows_script
+    } else {
+        unix_script
+    }
+    .into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 async fn delete_probe_key(
@@ -816,12 +880,6 @@ mod tests {
             let data: Value =
                 serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
                     .unwrap();
-            for key in ["windows_script", "unix_script"] {
-                let script = data[key].as_str().unwrap();
-                assert!(script.contains("http://localhost:8787"));
-                assert!(script.contains(data["token"].as_str().unwrap()));
-                assert!(!script.contains("releases/latest/download/furnace-probe-install"));
-            }
             (
                 data["id"].as_i64().unwrap(),
                 data["token"].as_str().unwrap().to_owned(),
@@ -842,6 +900,25 @@ mod tests {
             app.clone().oneshot(req).await.unwrap().status()
         }
         let (id, token) = create(&app, "single").await;
+        for platform in ["windows", "unix"] {
+            let req = axum::http::Request::builder()
+                .uri(format!(
+                    "/api/probe/install/{platform}/{token}?server_url=http%3A%2F%2Flocalhost%3A8787"
+                ))
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let script = String::from_utf8(
+                to_bytes(res.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(script.contains("http://localhost:8787") && script.contains(&token));
+            assert!(!script.contains("releases/latest/download/furnace-probe-install"));
+        }
         assert_eq!(
             submit(&app, &token, "probe-a", false).await,
             StatusCode::UNAUTHORIZED
