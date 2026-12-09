@@ -2143,15 +2143,6 @@
     for (const key of data.keys) {
       const row = element("div", "live-row");
       row.append(element("span", "", `${key.name} · ${key.scope === "single" ? "单台" : "通用"} · ${key.device_count} 台${key.bound_client_id ? ` · ${key.bound_client_id}` : ""}`));
-      const updateLabel = element("label", "", "自动更新 ");
-      const updateBox = document.createElement("input"); updateBox.type = "checkbox"; updateBox.checked = key.auto_update;
-      updateBox.addEventListener("change", async () => {
-        updateBox.disabled = true;
-        try { await api(`/api/admin/probe-keys/${key.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auto_update: updateBox.checked }) }); showToast("探针更新设置已保存"); }
-        catch (error) { updateBox.checked = !updateBox.checked; showToast(error.message); }
-        finally { updateBox.disabled = false; }
-      });
-      updateLabel.append(updateBox); row.append(updateLabel);
       const revoke = element("button", "danger compact", "撤销");
       revoke.type = "button";
       revoke.addEventListener("click", async () => {
