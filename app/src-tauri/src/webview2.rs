@@ -1,12 +1,11 @@
 //! 启动失败时的提示。界面靠 WebView2 运行时显示:Win11 自带,大多数 Win10 也随 Edge 装好了。
 //! 不在启动前拦:注册表检测有误判(精简系统、固定版本运行时),先照常启动,真起不来再看是不是缺它。
 
-/// 启动失败:缺 WebView2 就提示去装(点"确定"用浏览器打开微软下载页),否则把错误原样弹出来
+/// 启动失败时提示原因，不发起网络访问。
 #[cfg(windows)]
 pub fn report_startup_error(error: &str) {
-    use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        IDOK, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MessageBoxW, SW_SHOWNORMAL,
+        MB_ICONERROR, MB_ICONWARNING, MB_OK, MessageBoxW,
     };
     use windows::core::{HSTRING, w};
 
@@ -17,27 +16,15 @@ pub fn report_startup_error(error: &str) {
         }
         return;
     }
-    let answer = unsafe {
+    unsafe {
         MessageBoxW(
             None,
             w!(
-                "这台电脑缺少 Microsoft Edge WebView2 运行时,炉大师需要它来显示界面。\n\n点“确定”打开微软官方下载页,装好后再打开炉大师。"
+                "这台电脑缺少 Microsoft Edge WebView2 运行时，炉大师需要它来显示界面。请安装运行时后重新打开程序。"
             ),
             w!("炉大师"),
-            MB_OKCANCEL | MB_ICONWARNING,
-        )
-    };
-    if answer == IDOK {
-        unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                w!("https://developer.microsoft.com/microsoft-edge/webview2/"),
-                None,
-                None,
-                SW_SHOWNORMAL,
-            );
-        }
+            MB_OK | MB_ICONWARNING,
+        );
     }
 }
 

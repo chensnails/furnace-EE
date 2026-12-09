@@ -2,7 +2,8 @@
 $ErrorActionPreference = 'Stop'
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请在管理员 PowerShell 中运行此脚本。' }
-if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [System.Runtime.InteropServices.Architecture]::X64) { throw '目前仅支持 Windows x64 探针。' }
+$architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+if ($architecture -notin @('AMD64', 'x86_64')) { throw "目前仅支持 Windows x64 探针，检测到：$architecture。" }
 if (-not $ServerUrl) { $ServerUrl = Read-Host '服务器地址（例如 http://10.100.20.51:8787）' }
 if (-not $env:FURNACE_PROBE_TOKEN) {
     $secret = Read-Host '上传令牌' -AsSecureString

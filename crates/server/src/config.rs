@@ -1,15 +1,12 @@
-use furnace_protocol::ClientConfig;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const DEFAULT_CONFIG: &str = "furnace-server.json";
-const UPLOAD_CONFIG_FILE: &str = "furnace-upload.json";
-const DEFAULT_UPLOAD_PORT: u16 = 8787;
 const MIN_TOKEN_CHARS: usize = 16;
 const MAX_TOKEN_CHARS: usize = 256;
 const MIN_PASSWORD_CHARS: usize = 8;
@@ -18,7 +15,7 @@ const MIN_PASSWORD_CHARS: usize = 8;
 pub struct Config {
     pub bind: String,
     pub database: String,
-    /// 客户端上传令牌，随 furnace-upload.json 分发给客户端。
+    /// 服务端 API 令牌。
     pub token: String,
     /// Dashboard 登录用户名。
     #[serde(default = "default_admin_user")]
@@ -44,8 +41,6 @@ pub struct LoadedConfig {
     pub generated: bool,
     pub token_overridden: bool,
     pub admin_password_generated: bool,
-    /// 刚刚自动生成的上传配置：(路径, 服务器地址)
-    pub upload_config: Option<(PathBuf, String)>,
 }
 
 impl std::fmt::Debug for LoadedConfig {
@@ -126,54 +121,12 @@ pub fn load(path: Option<&Path>, overrides: Overrides) -> Result<LoadedConfig, S
             format!("无法保存自动生成的管理密码（{error}），请检查配置目录是否可写")
         })?;
     }
-    let upload_config = ensure_upload_config(path, &config)?;
     Ok(LoadedConfig {
         config,
         generated,
         token_overridden,
         admin_password_generated,
-        upload_config,
     })
-}
-
-fn config_directory(path: &Path) -> &Path {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-}
-
-fn local_server_url(config: &Config) -> String {
-    let port = config
-        .bind
-        .parse::<SocketAddr>()
-        .map(|address| address.port())
-        .unwrap_or(DEFAULT_UPLOAD_PORT);
-    format!("http://127.0.0.1:{port}")
-}
-
-/// 首次启动时生成一份可直接分发的客户端上传配置。
-fn ensure_upload_config(
-    config_path: &Path,
-    config: &Config,
-) -> Result<Option<(PathBuf, String)>, String> {
-    let upload_path = config_directory(config_path).join(UPLOAD_CONFIG_FILE);
-    if upload_path.exists() {
-        return Ok(None);
-    }
-    let server_url = local_server_url(config);
-    let client = ClientConfig {
-        server_url: server_url.clone(),
-        token: config.token.clone(),
-    };
-    let text = serde_json::to_string_pretty(&client)
-        .map_err(|error| format!("无法序列化上传配置：{error}"))?;
-    match write_new_file(&upload_path, &text) {
-        Ok(()) => Ok(Some((upload_path, server_url))),
-        Err(error) => {
-            eprintln!("警告：无法自动生成客户端上传配置：{error}");
-            Ok(None)
-        }
-    }
 }
 
 fn override_config(mut config: Config, overrides: Overrides) -> Result<Config, String> {
@@ -284,10 +237,6 @@ fn save_config(path: &Path, config: &Config) -> Result<(), String> {
     Ok(())
 }
 
-fn write_new_file(path: &Path, text: &str) -> Result<(), String> {
-    write_file(path, text, true)
-}
-
 fn write_file(path: &Path, text: &str, create_new: bool) -> Result<(), String> {
     let mut options = OpenOptions::new();
     options.write(true);
@@ -396,27 +345,15 @@ mod tests {
     }
 
     #[test]
-    fn 自动生成上传配置与管理密码() {
+    fn 自动生成管理密码且不生成桌面上传配置() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("server.json");
         let loaded = load(Some(&path), Overrides::default()).unwrap();
         assert!(loaded.admin_password_generated);
-        let upload_path = directory.path().join(UPLOAD_CONFIG_FILE);
-        assert_eq!(
-            loaded
-                .upload_config
-                .as_ref()
-                .map(|(path, _)| path.as_path()),
-            Some(upload_path.as_path())
-        );
-        let client: ClientConfig =
-            serde_json::from_str(&std::fs::read_to_string(&upload_path).unwrap()).unwrap();
-        assert_eq!(client.server_url, "http://127.0.0.1:8787");
-        assert_eq!(client.token, loaded.config.token);
+        assert!(!directory.path().join("furnace-upload.json").exists());
 
         let reloaded = load(Some(&path), Overrides::default()).unwrap();
         assert!(!reloaded.admin_password_generated);
-        assert!(reloaded.upload_config.is_none());
         assert_eq!(reloaded.config.admin_password, loaded.config.admin_password);
     }
 
@@ -436,20 +373,5 @@ mod tests {
         let reloaded = load(Some(&path), Overrides::default()).unwrap();
         assert!(!reloaded.admin_password_generated);
         assert_eq!(reloaded.config.admin_password, loaded.config.admin_password);
-    }
-
-    #[test]
-    fn 上传配置地址跟随监听端口() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("server.json");
-        let config = Config {
-            bind: "127.0.0.1:9000".into(),
-            ..valid_config("1234567890123456")
-        };
-        std::fs::write(&path, serde_json::to_string(&config).unwrap()).unwrap();
-        load(Some(&path), Overrides::default()).unwrap();
-        let text = std::fs::read_to_string(directory.path().join(UPLOAD_CONFIG_FILE)).unwrap();
-        let client: ClientConfig = serde_json::from_str(&text).unwrap();
-        assert_eq!(client.server_url, "http://127.0.0.1:9000");
     }
 }

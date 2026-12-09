@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import type { HardwareInfo } from "../lib/api";
 import { buildOverview, type OverviewKind } from "../lib/overview";
 import CopyAllButton from "./CopyAllButton";
-import DriverButton from "./DriverButton";
 import {
   IconAudio,
   IconBattery,
@@ -92,8 +91,6 @@ export default function ConfigSheet({ info, onOpenDetail }: Props) {
                     </span>
                   )}
                 </div>
-                {/* 驱动按钮放行尾,不挤主信息 */}
-                {r.driverVendor && <DriverButton vendor={r.driverVendor} />}
               </div>
             </li>
           );

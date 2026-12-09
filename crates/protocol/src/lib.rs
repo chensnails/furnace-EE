@@ -73,12 +73,6 @@ pub struct UploadResponse {
     pub duplicate: bool,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
-pub struct ClientConfig {
-    pub server_url: String,
-    pub token: String,
-}
-
 // ---------------------------------------------------------------- 后台代理遥测
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]

@@ -1,31 +1,29 @@
 //! 历史记录:每次跑分一个 JSON 文件。
 //!
-//! - 默认存 `%APPDATA%\furnace\history\`:exe 放在"下载"之类的地方,旁边不会多出文件夹
-//! - exe 旁边有 `furnace-data` 文件夹时改存 `furnace-data\history\`:想放 U 盘随身带、数据跟着走,
-//!   手动建这个文件夹就行。名字特意不用 `data`,免得"下载"里本来就有的 data 文件夹被误用
+//! 默认存放在 exe 旁边的 `furnace-data\history`，便于 U 盘携带；目录不可写时回退到用户数据目录。
 
 use bench::BenchRecord;
 use std::io::Write;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
-/// exe 旁边有这个文件夹就存这里
+/// exe 旁的便携数据目录。
 const PORTABLE_DIR: &str = "furnace-data";
 
 fn dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let portable = std::env::current_exe()
+    if let Some(dir) = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join(PORTABLE_DIR)))
-        .filter(|d| d.is_dir());
-    let base = match portable {
-        Some(d) => d,
-        None => app
-            .path()
-            .data_dir()
-            .map_err(|e| format!("找不到 AppData 目录:{e}"))?
-            .join("furnace"),
-    };
-    let dir = base.join("history");
+        .and_then(|p| p.parent().map(|d| d.join(PORTABLE_DIR).join("history")))
+        && std::fs::create_dir_all(&dir).is_ok()
+    {
+        return Ok(dir);
+    }
+    let dir = app
+        .path()
+        .data_dir()
+        .map_err(|e| format!("找不到 AppData 目录:{e}"))?
+        .join("furnace")
+        .join("history");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建历史目录失败:{e}"))?;
     Ok(dir)
 }

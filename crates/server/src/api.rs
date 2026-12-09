@@ -532,7 +532,7 @@ async fn probe_install_script(
     let ps_template = include_str!("../templates/probe-install.ps1").trim_start_matches('\u{feff}');
     let sh_template = include_str!("../templates/probe-install.sh");
     let windows_script = format!(
-        "\u{feff}$env:FURNACE_PROBE_TOKEN = '{token}'\r\ntry {{\r\n& {{\r\n{ps_template}\r\n}} -ServerUrl '{safe_ps}'\r\n}} finally {{ Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue }}\r\n"
+        "$env:FURNACE_PROBE_TOKEN = '{token}'\r\ntry {{\r\n& {{\r\n{ps_template}\r\n}} -ServerUrl '{safe_ps}'\r\n}} finally {{ Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue }}\r\n"
     );
     let unix_script = format!(
         "#!/usr/bin/env bash\nset -euo pipefail\nif [ \"$(id -u)\" -ne 0 ]; then exec sudo bash \"$0\" \"$@\"; fi\nexport FURNACE_PROBE_TOKEN='{token}'\nset -- '{safe_sh}'\n{sh_template}\n"
@@ -916,6 +916,7 @@ mod tests {
                     .to_vec(),
             )
             .unwrap();
+            assert!(!script.starts_with('\u{feff}'));
             assert!(script.contains("http://localhost:8787") && script.contains(&token));
             assert!(!script.contains("releases/latest/download/furnace-probe-install"));
         }

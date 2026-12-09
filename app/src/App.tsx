@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BenchOptions, BenchRecord, HardwareInfo, SerialInfo, UploadStatus } from "./lib/api";
+import type { BenchOptions, BenchRecord, HardwareInfo, SerialInfo } from "./lib/api";
 import { api } from "./lib/api";
 import { errText } from "./lib/format";
 import { BENCH_ORDER } from "./lib/metrics";
 import SideNav, { type Tab } from "./components/SideNav";
-import SyncStatusChip from "./components/SyncStatusChip";
 import { ToastProvider, useToast } from "./components/Toast";
 import type { UiBenchOptions } from "./components/BenchOptionsPanel";
 import HomePage from "./pages/HomePage";
@@ -67,9 +66,7 @@ function Shell() {
   const [serialsLoading, setSerialsLoading] = useState(false);
   const [history, setHistory] = useState<BenchRecord[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const [uploadStatus, setUploadStatus] = useState<UploadStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const autoUploaded = useRef<{ hardware: HardwareInfo; serials: SerialInfo } | null>(null);
 
   const [opts, setOpts] = useState<UiBenchOptions>({
     categories: BENCH_ORDER,
@@ -120,42 +117,6 @@ function Shell() {
     }
   }, [loadInfo, loadSerials, refreshing, toast]);
 
-  const uploadNow = useCallback(async (hardware: HardwareInfo, serials: SerialInfo) => {
-    setUploadStatus((previous) => ({
-      configured: previous?.configured ?? true,
-      state: "uploading",
-      message: "正在连接收集端…",
-      config_path: previous?.config_path ?? null,
-      server_url: previous?.server_url ?? null,
-      client_id: previous?.client_id ?? null,
-      last_upload_at: previous?.last_upload_at ?? null,
-      snapshot_id: previous?.snapshot_id ?? null,
-      change_count: previous?.change_count ?? null,
-    }));
-    try {
-      setUploadStatus(await api.uploadInventory(hardware, serials));
-    } catch (e) {
-      setUploadStatus((previous) => ({
-        configured: previous?.configured ?? true,
-        state: "error",
-        message: errText(e),
-        config_path: previous?.config_path ?? null,
-        server_url: previous?.server_url ?? null,
-        client_id: previous?.client_id ?? null,
-        last_upload_at: previous?.last_upload_at ?? null,
-        snapshot_id: previous?.snapshot_id ?? null,
-        change_count: previous?.change_count ?? null,
-      }));
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!info || !serials) return;
-    if (autoUploaded.current?.hardware === info && autoUploaded.current.serials === serials) return;
-    autoUploaded.current = { hardware: info, serials };
-    void uploadNow(info, serials);
-  }, [info, serials, uploadNow]);
-
   const loadHistory = useCallback(() => {
     setHistoryError(null);
     api
@@ -165,18 +126,10 @@ function Shell() {
   }, []);
 
   useEffect(() => {
-    let alive = true;
-    api
-      .uploadStatus()
-      .then((status) => alive && setUploadStatus(status))
-      .catch(() => {});
     loadInfo();
     loadSerials();
     loadHistory();
-    return () => {
-      alive = false;
-    };
-  }, [loadInfo, loadSerials, loadHistory, uploadNow]);
+  }, [loadInfo, loadSerials, loadHistory]);
 
   // 界面启动(含刷新)时问一次后端:还在跑就直接进跑分页接着收进度,锁住导航
   useEffect(() => {
@@ -219,9 +172,6 @@ function Shell() {
   function navigate(t: Tab) {
     if (locked) return;
     if (t === "history") loadHistory();
-    if (t === "about") {
-      void api.uploadStatus().then(setUploadStatus).catch(() => {});
-    }
     setPage({ name: t });
   }
 
@@ -246,12 +196,6 @@ function Shell() {
         refreshing={refreshing}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="relative z-20 flex h-9 shrink-0 items-center justify-end px-5">
-          <SyncStatusChip
-            status={uploadStatus}
-            onSync={() => info && serials && void uploadNow(info, serials)}
-          />
-        </header>
         <main className="forge-glow min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
         {page.name === "home" && (
           <HomePage

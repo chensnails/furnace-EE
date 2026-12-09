@@ -3,7 +3,7 @@
 //! 除了跑分这种本来就开线程的,读写文件的命令都标 `async`:Tauri 2 里同步命令跑在主线程上,
 //! 历史记录多了会卡界面。
 
-use crate::{history, upload};
+use crate::history;
 use bench::{BenchOptions, BenchRecord, CancelToken, MachineSummary};
 use hwinfo::{HardwareInfo, SerialInfo};
 use serde::Serialize;
@@ -48,20 +48,6 @@ pub async fn get_serial_info() -> Result<SerialInfo, String> {
     tauri::async_runtime::spawn_blocking(hwinfo::collect_serials)
         .await
         .map_err(|e| format!("序列号采集线程出错:{e}"))
-}
-
-#[tauri::command]
-pub fn upload_status(app: AppHandle) -> upload::UploadStatus {
-    upload::status(&app)
-}
-
-#[tauri::command]
-pub async fn upload_inventory(
-    app: AppHandle,
-    hardware: HardwareInfo,
-    serials: SerialInfo,
-) -> upload::UploadStatus {
-    upload::upload(app, hardware, serials).await
 }
 
 /// 一键复制用的纯文本配置单(和命令行输出同一份代码)
@@ -327,46 +313,22 @@ pub fn export_png(app: AppHandle, id: String, png_base64: String) -> Result<Stri
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// 客户端上传状态
-#[derive(Serialize)]
-pub struct AgentStatus {
-    pub installed: bool,
-    pub running: bool,
-}
-
 /// 关于页的版本和项目地址
 #[derive(Serialize)]
 pub struct AppInfo {
     pub version: String,
-    pub edition: &'static str,
-    pub repository: String,
     /// 历史记录存放目录
     pub data_dir: Option<String>,
     /// 当前进程是否以管理员权限运行
     pub elevated: bool,
-    pub agent: AgentStatus,
 }
 
 #[tauri::command(async)]
 pub fn app_info(app: AppHandle) -> AppInfo {
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
-        edition: if cfg!(feature = "installed") {
-            "installed"
-        } else {
-            "portable"
-        },
-        repository: env!("CARGO_PKG_REPOSITORY").into(),
         elevated: crate::elevate::is_elevated(),
         data_dir: history::dir_path(&app).map(|p| p.to_string_lossy().into_owned()),
-        agent: agent_status(),
-    }
-}
-
-fn agent_status() -> AgentStatus {
-    AgentStatus {
-        installed: false,
-        running: furnace_agent::config::load_settings().is_ok(),
     }
 }
 
@@ -377,30 +339,6 @@ fn open_with_explorer(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String>
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
-}
-
-/// 用浏览器打开项目主页。只开这一个固定地址,前端传不了别的网址进来。
-#[tauri::command]
-pub fn open_repository() -> Result<(), String> {
-    open_with_explorer(env!("CARGO_PKG_REPOSITORY"))
-}
-
-/// 显卡厂商 → 官方驱动下载页(中国站)。地址写死在这里,前端只能传厂商名
-fn driver_page(vendor: &str) -> Option<&'static str> {
-    match vendor.to_ascii_uppercase().as_str() {
-        "NVIDIA" => Some("https://www.nvidia.cn/drivers/"),
-        "AMD" => Some("https://www.amd.com/zh-cn/support/download/drivers.html"),
-        // 英特尔的驱动与支持助理页面,能自动识别要装哪个
-        "INTEL" => Some("https://www.intel.cn/content/www/cn/zh/support/detect.html"),
-        _ => None,
-    }
-}
-
-/// 用浏览器打开显卡厂商的官方驱动下载页
-#[tauri::command]
-pub fn open_driver_page(vendor: String) -> Result<(), String> {
-    let url = driver_page(&vendor).ok_or_else(|| format!("没有 {vendor} 的驱动下载页"))?;
-    open_with_explorer(url)
 }
 
 /// 在资源管理器里打开历史记录目录
@@ -507,14 +445,6 @@ mod tests {
     fn 记录编号() {
         assert_eq!(record_id("2026-11-30 10:56:56"), "20261130-105656");
         assert_eq!(safe_id(r"..\..\evil"), "evil");
-    }
-
-    #[test]
-    fn 驱动页() {
-        assert!(driver_page("NVIDIA").is_some());
-        assert!(driver_page("amd").is_some());
-        assert!(driver_page("Intel").is_some());
-        assert_eq!(driver_page("Microsoft"), None);
     }
 
     #[test]

@@ -104,25 +104,6 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item target/release/furnace-clinet.exe "out/furnace-clinet_${{ needs.check.outputs.version }}_portable_x64.exe"
 
-      - name: 打包安装版
-        working-directory: app
-        run: pnpm tauri build --features installed --config src-tauri/tauri.installed.conf.json
-
-      # 安装版同时发布用于应用内更新的程序和 NSIS 安装包。
-      - name: 整理发布文件
-        shell: pwsh
-        run: |
-          $version = "${{ needs.check.outputs.version }}"
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target/release/furnace-clinet.exe "out/furnace-clinet_${version}_installed_x64.exe"
-          $setup = @(Get-ChildItem target/release/bundle/nsis -Filter '*-setup.exe')
-          if ($setup.Count -ne 1) { throw "Expected one NSIS installer; found $($setup.Count)" }
-          Copy-Item $setup[0].FullName "out/furnace-EE_${version}_setup_x64.exe"
-          Get-ChildItem out -Filter '*.exe' | Sort-Object Name | ForEach-Object {
-            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-          } | Set-Content -Encoding ascii out/SHA256SUMS.txt
-          Get-Content out/SHA256SUMS.txt
-
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-files
@@ -201,9 +182,7 @@ jobs:
           make_latest: true
           generate_release_notes: true
           body: |
-            便携版：`furnace-clinet_${{ needs.check.outputs.version }}_portable_x64.exe`。
-            安装版：`furnace-EE_${{ needs.check.outputs.version }}_setup_x64.exe`。管理员命令行静默安装：`furnace-EE_${{ needs.check.outputs.version }}_setup_x64.exe /S`，默认安装到 `C:\Program Files (x86)\Furnace EE`。
-            `furnace-clinet_${{ needs.check.outputs.version }}_installed_x64.exe` 供安装版应用内更新使用。
+            Windows 离线便携版：`furnace-clinet_${{ needs.check.outputs.version }}_portable_x64.exe`。无需配置，不联网，关闭即退出。
             无界面探针提供 Windows x64、Linux x64/ARM64、macOS Apple Silicon/Intel 版本；安装方式见 `docs/probe.md`。
             收集端通过 Docker Compose 从源码部署：
 

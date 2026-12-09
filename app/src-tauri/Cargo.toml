@@ -21,20 +21,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hwinfo = { path = "../../crates/hwinfo" }
 bench = { path = "../../crates/bench" }
-furnace-protocol = { path = "../../crates/protocol" }
-furnace-agent = { path = "../../crates/agent" }
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "system-proxy", "charset"] }
-uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["time"] }
 chrono = "0.4"
-sha2 = "0.11"
 
 [features]
 # 默认加载打包的前端资源；开发热更新时用 --no-default-features。
 # 缺少该特性时程序会加载 devUrl(http://localhost:1420)，双击打开只会看到“拒绝连接”。
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-installed = []
 
 [target.'cfg(windows)'.dependencies]
 # 便携版启动时检查 WebView2,没装就弹系统对话框提示

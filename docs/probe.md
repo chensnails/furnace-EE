@@ -10,28 +10,28 @@ Windows 使用管理员 PowerShell 执行生成的命令；Linux 和 macOS 使�
 
 密钥列表可以勾选“自动更新”，设置适用于该密钥关联的所有探针，默认关闭。探针启动约两分钟后检查策略，之后每六小时检查一次；启用时从 GitHub 下载较新版本，验证发布文件的 SHA-256，并重启服务。旧的 0.1.22 探针尚不支持这个策略，需要先手动升级到支持该功能的版本。
 
-从 Release 选择对应系统和架构的 `furnace-probe` 文件。下面的 `服务器地址` 和 `上传令牌` 只是占位符；令牌来自服务端的 `furnace-server.json`。在命令行直接传入令牌可能被 shell 历史记录，请根据环境改用 `FURNACE_PROBE_TOKEN` 环境变量。
+从 Release 选择对应系统和架构的 `furnace-probe` 文件。下面的 `服务器地址` 和 `上传令牌` 只是占位符；在服务端的探针管理中生成令牌。在命令行直接传入令牌可能被 shell 历史记录，请根据环境改用 `FURNACE_PROBE_TOKEN` 环境变量。
 
 ## Windows x64
 
 在管理员 PowerShell 中运行：
 
 ```powershell
-.\furnace-probe_0.1.25_x86_64-pc-windows-msvc.exe install --server-url http://服务器地址:8787 --token 上传令牌
+.\furnace-probe_1.0.0_x86_64-pc-windows-msvc.exe install --server-url http://服务器地址:8787 --token 上传令牌
 sc.exe query FurnaceEEProbe
 ```
 
 服务设置为系统启动时自动运行，配置、程序、编号与日志存放在 `C:\Program Files (x86)\FurnaceEE Probe`，权限限制为系统和管理员。停止并移除服务：
 
 ```powershell
-.\furnace-probe_0.1.25_x86_64-pc-windows-msvc.exe uninstall
+.\furnace-probe_1.0.0_x86_64-pc-windows-msvc.exe uninstall
 ```
 
 ## Linux x64 / ARM64（systemd）
 
 ```bash
-chmod +x ./furnace-probe_0.1.25_x86_64-unknown-linux-gnu
-sudo ./furnace-probe_0.1.25_x86_64-unknown-linux-gnu install --server-url http://服务器地址:8787 --token 上传令牌
+chmod +x ./furnace-probe_1.0.0_x86_64-unknown-linux-gnu
+sudo ./furnace-probe_1.0.0_x86_64-unknown-linux-gnu install --server-url http://服务器地址:8787 --token 上传令牌
 sudo systemctl status furnace-probe.service
 ```
 
@@ -40,7 +40,7 @@ sudo systemctl status furnace-probe.service
 ARM64 Linux 请将命令中的 `x86_64-unknown-linux-gnu` 替换为 `aarch64-unknown-linux-gnu`。
 
 ```bash
-sudo ./furnace-probe_0.1.25_x86_64-unknown-linux-gnu uninstall
+sudo ./furnace-probe_1.0.0_x86_64-unknown-linux-gnu uninstall
 ```
 
 ## macOS（launchd）
@@ -48,19 +48,19 @@ sudo ./furnace-probe_0.1.25_x86_64-unknown-linux-gnu uninstall
 Apple Silicon 使用 `aarch64-apple-darwin`，Intel 使用 `x86_64-apple-darwin` 附件。以下以 Apple Silicon 为例：
 
 ```bash
-chmod +x ./furnace-probe_0.1.25_aarch64-apple-darwin
-sudo ./furnace-probe_0.1.25_aarch64-apple-darwin install --server-url http://服务器地址:8787 --token 上传令牌
+chmod +x ./furnace-probe_1.0.0_aarch64-apple-darwin
+sudo ./furnace-probe_1.0.0_aarch64-apple-darwin install --server-url http://服务器地址:8787 --token 上传令牌
 sudo launchctl print system/dev.furnace.ee.probe
 ```
 
 服务设置为系统启动时自动运行；程序、配置、编号和日志位于 `/Library/Application Support/FurnaceEE/probe`，目录仅 root 可访问。移除服务：
 
 ```bash
-sudo ./furnace-probe_0.1.25_aarch64-apple-darwin uninstall
+sudo ./furnace-probe_1.0.0_aarch64-apple-darwin uninstall
 ```
 
 卸载服务保留本机配置、二进制、编号及日志，以免意外丢失设备身份；使用相同版本和配置可重新安装。配置变更或升级探针时，先卸载服务、备份配置与编号，再由管理员更新受保护目录内的 `probe.json` 和程序文件。需要彻底清除数据时，由管理员自行删除相应目录。
 
 Windows 探针使用现有 Windows 硬件与序列号采集；Linux 和 macOS 探针目前支持 CPU、内存、磁盘空间、系统、网络地址以及部分整机标识，未实现或读不到的字段留空，并在采集异常中标明范围。Linux 额外读取可用的 DMI 和物理磁盘信息，macOS 使用系统硬件资料读取整机型号和序列号；不会把动态 CPU 当前频率当作基础或最大频率。
 
-探针与桌面客户端会在收集端显示为不同记录，避免后台服务缺失的桌面会话数据被误判为零部件更换。服务端必须更新到支持 `client_kind` 的版本后，再部署探针。
+探针数据在服务端按设备记录；Windows 离线便携客户端不与服务端通信。

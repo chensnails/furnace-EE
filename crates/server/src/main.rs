@@ -96,13 +96,7 @@ fn print_startup(loaded: &LoadedConfig, address: SocketAddr) {
             println!("客户端上传令牌：{}", loaded.config.token);
         }
     }
-    if let Some((path, url)) = &loaded.upload_config {
-        println!(
-            "已生成客户端上传配置：{}（收集端地址 {url}）",
-            path.display()
-        );
-        println!("将该文件放到桌面客户端 exe 同目录即可自动上传。");
-    }
+    println!("请在管理界面的探针管理中创建密钥和安装命令。");
 }
 
 async fn shutdown_signal() {

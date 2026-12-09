@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "炉大师",
   "mainBinaryName": "furnace-clinet",
-  "version": "0.1.25",
+  "version": "1.0.0",
   "identifier": "dev.furnace.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -19,7 +19,7 @@
         "minWidth": 900,
         "minHeight": 600,
         "center": true,
-        "visible": false
+        "visible": true
       }
     ],
     "security": {
@@ -36,6 +36,6 @@
     ],
     "publisher": "furnace contributors",
     "copyright": "MIT License",
-    "shortDescription": "开源、无广告、无遥测，支持可选内网收集的配置查看与跑分工具"
+    "shortDescription": "开源、无广告的离线配置查看与跑分工具"
   }
 }

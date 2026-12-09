@@ -154,7 +154,7 @@ export interface Computer {
   model: string | null;
 }
 
-/** 物理网卡(不含虚拟网卡);配置收集端后随完整配置同步 */
+/** 物理网卡(不含虚拟网卡) */
 export interface NetAdapter {
   name: string | null;
   connected: boolean;
@@ -319,49 +319,12 @@ export interface GpuAdapter {
   discrete: boolean;
 }
 
-export type UploadState = "disabled" | "idle" | "uploading" | "success" | "error";
-
-export interface UploadStatus {
-  configured: boolean;
-  state: UploadState;
-  message: string;
-  config_path: string | null;
-  server_url: string | null;
-  client_id: string | null;
-  last_upload_at: string | null;
-  snapshot_id: number | null;
-  change_count: number | null;
-}
-
-/** 关于页用 */
-export interface AgentStatus {
-  installed: boolean;
-  running: boolean;
-}
-
 export interface AppInfo {
   version: string;
-  edition: "portable" | "installed";
-  /** 当前派生版项目主页,如 https://github.com/chensnails/furnace-EE */
-  repository: string;
   /** 历史记录存放目录 */
   data_dir: string | null;
   /** 当前进程是否以管理员权限运行 */
   elevated: boolean;
-  /** 同步配置与运行状态 */
-  agent: AgentStatus;
-}
-
-// ---------------------------------------------------------------- 更新检查
-
-export interface UpdateInfo {
-  current_version: string;
-  latest_version: string;
-  update_available: boolean;
-  published_at: string | null;
-  notes: string | null;
-  asset_name: string | null;
-  asset_size: number | null;
 }
 
 // ---------------------------------------------------------------- 命令
@@ -370,10 +333,6 @@ export const api = {
   getHardwareInfo: () => invoke<HardwareInfo>("get_hardware_info"),
   /** 默认开启的本机设备标识采集,独立于普通硬件配置 */
   getSerialInfo: () => invoke<SerialInfo>("get_serial_info"),
-  uploadStatus: () => invoke<UploadStatus>("upload_status"),
-  /** 配置了 furnace-upload.json 时,同步普通配置和设备标识 */
-  uploadInventory: (info: HardwareInfo, serials: SerialInfo) =>
-    invoke<UploadStatus>("upload_inventory", { hardware: info, serials }),
   /** 一键复制用的纯文本配置单 */
   hardwareText: (info: HardwareInfo) => invoke<string>("hardware_text", { info }),
   listDisks: () => invoke<Volume[]>("list_disks_for_bench"),
@@ -394,24 +353,9 @@ export const api = {
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   /** 后端现在有没有跑分在进行(界面刷新后用来接回进行中的跑分) */
   benchStatus: () => invoke<{ running: boolean }>("bench_status"),
-  /**
-   * 用浏览器打开显卡厂商的官方驱动下载页。vendor 就是 Gpu.vendor,
-   * 支持 "NVIDIA" / "AMD" / "Intel",别的厂商返回错误。地址写死在后端,由系统浏览器打开
-   */
-  openDriverPage: (vendor: string) => invoke<void>("open_driver_page", { vendor }),
   appInfo: () => invoke<AppInfo>("app_info"),
-  autostartEnabled: () => invoke<boolean>("autostart_enabled"),
-  setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
-  /** 用浏览器打开项目主页(后端写死的地址) */
-  openRepository: () => invoke<void>("open_repository"),
   /** 在资源管理器里打开历史记录目录 */
   openDataDir: () => invoke<void>("open_data_dir"),
-  /** 从 GitHub Releases 检查并准备更新。 */
-  checkUpdate: () => invoke<UpdateInfo>("check_update"),
-  prepareUpdate: () => invoke<string>("prepare_update"),
-  installUpdate: () => invoke<void>("install_update"),
-  /** 在浏览器打开发布页，由用户下载后手工覆盖 */
-  openReleasePage: () => invoke<void>("open_release_page"),
 };
 
 export function onBenchProgress(cb: (p: Progress) => void): Promise<UnlistenFn> {

@@ -3,7 +3,6 @@ import type { HardwareInfo } from "../lib/api";
 import { copyText } from "../lib/clipboard";
 import { buildSections, rowCopyText, type Row, type Section, type SectionKey } from "../lib/hardwareRows";
 import CopyAllButton from "../components/CopyAllButton";
-import DriverButton from "../components/DriverButton";
 import { IconAlert, IconCheck, IconCopy } from "../components/Icons";
 import { useToast } from "../components/Toast";
 
@@ -150,11 +149,6 @@ function SectionBlock({ section: s, refCb }: { section: Section; refCb: (el: HTM
               <span className="min-w-0 truncate font-semibold text-heat-3">{g.title}</span>
               {g.badge && (
                 <span className="num shrink-0 rounded border border-ember/50 px-1.5 text-xs text-ember">{g.badge}</span>
-              )}
-              {g.driverVendor && (
-                <span className="ml-auto">
-                  <DriverButton vendor={g.driverVendor} />
-                </span>
               )}
             </div>
           )}
