@@ -2177,6 +2177,70 @@
     });
   });
   window.addEventListener("resize", () => renderDeviceWindow());
+  const identityDialog = byId("identity-dialog");
+  byId("close-identity").addEventListener("click", () => identityDialog.close());
+  byId("identity-review-button").addEventListener("click", () => {
+    identityDialog.showModal();
+    refreshIdentityReview();
+  });
+  async function refreshIdentityReview() {
+    const list = byId("identity-candidates");
+    const merges = byId("identity-merges");
+    const status = byId("identity-status");
+    clear(list); clear(merges);
+    status.textContent = "正在检查最新快照…";
+    try {
+      const [data, mergeData] = await Promise.all([api("/api/admin/identity/candidates"), api("/api/admin/identity/merges")]);
+      const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+      status.textContent = candidates.length ? `发现 ${candidates.length} 组疑似记录${data.truncated ? "（结果已截断）" : ""}` : (data.truncated ? "已检查的设备中没有发现疑似记录；设备数量超过检查上限。" : "没有发现疑似重复设备。");
+      const labels = { system_uuid: "系统 UUID", system_serial: "整机序列号", board_serial: "主板序列号", mac: "物理网卡 MAC", hostname: "主机名", model: "厂商和型号" };
+      for (const candidate of candidates) {
+        const item = element("div", "identity-candidate");
+        const links = element("div", "identity-links");
+        for (const [index, id] of [candidate.left_id, candidate.right_id].entries()) {
+          const client = clients.find((row) => row.client_id === id);
+          const name = (client && (client.note || client.hostname)) || "未知主机";
+          const button = element("button", "ghost compact", `${index ? "右" : "左"}：${name} · ${id.slice(0, 8)}`);
+          button.type = "button"; button.title = id;
+          button.addEventListener("click", () => { identityDialog.close(); selectClient(id); });
+          links.append(button);
+        }
+        item.append(links, element("p", "small", `相同：${candidate.matched.map((key) => labels[key] || key).join("、")}`));
+        if (candidate.conflicts.length) item.append(element("p", "error-text small", `冲突：${candidate.conflicts.map((key) => labels[key] || key).join("、")}`));
+        const actions = element("div", "identity-links identity-actions");
+        for (const [target, source, label] of [[candidate.left_id,candidate.right_id,"保留左侧并合并"],[candidate.right_id,candidate.left_id,"保留右侧并合并"]]) {
+          const button = element("button", "ghost compact", label); button.type = "button";
+          button.addEventListener("click", async () => {
+            if (!confirm(`确认这两条记录属于同一设备？\n保留：${target}\n合并：${source}\n可在此撤销。`)) return;
+            button.disabled = true;
+            try {
+              await api("/api/admin/identity/merges", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({source_id:source,target_id:target}) });
+              await loadClients(target); await refreshIdentityReview(); showToast("设备已合并");
+            } catch (error) { showToast(error.message); button.disabled = false; }
+          });
+          actions.append(button);
+        }
+        item.append(actions); list.append(item);
+      }
+      const active = Array.isArray(mergeData.merges) ? mergeData.merges : [];
+      if (!active.length) merges.append(element("p", "muted small", "暂无人工合并记录。"));
+      for (const merge of active) {
+        const item = element("div", "identity-candidate");
+        item.append(element("p", "small", `${merge.source_name || merge.source_id} → ${merge.target_name || merge.target_id}`));
+        item.append(element("p", "muted small", `${merge.source_id} → ${merge.target_id}`));
+        const undo = element("button", "ghost compact", "撤销合并"); undo.type = "button";
+        undo.addEventListener("click", async () => {
+          if (!confirm("确认撤销？合并后的新快照和遥测会按原设备编号拆回。")) return;
+          undo.disabled = true;
+          try { await api(`/api/admin/identity/merges/${merge.id}/undo`, { method:"POST" }); await loadClients(); await refreshIdentityReview(); showToast("已撤销合并"); }
+          catch (error) { showToast(error.message); undo.disabled = false; }
+        });
+        item.append(undo); merges.append(item);
+      }
+    } catch (error) { status.textContent = error.message; }
+  }
+
+
   const probeDialog = byId("probe-dialog");
   let generatedProbe = null;
   let selectedProbeKey = null;

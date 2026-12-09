@@ -79,6 +79,12 @@ struct NoteRequest {
 }
 
 #[derive(Deserialize)]
+struct IdentityMergeRequest {
+    source_id: String,
+    target_id: String,
+}
+
+#[derive(Deserialize)]
 struct CreateProbeKey {
     name: String,
     scope: String,
@@ -222,6 +228,12 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
 
     let admin = Router::new()
+        .route("/identity/candidates", get(identity_candidates))
+        .route(
+            "/identity/merges",
+            get(identity_merges).post(create_identity_merge),
+        )
+        .route("/identity/merges/{id}/undo", post(undo_identity_merge))
         .route("/agnet-proxy", get(get_agnet_proxy).put(set_agnet_proxy))
         .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
         .route(
@@ -457,8 +469,8 @@ fn authorize_probe(db: &mut Connection, hash: &[u8; 32], client_id: &str) -> Res
         return Err(ApiError::unauthorized());
     }
     let desktop: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM clients WHERE client_id=?1 AND client_kind != 'probe')",
-        params![client_id],
+        "SELECT EXISTS(SELECT 1 FROM clients WHERE client_id=?1 AND client_kind != 'probe') AND NOT EXISTS(SELECT 1 FROM probe_key_clients WHERE client_id=?1 AND key_id=?2)",
+        params![client_id, id],
         |row| row.get(0),
     )?;
     if desktop {
@@ -804,6 +816,38 @@ async fn upload(
     Ok(Json(result))
 }
 
+async fn identity_merges(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let merges = state.with_database(|db| db::manual_merges(db)).await?;
+    Ok(Json(json!({ "merges": merges })))
+}
+async fn create_identity_merge(
+    State(state): State<AppState>,
+    Json(request): Json<IdentityMergeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let id = state
+        .with_database(move |db| db::merge_identity(db, &request.source_id, &request.target_id))
+        .await?;
+    Ok(Json(json!({ "id": id })))
+}
+async fn undo_identity_merge(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| db::undo_identity_merge(db, id))
+        .await?;
+    Ok(Json(json!({ "undone": true })))
+}
+
+async fn identity_candidates(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let (candidates, truncated) = state
+        .with_database(|connection| db::identity_candidates(connection))
+        .await?;
+    Ok(Json(
+        json!({ "candidates": candidates, "truncated": truncated }),
+    ))
+}
+
 async fn clients(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let clients = state
         .with_database(|connection| db::clients(connection))
@@ -1061,6 +1105,41 @@ mod tests {
             "Basic {}",
             STANDARD.encode(format!("{ADMIN_USER}:{ADMIN_PASSWORD}"))
         )
+    }
+
+    #[test]
+    fn existing_probe_binding_survives_merged_desktop_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut db = crate::db::open(&directory.path().join("test.db")).unwrap();
+        let one = sha256(b"first-key");
+        let two = sha256(b"second-key");
+        db.execute("INSERT INTO probe_keys(id,name,token_hash,scope,created_at) VALUES(1,'one',?1,'shared','now')",params![one.as_slice()]).unwrap();
+        db.execute("INSERT INTO probe_keys(id,name,token_hash,scope,created_at) VALUES(2,'two',?1,'shared','now')",params![two.as_slice()]).unwrap();
+        db.execute("INSERT INTO clients(client_id,first_seen,last_seen,client_kind) VALUES('probe-id','now','now','desktop')",[]).unwrap();
+        db.execute(
+            "INSERT INTO probe_key_clients(key_id,client_id) VALUES(1,'probe-id')",
+            [],
+        )
+        .unwrap();
+        assert!(authorize_probe(&mut db, &one, "probe-id").is_ok());
+        assert!(authorize_probe(&mut db, &two, "probe-id").is_err());
+    }
+
+    #[tokio::test]
+    async fn identity_candidates_require_admin() {
+        let (app, _directory) = test_app();
+        let response = app
+            .clone()
+            .oneshot(authorized("/api/admin/identity/candidates"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let request = axum::http::Request::builder()
+            .uri("/api/admin/identity/candidates")
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
     }
 
     async fn upload_client(app: &Router, client_id: &str) -> UploadResponse {

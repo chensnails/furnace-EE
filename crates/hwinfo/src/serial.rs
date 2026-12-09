@@ -4,6 +4,9 @@ use crate::CollectError;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SerialInfo {
+    /// SMBIOS system UUID, used as an identity signal rather than a replaceable part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_uuid: Option<String>,
     pub computer: Option<DeviceSerial>,
     pub motherboard: Option<DeviceSerial>,
     pub bios: Option<DeviceSerial>,

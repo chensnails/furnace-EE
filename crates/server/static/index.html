@@ -42,6 +42,7 @@
         <span id="connection-status" class="status"><i></i>已连接</span>
         <span id="update-status" class="muted small">版本 —</span>
         <button id="server-update-button" class="ghost" type="button" title="从 GitHub Releases 检查并更新收集端">检查更新</button>
+        <button id="identity-review-button" class="ghost" type="button">疑似重复</button>
         <button id="probe-management-button" class="ghost" type="button">agnet管理</button>
         <button id="theme-button" class="ghost" type="button" aria-pressed="false" title="切换暗色主题">GitHub 暗色</button>
         <button id="logout-button" class="ghost" type="button">退出</button>
@@ -209,6 +210,14 @@
     </main>
   </div>
 
+  <dialog id="identity-dialog" class="json-dialog">
+    <div class="dialog-heading"><div><p class="eyebrow">IDENTITY REVIEW</p><h2>疑似重复设备</h2></div><button id="close-identity" class="icon-button" type="button" aria-label="关闭">×</button></div>
+    <p class="muted small">根据最新快照中的标识查找相似设备。匹配线索不能单独证明是同一台；请对照冲突项和设备详情。合并保留历史数据，可在此撤销。</p>
+    <p id="identity-status" class="muted small" role="status"></p>
+    <div id="identity-candidates" class="identity-candidates"></div>
+    <h3>已确认的合并</h3>
+    <div id="identity-merges" class="identity-candidates"></div>
+  </dialog>
   <dialog id="json-dialog" class="json-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">SNAPSHOT</p><h2 id="json-title">完整快照</h2></div><button id="close-json" class="icon-button" type="button" aria-label="关闭">×</button></div>
     <p class="warning-text">此内容包含设备序列号，请仅在受信任的内网查看与分享。</p>

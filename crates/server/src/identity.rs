@@ -31,6 +31,22 @@ fn serial(value: Option<&str>) -> Option<String> {
     Some(value)
 }
 
+fn uuid(value: Option<&str>) -> Option<String> {
+    let value: String = value?
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if value.len() != 32
+        || !value.chars().all(|c| c.is_ascii_hexdigit())
+        || value.chars().all(|c| c == '0')
+        || value.chars().all(|c| c == 'F')
+    {
+        return None;
+    }
+    Some(value)
+}
+
 fn macs(payload: &UploadPayload) -> BTreeSet<String> {
     payload
         .hardware
@@ -87,29 +103,124 @@ pub fn shares_strong(a: &UploadPayload, b: &UploadPayload) -> bool {
     let pair = |left: Option<&str>, right: Option<&str>| {
         serial(left).zip(serial(right)).is_some_and(|(x, y)| x == y)
     };
-    pair(
-        a.serials
-            .computer
-            .as_ref()
-            .and_then(|v| v.serial.as_deref()),
-        b.serials
-            .computer
-            .as_ref()
-            .and_then(|v| v.serial.as_deref()),
-    ) || pair(
-        a.serials
-            .motherboard
-            .as_ref()
-            .and_then(|v| v.serial.as_deref()),
-        b.serials
-            .motherboard
-            .as_ref()
-            .and_then(|v| v.serial.as_deref()),
-    )
+    (uuid(a.serials.system_uuid.as_deref())
+        .zip(uuid(b.serials.system_uuid.as_deref()))
+        .is_some_and(|(x, y)| x == y))
+        || pair(
+            a.serials
+                .computer
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+            b.serials
+                .computer
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+        )
+        || pair(
+            a.serials
+                .motherboard
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+            b.serials
+                .motherboard
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+        )
 }
 
 /// 自动关联需要整机 SN 或主板 SN，与另一种独立标识共同支持；冲突时不自动关联。
+pub fn review_evidence(
+    a: &UploadPayload,
+    b: &UploadPayload,
+) -> Option<(Vec<&'static str>, Vec<&'static str>)> {
+    let mut matched = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut compare = |label, x: Option<String>, y: Option<String>| {
+        if let Some((x, y)) = x.zip(y) {
+            if x == y {
+                matched.push(label);
+            } else {
+                conflicts.push(label);
+            }
+        }
+    };
+    compare(
+        "system_uuid",
+        uuid(a.serials.system_uuid.as_deref()),
+        uuid(b.serials.system_uuid.as_deref()),
+    );
+    compare(
+        "system_serial",
+        serial(
+            a.serials
+                .computer
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+        ),
+        serial(
+            b.serials
+                .computer
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+        ),
+    );
+    compare(
+        "board_serial",
+        serial(
+            a.serials
+                .motherboard
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+        ),
+        serial(
+            b.serials
+                .motherboard
+                .as_ref()
+                .and_then(|v| v.serial.as_deref()),
+        ),
+    );
+    let strong = !matched.is_empty();
+    let mac = !macs(a).is_disjoint(&macs(b));
+    if mac {
+        matched.push("mac");
+    }
+    let host = same(
+        a.hardware.os.as_ref().and_then(|v| v.hostname.as_deref()),
+        b.hardware.os.as_ref().and_then(|v| v.hostname.as_deref()),
+    );
+    if host {
+        matched.push("hostname");
+    }
+    let model = a
+        .hardware
+        .computer
+        .as_ref()
+        .zip(b.hardware.computer.as_ref())
+        .is_some_and(|(x, y)| {
+            same(x.manufacturer.as_deref(), y.manufacturer.as_deref())
+                && same(x.model.as_deref(), y.model.as_deref())
+        });
+    if model {
+        matched.push("model");
+    }
+    if strong || (mac && (host || model)) {
+        Some((matched, conflicts))
+    } else {
+        None
+    }
+}
+
 pub fn score(a: &UploadPayload, b: &UploadPayload) -> Option<u16> {
+    let uuid_a = uuid(a.serials.system_uuid.as_deref());
+    let uuid_b = uuid(b.serials.system_uuid.as_deref());
+    if uuid_a
+        .as_ref()
+        .zip(uuid_b.as_ref())
+        .is_some_and(|(a, b)| a != b)
+    {
+        return None;
+    }
+    let uuid_match = uuid_a.zip(uuid_b).is_some_and(|(a, b)| a == b);
     let system_a = serial(
         a.serials
             .computer
@@ -170,12 +281,14 @@ pub fn score(a: &UploadPayload, b: &UploadPayload) -> Option<u16> {
     );
     let mut score = if system_match {
         60
+    } else if uuid_match {
+        50
     } else if board_match {
         40
     } else {
         0
     };
-    if system_match && board_match {
+    if (system_match as u8 + board_match as u8 + uuid_match as u8) >= 2 {
         score += 25;
     }
     if mac_match {
@@ -198,8 +311,23 @@ pub fn score(a: &UploadPayload, b: &UploadPayload) -> Option<u16> {
     {
         score += 10;
     }
-    if !(system_match || board_match) || !mac_match {
+    if !(system_match || board_match || uuid_match) || !mac_match {
         return None;
     }
     Some(score)
+}
+
+#[cfg(test)]
+mod uuid_tests {
+    use super::uuid;
+    #[test]
+    fn validates_uuid_without_accepting_placeholders() {
+        assert_eq!(
+            uuid(Some("ABCDEF12-3456-7890-ABCD-EF1234567890")).as_deref(),
+            Some("ABCDEF1234567890ABCDEF1234567890")
+        );
+        assert!(uuid(Some("00000000-0000-0000-0000-000000000000")).is_none());
+        assert!(uuid(Some("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF")).is_none());
+        assert!(uuid(Some("xyz")).is_none());
+    }
 }

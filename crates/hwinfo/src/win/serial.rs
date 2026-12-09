@@ -23,6 +23,12 @@ struct ComputerProduct {
 }
 
 #[derive(Deserialize)]
+struct SystemUuid {
+    #[serde(rename = "UUID")]
+    uuid: Option<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct BaseBoard {
     manufacturer: Option<String>,
@@ -71,6 +77,7 @@ pub fn collect() -> SerialInfo {
     };
     let mut errors = Vec::new();
 
+    let system_uuid = spawn(collect_system_uuid);
     let computer = spawn(collect_computer);
     let motherboard = spawn(collect_motherboard);
     let bios = spawn(collect_bios);
@@ -78,6 +85,7 @@ pub fn collect() -> SerialInfo {
     let memory = spawn(collect_memory);
     let displays = spawn(super::display::collect_serials);
 
+    info.system_uuid = take("?? UUID", system_uuid, deadline, &mut errors).flatten();
     info.computer = take("整机序列号", computer, deadline, &mut errors).flatten();
     info.motherboard = take("主板序列号", motherboard, deadline, &mut errors).flatten();
     info.bios = take("BIOS 序列号", bios, deadline, &mut errors).flatten();
@@ -87,6 +95,23 @@ pub fn collect() -> SerialInfo {
     info.errors = errors;
     info.elapsed_ms = start.elapsed().as_millis() as u64;
     info
+}
+
+fn collect_system_uuid() -> SectionResult<Option<String>> {
+    let con = util::wmi("ROOT\\CIMV2")?;
+    let rows: Vec<SystemUuid> = util::query(&con, "SELECT UUID FROM Win32_ComputerSystemProduct")?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.uuid)
+        .find(|value| valid_system_uuid(value)))
+}
+
+fn valid_system_uuid(value: &str) -> bool {
+    let compact: String = value.chars().filter(|c| *c != '-').collect();
+    compact.len() == 32
+        && compact.chars().all(|c| c.is_ascii_hexdigit())
+        && !compact.chars().all(|c| c == '0')
+        && !compact.chars().all(|c| c.eq_ignore_ascii_case(&'f'))
 }
 
 fn collect_computer() -> SectionResult<Option<DeviceSerial>> {

@@ -202,6 +202,29 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             "ALTER TABLE clients ADD COLUMN client_kind TEXT NOT NULL DEFAULT 'desktop'",
         )?;
     }
+    for table in ["snapshots", "telemetry"] {
+        let columns = connection
+            .prepare(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !columns.iter().any(|column| column == "origin_client_id") {
+            connection.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN origin_client_id TEXT;"
+            ))?;
+        }
+        connection.execute(
+            &format!(
+                "UPDATE {table} SET origin_client_id=client_id WHERE origin_client_id IS NULL"
+            ),
+            [],
+        )?;
+        connection.execute_batch(&format!("CREATE INDEX IF NOT EXISTS idx_{table}_origin ON {table}(client_id,origin_client_id,id DESC);"))?;
+    }
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS identity_manual_merges (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL, target_id TEXT NOT NULL,
+        created_at TEXT NOT NULL, undone_at TEXT
+    ); CREATE INDEX IF NOT EXISTS idx_identity_manual_active ON identity_manual_merges(source_id,target_id,undone_at);
+    CREATE TABLE IF NOT EXISTS identity_manual_members (merge_id INTEGER NOT NULL REFERENCES identity_manual_merges(id), alias TEXT NOT NULL, PRIMARY KEY(merge_id,alias));")?;
     let key_columns = connection
         .prepare("PRAGMA table_info(probe_keys)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -341,25 +364,27 @@ pub fn upload(
 ) -> Result<UploadResponse, ApiError> {
     validate_payload(&payload)?;
     let mut payload = payload;
+    let raw_id = payload.client_id.clone();
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     associate_new_device(&transaction, &payload)?;
     payload.client_id = resolve_client_id(&transaction, &payload.client_id)?;
+    let origin = manual_origin(&transaction, &raw_id, &payload.client_id)?;
     let payload_json = serde_json::to_string(&payload).map_err(ApiError::internal)?;
     let fingerprint = serials_hash(&payload);
     let now = now();
-    let previous = latest_payload(&transaction, &payload.client_id)?;
+    let previous = latest_payload(&transaction, &payload.client_id, &origin)?;
     let same_source = previous
         .as_ref()
         .is_some_and(|v| v.client_kind == payload.client_kind);
     let latest = if same_source {
-        latest_hash(&transaction, &payload.client_id)?
+        latest_hash(&transaction, &payload.client_id, &origin)?
     } else {
         None
     };
 
     // 序列号没变：只刷新当前版本的硬件内容，不产生新版本。
     if latest.as_deref() == Some(fingerprint.as_str()) {
-        let snapshot_id = latest_snapshot_id(&transaction, &payload.client_id)?;
+        let snapshot_id = latest_snapshot_id(&transaction, &payload.client_id, &origin)?;
         let snapshot = find_summary(&transaction, snapshot_id)?
             .ok_or_else(|| ApiError::internal("最新快照数据不一致"))?;
         transaction.execute(
@@ -392,8 +417,8 @@ pub fn upload(
     upsert_client(&transaction, &payload, &now)?;
     transaction.execute(
         "INSERT INTO snapshots
-            (client_id, app_version, schema_version, uploaded_at, payload_json, payload_hash, changes_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            (client_id, app_version, schema_version, uploaded_at, payload_json, payload_hash, changes_json, origin_client_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             payload.client_id,
             payload.app_version,
@@ -401,7 +426,8 @@ pub fn upload(
             now,
             payload_json,
             fingerprint,
-            changes_json
+            changes_json,
+            origin
         ],
     )?;
     let snapshot_id = transaction.last_insert_rowid();
@@ -585,7 +611,54 @@ pub fn clients(connection: &Connection) -> Result<Vec<ClientSummary>, ApiError> 
     rows.collect::<Result<Vec<_>, _>>().map_err(ApiError::from)
 }
 
-/// 搜索全部快照，仅返回匹配的设备编号，并区分最新快照和历史快照。
+/// 使用最新快照产生只读的设备身份核查线索。
+#[derive(Serialize)]
+pub struct IdentityCandidate {
+    pub left_id: String,
+    pub right_id: String,
+    pub matched: Vec<&'static str>,
+    pub conflicts: Vec<&'static str>,
+}
+
+pub fn identity_candidates(
+    connection: &Connection,
+) -> Result<(Vec<IdentityCandidate>, bool), ApiError> {
+    const LIMIT: usize = 1000;
+    const RESULTS: usize = 200;
+    let rows = connection.prepare(
+        "SELECT c.client_id,s.payload_json FROM clients c JOIN snapshots s ON s.id=(SELECT id FROM snapshots WHERE client_id=c.client_id ORDER BY id DESC LIMIT 1) WHERE c.deleted_at IS NULL ORDER BY c.last_seen DESC LIMIT 1001"
+    )?.query_map([], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)))?
+        .collect::<Result<Vec<_>,_>>()?;
+    let mut truncated = rows.len() > LIMIT;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .take(LIMIT)
+        .filter_map(|(id, text)| {
+            serde_json::from_str::<UploadPayload>(&text)
+                .ok()
+                .map(|payload| (id, payload))
+        })
+        .collect();
+    let mut result = Vec::new();
+    'outer: for (i, (left_id, left)) in rows.iter().enumerate() {
+        for (right_id, right) in rows.iter().skip(i + 1) {
+            if let Some((matched, conflicts)) = crate::identity::review_evidence(left, right) {
+                if result.len() == RESULTS {
+                    truncated = true;
+                    break 'outer;
+                }
+                result.push(IdentityCandidate {
+                    left_id: left_id.clone(),
+                    right_id: right_id.clone(),
+                    matched,
+                    conflicts,
+                });
+            }
+        }
+    }
+    Ok((result, truncated))
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct SnapshotSearch {
     pub latest_ids: BTreeSet<String>,
@@ -715,7 +788,9 @@ fn associate_new_device(connection: &Connection, incoming: &UploadPayload) -> Re
             if crate::identity::shares_strong(incoming, &previous) {
                 strong_matches += 1;
             }
-            if let Some(score) = crate::identity::score(incoming, &previous)
+            let linked: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM identity_manual_merges WHERE undone_at IS NULL AND (source_id=?1 OR target_id=?1))",params![candidate],|r| r.get(0))?;
+            if !linked
+                && let Some(score) = crate::identity::score(incoming, &previous)
                 && score >= 80
             {
                 matches.push((candidate, score));
@@ -753,6 +828,159 @@ fn associate_new_device(connection: &Connection, incoming: &UploadPayload) -> Re
         params![id, target, score, now()],
     )?;
     Ok(())
+}
+
+#[derive(Serialize)]
+pub struct ManualMerge {
+    pub id: i64,
+    pub source_id: String,
+    pub target_id: String,
+    pub source_name: Option<String>,
+    pub target_name: Option<String>,
+    pub created_at: String,
+}
+
+pub fn manual_merges(connection: &Connection) -> Result<Vec<ManualMerge>, ApiError> {
+    let mut statement = connection.prepare("SELECT m.id,m.source_id,m.target_id,COALESCE(NULLIF(s.note,''),s.hostname),COALESCE(NULLIF(t.note,''),t.hostname),m.created_at FROM identity_manual_merges m JOIN clients s ON s.client_id=m.source_id JOIN clients t ON t.client_id=m.target_id WHERE m.undone_at IS NULL ORDER BY m.id DESC")?;
+    let rows = statement.query_map([], |r| {
+        Ok(ManualMerge {
+            id: r.get(0)?,
+            source_id: r.get(1)?,
+            target_id: r.get(2)?,
+            source_name: r.get(3)?,
+            target_name: r.get(4)?,
+            created_at: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Reversible manual association: source rows are retained and observations carry their origin.
+pub fn merge_identity(
+    connection: &mut Connection,
+    source: &str,
+    target: &str,
+) -> Result<i64, ApiError> {
+    if source == target {
+        return Err(ApiError::bad_request("请选择两台不同的设备"));
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for id in [source, target] {
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE client_id=?1 AND deleted_at IS NULL)",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if !active {
+            return Err(ApiError::not_found("设备"));
+        }
+        let occupied: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM client_aliases WHERE alias=?1) OR EXISTS(SELECT 1 FROM identity_manual_merges WHERE undone_at IS NULL AND (source_id=?1 OR target_id=?1))", params![id], |r| r.get(0))?;
+        if occupied {
+            return Err(ApiError::bad_request(
+                "该设备已有身份关联；为保证可撤销，请先处理现有身份关联",
+            ));
+        }
+    }
+    tx.execute(
+        "UPDATE snapshots SET client_id=?2 WHERE client_id=?1",
+        params![source, target],
+    )?;
+    tx.execute(
+        "UPDATE telemetry SET client_id=?2 WHERE client_id=?1",
+        params![source, target],
+    )?;
+    tx.execute(
+        "DELETE FROM telemetry_latest WHERE client_id=?1",
+        params![source],
+    )?;
+    tx.execute(
+        "UPDATE clients SET deleted_at=?2 WHERE client_id=?1",
+        params![source, now()],
+    )?;
+    tx.execute(
+        "INSERT INTO client_aliases(alias,client_id) VALUES(?1,?2)",
+        params![source, target],
+    )?;
+    tx.execute(
+        "INSERT INTO identity_manual_merges(source_id,target_id,created_at) VALUES(?1,?2,?3)",
+        params![source, target, now()],
+    )?;
+    let merge_id = tx.last_insert_rowid();
+    tx.execute("INSERT INTO identity_manual_members(merge_id,alias) SELECT ?1,alias FROM client_aliases WHERE client_id=?2 AND alias<>?2",params![merge_id,source])?;
+    tx.execute(
+        "UPDATE client_aliases SET client_id=?2 WHERE client_id=?1 AND alias<>?1",
+        params![source, target],
+    )?;
+    refresh_identity_summary(&tx, target)?;
+    tx.commit()?;
+    Ok(merge_id)
+}
+
+pub fn undo_identity_merge(connection: &mut Connection, id: i64) -> Result<(), ApiError> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (source,target): (String,String) = tx.query_row("SELECT source_id,target_id FROM identity_manual_merges WHERE id=?1 AND undone_at IS NULL", params![id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(|| ApiError::not_found("合并记录"))?;
+    tx.execute(
+        "UPDATE snapshots SET client_id=?1 WHERE client_id=?2 AND origin_client_id=?1",
+        params![source, target],
+    )?;
+    tx.execute(
+        "UPDATE telemetry SET client_id=?1 WHERE client_id=?2 AND origin_client_id=?1",
+        params![source, target],
+    )?;
+    tx.execute("UPDATE client_aliases SET client_id=?1 WHERE client_id=?2 AND alias IN (SELECT alias FROM identity_manual_members WHERE merge_id=?3)",params![source,target,id])?;
+    tx.execute(
+        "DELETE FROM client_aliases WHERE alias=?1 AND client_id=?2",
+        params![source, target],
+    )?;
+    tx.execute(
+        "UPDATE clients SET deleted_at=NULL WHERE client_id=?1",
+        params![source],
+    )?;
+    tx.execute(
+        "UPDATE identity_manual_merges SET undone_at=?2 WHERE id=?1",
+        params![id, now()],
+    )?;
+    refresh_identity_summary(&tx, &source)?;
+    refresh_identity_summary(&tx, &target)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn refresh_identity_summary(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(), ApiError> {
+    tx.execute("UPDATE clients SET snapshot_count=(SELECT COUNT(*) FROM snapshots WHERE client_id=?1), last_seen=MAX(last_seen, COALESCE((SELECT MAX(received_at) FROM telemetry WHERE client_id=?1),last_seen), COALESCE((SELECT MAX(uploaded_at) FROM snapshots WHERE client_id=?1),last_seen)) WHERE client_id=?1",params![id])?;
+    tx.execute(
+        "DELETE FROM telemetry_latest WHERE client_id=?1",
+        params![id],
+    )?;
+    tx.execute("INSERT INTO telemetry_latest(client_id,received_at,payload_json) SELECT client_id,received_at,payload_json FROM telemetry WHERE client_id=?1 ORDER BY id DESC LIMIT 1",params![id])?;
+    let latest: Option<(String,String)> = tx.query_row("SELECT s.payload_json,c.last_seen FROM snapshots s JOIN clients c ON c.client_id=s.client_id WHERE s.client_id=?1 ORDER BY s.id DESC LIMIT 1",params![id],|r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+    if let Some((text, last_seen)) = latest
+        && let Ok(mut payload) = serde_json::from_str::<UploadPayload>(&text)
+    {
+        payload.client_id = id.to_owned();
+        update_client(tx, &payload, &last_seen)?;
+    }
+    let latest_telemetry: Option<String> = tx
+        .query_row(
+            "SELECT payload_json FROM telemetry_latest WHERE client_id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(text) = latest_telemetry
+        && let Ok(payload) = serde_json::from_str::<TelemetryPayload>(&text)
+    {
+        save_addresses(tx, id, &payload.ip_addresses, &payload.mac_addresses)?;
+    }
+    Ok(())
+}
+
+fn manual_origin(connection: &Connection, raw: &str, canonical: &str) -> Result<String, ApiError> {
+    let is_source: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM identity_manual_merges m WHERE m.target_id=?2 AND m.undone_at IS NULL AND (m.source_id=?1 OR EXISTS(SELECT 1 FROM identity_manual_members x WHERE x.merge_id=m.id AND x.alias=?1)))", params![raw, canonical], |r| r.get(0))?;
+    if is_source {
+        return connection.query_row("SELECT source_id FROM identity_manual_merges m WHERE target_id=?2 AND undone_at IS NULL AND (source_id=?1 OR EXISTS(SELECT 1 FROM identity_manual_members x WHERE x.merge_id=m.id AND x.alias=?1))",params![raw,canonical],|r| r.get(0)).map_err(ApiError::from);
+    }
+    Ok(canonical.to_owned())
 }
 
 fn resolve_client_id(connection: &Connection, client_id: &str) -> Result<String, ApiError> {
@@ -897,7 +1125,9 @@ pub fn ingest_telemetry(
 ) -> Result<TelemetryResponse, ApiError> {
     validate_telemetry(&payload)?;
     let mut payload = payload;
+    let raw_id = payload.client_id.clone();
     payload.client_id = resolve_client_id(connection, &payload.client_id)?;
+    let origin = manual_origin(connection, &raw_id, &payload.client_id)?;
     let now = now();
     let payload_json = serde_json::to_string(&payload).map_err(ApiError::internal)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -908,14 +1138,15 @@ pub fn ingest_telemetry(
         params![payload.client_id, now],
     )?;
     transaction.execute(
-        "INSERT INTO telemetry (client_id, agent_version, collected_at, received_at, payload_json)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO telemetry (client_id, agent_version, collected_at, received_at, payload_json, origin_client_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             payload.client_id,
             payload.agent_version,
             payload.collected_at,
             now,
-            payload_json
+            payload_json,
+            origin
         ],
     )?;
     transaction.execute(
@@ -934,10 +1165,10 @@ pub fn ingest_telemetry(
         &payload.mac_addresses,
     )?;
     transaction.execute(
-        "DELETE FROM telemetry WHERE client_id = ?1 AND id NOT IN (
-            SELECT id FROM telemetry WHERE client_id = ?1 ORDER BY id DESC LIMIT ?2
+        "DELETE FROM telemetry WHERE client_id = ?1 AND origin_client_id = ?3 AND id NOT IN (
+            SELECT id FROM telemetry WHERE client_id = ?1 AND origin_client_id = ?3 ORDER BY id DESC LIMIT ?2
          )",
-        params![payload.client_id, TELEMETRY_HISTORY_LIMIT],
+        params![payload.client_id, TELEMETRY_HISTORY_LIMIT, origin],
     )?;
     transaction.commit()?;
     Ok(TelemetryResponse {
@@ -1087,6 +1318,10 @@ pub fn set_note(connection: &mut Connection, client_id: &str, note: &str) -> Res
 /// 删除设备：连同快照、遥测一起立即清除，客户端是绿色版，无需远程卸载。
 pub fn delete_client(connection: &mut Connection, client_id: &str) -> Result<(), ApiError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let linked: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM identity_manual_merges WHERE undone_at IS NULL AND (source_id=?1 OR target_id=?1))",params![client_id],|r| r.get(0))?;
+    if linked {
+        return Err(ApiError::bad_request("请先撤销设备合并，再删除设备"));
+    }
     let removed = transaction.execute(
         "DELETE FROM clients WHERE client_id = ?1",
         params![client_id],
@@ -1101,11 +1336,12 @@ pub fn delete_client(connection: &mut Connection, client_id: &str) -> Result<(),
 fn latest_hash(
     transaction: &rusqlite::Transaction<'_>,
     client_id: &str,
+    origin: &str,
 ) -> Result<Option<String>, ApiError> {
     transaction
         .query_row(
-            "SELECT payload_hash FROM snapshots WHERE client_id = ?1 ORDER BY id DESC LIMIT 1",
-            params![client_id],
+            "SELECT payload_hash FROM snapshots WHERE client_id = ?1 AND origin_client_id = ?2 ORDER BY id DESC LIMIT 1",
+            params![client_id, origin],
             |row| row.get(0),
         )
         .optional()
@@ -1115,11 +1351,12 @@ fn latest_hash(
 fn latest_snapshot_id(
     transaction: &rusqlite::Transaction<'_>,
     client_id: &str,
+    origin: &str,
 ) -> Result<i64, ApiError> {
     transaction
         .query_row(
-            "SELECT id FROM snapshots WHERE client_id = ?1 ORDER BY id DESC LIMIT 1",
-            params![client_id],
+            "SELECT id FROM snapshots WHERE client_id = ?1 AND origin_client_id = ?2 ORDER BY id DESC LIMIT 1",
+            params![client_id, origin],
             |row| row.get(0),
         )
         .map_err(ApiError::from)
@@ -1128,11 +1365,12 @@ fn latest_snapshot_id(
 fn latest_payload(
     transaction: &rusqlite::Transaction<'_>,
     client_id: &str,
+    origin: &str,
 ) -> Result<Option<UploadPayload>, ApiError> {
     let text = transaction
         .query_row(
-            "SELECT payload_json FROM snapshots WHERE client_id = ?1 ORDER BY id DESC LIMIT 1",
-            params![client_id],
+            "SELECT payload_json FROM snapshots WHERE client_id = ?1 AND origin_client_id = ?2 ORDER BY id DESC LIMIT 1",
+            params![client_id, origin],
             |row| row.get::<_, String>(0),
         )
         .optional()?;
@@ -1394,6 +1632,138 @@ mod tests {
         assert_eq!(
             resolve_client_id(&db, "replacement-id").unwrap(),
             "original-id"
+        );
+    }
+
+    #[test]
+    fn system_uuid_requires_mac_and_conflicts_block_association() {
+        let (_directory, mut db) = test_database();
+        let mut first = payload("uuid-first", "same-host", "not specified");
+        first.serials.system_uuid = Some("ABCDEF12-3456-7890-ABCD-EF1234567890".into());
+        first.hardware.network.push(NetAdapter {
+            name: Some("Ethernet".into()),
+            mac_address: Some("00:1A:2B:3C:4D:5E".into()),
+            ..Default::default()
+        });
+        upload(&mut db, first.clone()).unwrap();
+        let mut same = first.clone();
+        same.client_id = "uuid-same".into();
+        upload(&mut db, same).unwrap();
+        assert_eq!(clients(&db).unwrap().len(), 1);
+        let mut different = first;
+        different.client_id = "uuid-conflict".into();
+        different.serials.system_uuid = Some("12345678-1234-5678-ABCD-EF1234567890".into());
+        upload(&mut db, different).unwrap();
+        assert_eq!(clients(&db).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn candidate_review_reports_matches_and_conflicts_without_merging() {
+        let (_directory, mut db) = test_database();
+        let mut a = payload("candidate-a", "shared-host", "BOARD-FIRST-123");
+        a.serials.computer = Some(DeviceSerial {
+            name: None,
+            serial: Some("SYSTEM-SHARED-123".into()),
+        });
+        upload(&mut db, a.clone()).unwrap();
+        a.client_id = "candidate-b".into();
+        a.serials.motherboard.as_mut().unwrap().serial = Some("BOARD-OTHER-456".into());
+        upload(&mut db, a).unwrap();
+        let (found, truncated) = identity_candidates(&db).unwrap();
+        assert!(!truncated);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].matched.contains(&"system_serial"));
+        assert!(found[0].conflicts.contains(&"board_serial"));
+        assert_eq!(clients(&db).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn manual_merge_and_undo_preserve_old_and_new_data_by_origin() {
+        let (_directory, mut db) = test_database();
+        let first = payload("manual-first", "first", "BOARD-FIRST-123");
+        let second = payload("manual-second", "second", "BOARD-SECOND-456");
+        upload(&mut db, first.clone()).unwrap();
+        upload(&mut db, second.clone()).unwrap();
+        let merge = merge_identity(&mut db, "manual-second", "manual-first").unwrap();
+        assert_eq!(clients(&db).unwrap().len(), 1);
+        assert_eq!(clients(&db).unwrap()[0].snapshot_count, 2);
+        let mut next = second;
+        next.serials.motherboard.as_mut().unwrap().serial = Some("BOARD-SECOND-NEW".into());
+        upload(&mut db, next).unwrap();
+        let telemetry = TelemetryPayload {
+            schema_version: TELEMETRY_SCHEMA_VERSION,
+            client_id: "manual-second".into(),
+            agent_version: "1.0.4".into(),
+            collected_at: chrono::Utc::now().to_rfc3339(),
+            ..Default::default()
+        };
+        ingest_telemetry(&mut db, telemetry).unwrap();
+        assert!(delete_client(&mut db, "manual-first").is_err());
+        undo_identity_merge(&mut db, merge).unwrap();
+        assert_eq!(clients(&db).unwrap().len(), 2);
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM snapshots WHERE client_id='manual-second'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM telemetry WHERE client_id='manual-second'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            resolve_client_id(&db, "manual-second").unwrap(),
+            "manual-second"
+        );
+        assert!(undo_identity_merge(&mut db, merge).is_err());
+    }
+
+    #[test]
+    fn manual_merge_restores_existing_automatic_aliases() {
+        let (_directory, mut db) = test_database();
+        let first = payload("root-a", "first", "BOARD-A-12345");
+        let second = payload("root-b", "second", "BOARD-B-12345");
+        upload(&mut db, first).unwrap();
+        upload(&mut db, second.clone()).unwrap();
+        db.execute(
+            "INSERT INTO client_aliases(alias,client_id) VALUES('old-b','root-b')",
+            [],
+        )
+        .unwrap();
+        let merge = merge_identity(&mut db, "root-b", "root-a").unwrap();
+        assert_eq!(resolve_client_id(&db, "old-b").unwrap(), "root-a");
+        let mut followup = second;
+        followup.client_id = "old-b".into();
+        followup.serials.motherboard.as_mut().unwrap().serial = Some("BOARD-B-NEW-987".into());
+        upload(&mut db, followup).unwrap();
+        undo_identity_merge(&mut db, merge).unwrap();
+        assert_eq!(resolve_client_id(&db, "old-b").unwrap(), "root-b");
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM snapshots WHERE client_id='root-b'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            clients(&db)
+                .unwrap()
+                .iter()
+                .find(|c| c.client_id == "root-b")
+                .unwrap()
+                .hostname
+                .as_deref(),
+            Some("second")
         );
     }
 
