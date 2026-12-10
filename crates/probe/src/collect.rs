@@ -1,6 +1,6 @@
 use furnace_protocol::{
-    CpuTelemetry, DiskTelemetry, MemoryTelemetry, SCHEMA_VERSION, TELEMETRY_SCHEMA_VERSION,
-    TelemetryPayload, UploadPayload,
+    CpuTelemetry, DiskTelemetry, MemoryTelemetry, NetworkTelemetry, SCHEMA_VERSION,
+    TELEMETRY_SCHEMA_VERSION, TelemetryPayload, UploadPayload,
 };
 #[cfg(not(windows))]
 use hwinfo::{Cpu, HardwareInfo, Memory, Os, SerialInfo};
@@ -9,6 +9,7 @@ use sysinfo::{Disks, Networks, System};
 pub struct Sampler {
     system: System,
     networks: Networks,
+    network_sample_at: std::time::Instant,
 }
 
 impl Sampler {
@@ -19,6 +20,7 @@ impl Sampler {
         Self {
             system,
             networks: Networks::new_with_refreshed_list(),
+            network_sample_at: std::time::Instant::now(),
         }
     }
 
@@ -26,6 +28,9 @@ impl Sampler {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
         self.networks.refresh(true);
+        let sampled_at = std::time::Instant::now();
+        let elapsed = sampled_at.duration_since(self.network_sample_at);
+        self.network_sample_at = sampled_at;
         let total = self.system.total_memory();
         let cpus = self.system.cpus();
         if total == 0 || cpus.is_empty() {
@@ -56,7 +61,8 @@ impl Sampler {
             .collect();
         let mut ip_addresses = Vec::new();
         let mut mac_addresses = Vec::new();
-        for (_, interface) in &self.networks {
+        let mut network = Vec::new();
+        for (name, interface) in &self.networks {
             for network in interface.ip_networks() {
                 if !network.addr.is_loopback() && !network.addr.is_unspecified() {
                     let address = network.addr.to_string();
@@ -64,6 +70,19 @@ impl Sampler {
                         ip_addresses.push(address);
                     }
                 }
+            }
+            if interface.ip_networks().iter().any(|ip| {
+                !ip.addr.is_loopback() && !ip.addr.is_unspecified() && !ip.addr.is_multicast()
+            }) {
+                network.push(NetworkTelemetry {
+                    name: name.to_owned(),
+                    interface_index: 0,
+                    received_bytes_total: interface.total_received(),
+                    sent_bytes_total: interface.total_transmitted(),
+                    receive_bytes_per_second: bytes_per_second(interface.received(), elapsed),
+                    send_bytes_per_second: bytes_per_second(interface.transmitted(), elapsed),
+                    link_speed_bps: 0,
+                });
             }
             let mac = interface.mac_address().to_string().to_uppercase();
             if mac != "00:00:00:00:00:00" && !mac_addresses.contains(&mac) {
@@ -87,12 +106,20 @@ impl Sampler {
                 usage_percent: (used as f64 * 100.0 / total as f64) as f32,
             },
             disks,
+            network,
             ip_addresses,
             mac_addresses,
             sampling_interval_seconds: Some(30),
             ..Default::default()
         })
     }
+}
+
+fn bytes_per_second(bytes: u64, elapsed: std::time::Duration) -> u64 {
+    if elapsed < std::time::Duration::from_secs(1) {
+        return 0;
+    }
+    (bytes as f64 / elapsed.as_secs_f64()).min(u64::MAX as f64) as u64
 }
 
 pub fn inventory(id: &str) -> UploadPayload {
@@ -266,6 +293,36 @@ fn mac_inventory(info: &mut HardwareInfo, serials: &mut SerialInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_rate_uses_actual_elapsed_time() {
+        assert_eq!(
+            bytes_per_second(1500, std::time::Duration::from_secs(30)),
+            50
+        );
+        assert_eq!(
+            bytes_per_second(1500, std::time::Duration::from_millis(500)),
+            0
+        );
+    }
+
+    #[test]
+    fn sampler_reports_network_interfaces_when_system_has_usable_addresses() {
+        let mut sampler = Sampler::new();
+        let sample = sampler.collect("test-agent").expect("sample");
+        let has_usable = sampler.networks.iter().any(|(_, iface)| {
+            iface.ip_networks().iter().any(|ip| {
+                !ip.addr.is_loopback() && !ip.addr.is_unspecified() && !ip.addr.is_multicast()
+            })
+        });
+        if has_usable {
+            assert!(!sample.network.is_empty());
+        }
+        for interface in &sample.network {
+            assert!(!interface.name.is_empty());
+            assert!(interface.received_bytes_total >= interface.receive_bytes_per_second);
+        }
+    }
 
     #[test]
     fn inventory_marks_the_client_as_a_probe() {

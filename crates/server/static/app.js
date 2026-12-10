@@ -790,7 +790,7 @@
     clear(network);
     const interfaces = Array.isArray(payload.network) ? payload.network : [];
     if (!interfaces.length) {
-      network.append(element("p", "muted small", "无活动网络接口"));
+      network.append(element("p", "muted small", "暂无网络流量数据；请确认 agnet 已更新并且设备已上报。"));
     } else {
       for (const item of interfaces) {
         const row = element("div", "live-row net-row");
