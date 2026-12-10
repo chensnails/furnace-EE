@@ -54,16 +54,7 @@ fn macs(payload: &UploadPayload) -> BTreeSet<String> {
         .iter()
         .filter_map(|adapter| {
             let name = adapter.name.as_deref()?.trim().to_ascii_lowercase();
-            let allowed = ["以太网", "ethernet", "wlan", "wi-fi"]
-                .iter()
-                .any(|prefix| {
-                    name == *prefix
-                        || name.strip_prefix(prefix).is_some_and(|suffix| {
-                            suffix.strip_prefix(' ').is_some_and(|n| {
-                                !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())
-                            })
-                        })
-                });
+            let allowed = ["以太网", "ethernet", "wlan", "wi-fi"].contains(&name.as_str());
             if !allowed {
                 return None;
             }
@@ -353,6 +344,9 @@ mod adapter_tests {
             "VMware Network Adapter VMnet1",
             "Ethernet Virtual",
             "WLAN bridge",
+            "WLAN 2",
+            "Ethernet 2",
+            "Wi-Fi 2",
         ];
         for (i, name) in names.iter().enumerate() {
             payload.hardware.network.push(NetAdapter {
@@ -362,9 +356,16 @@ mod adapter_tests {
             });
         }
         let found = macs(&payload);
-        assert_eq!(found.len(), 6);
+        assert_eq!(found.len(), 3);
         assert!(found.contains("001122334400"));
         assert!(found.contains("001122334405"));
+        assert!(found.contains("001122334403"));
+        assert!(!found.contains("001122334401"));
+        assert!(!found.contains("001122334402"));
+        assert!(!found.contains("001122334404"));
         assert!(!found.contains("001122334406"));
+        assert!(!found.contains("00112233440C"));
+        assert!(!found.contains("00112233440D"));
+        assert!(!found.contains("00112233440E"));
     }
 }
