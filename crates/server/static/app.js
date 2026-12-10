@@ -91,7 +91,7 @@
   const themes = ["furnace", "github", "glass"];
   const themeNames = { furnace: "炉火暗色", github: "GitHub 暗色", glass: "玻璃效果" };
   function setTheme(theme) {
-    const current = themes.includes(theme) ? theme : "furnace";
+    const current = themes.includes(theme) ? theme : "glass";
     document.documentElement.dataset.theme = current;
     const button = byId("theme-button");
     button.textContent = `主题：${themeNames[current]}`;
@@ -100,7 +100,7 @@
     button.removeAttribute("aria-pressed");
     try { localStorage.setItem(THEME_KEY, current); } catch { /* retain current session theme */ }
   }
-  let savedTheme = "furnace";
+  let savedTheme = "glass";
   try { savedTheme = localStorage.getItem(THEME_KEY) || savedTheme; } catch { /* use default */ }
   setTheme(savedTheme);
   byId("theme-button").addEventListener("click", () => {
