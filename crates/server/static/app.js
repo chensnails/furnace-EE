@@ -74,9 +74,9 @@
   let detailTab = "live";
 
   function selectDetailTab(name, focus = false) {
-    if (!["live", "hardware", "parts", "history"].includes(name)) return;
+    if (!["live", "hardware", "serials", "parts", "history"].includes(name)) return;
     detailTab = name;
-    for (const tab of ["live", "hardware", "parts", "history"]) {
+    for (const tab of ["live", "hardware", "serials", "parts", "history"]) {
       const selected = tab === name;
       const button = byId(`detail-tab-${tab}`);
       button.setAttribute("aria-selected", String(selected));
@@ -1144,6 +1144,11 @@
   function setHardwareEmpty(message) {
     const source = byId("hardware-source");
     source.textContent = "尚无快照";
+    byId("serials-count").textContent = "—";
+    byId("serials-errors").hidden = true;
+    clear(byId("serials-errors"));
+    clear(byId("serials-content"));
+    byId("serials-content").append(element("p", "muted small", message));
     const empty = byId("hardware-empty");
     empty.textContent = message;
     empty.hidden = false;
@@ -1712,16 +1717,21 @@
     for (const entry of serials.memory || []) serialRows.push(["内存", entry.name, entry.serial]);
     for (const entry of serials.displays || []) serialRows.push(["显示器", entry.name, entry.serial]);
 
-    const serialBody = document.createDocumentFragment();
-    serialBody.append(element("p", "hw-serial-note small", "序列号属于敏感设备数据，请仅在受信任的内网查看与传递。"));
-    if (serialRows.length) {
-      serialBody.append(hardwareTable(["部件", "名称", "序列号"], serialRows));
-    } else {
-      serialBody.append(element("p", "muted small", "未采集到序列号。"));
-    }
-    sections.append(hardwareCard("序列号", { badge: serialRows.length ? `${serialRows.length} 项` : "无", open: false, changes: changesFor("serials"), body: serialBody }));
+    const serialContent = byId("serials-content");
+    clear(serialContent);
+    byId("serials-count").textContent = serialRows.length ? `${serialRows.length} 项` : "无";
+    if (serialRows.length) serialContent.append(hardwareTable(["部件", "名称", "序列号"], serialRows));
+    else serialContent.append(element("p", "muted small", "未采集到序列号。"));
 
-    const errors = [...(hardware.errors || []), ...(serials.errors || [])];
+    const serialErrors = byId("serials-errors");
+    clear(serialErrors);
+    const serialIssues = Array.isArray(serials.errors) ? serials.errors : [];
+    serialErrors.hidden = !serialIssues.length;
+    if (serialIssues.length) {
+      serialErrors.append(element("strong", "", `序列号采集异常（${serialIssues.length} 项）`));
+      for (const error of serialIssues) serialErrors.append(element("p", "", `${error.section || "未知项"}：${error.message || "未知错误"}`));
+    }
+    const errors = hardware.errors || [];
     const errorBox = byId("hardware-errors");
     clear(errorBox);
     if (errors.length) {
@@ -2186,14 +2196,15 @@
   async function refreshIdentityReview() {
     const list = byId("identity-candidates");
     const merges = byId("identity-merges");
+    const distinct = byId("identity-distinct");
     const status = byId("identity-status");
-    clear(list); clear(merges);
+    clear(list); clear(merges); clear(distinct);
     status.textContent = "正在检查最新快照…";
     try {
-      const [data, mergeData] = await Promise.all([api("/api/admin/identity/candidates"), api("/api/admin/identity/merges")]);
+      const [data, mergeData, distinctData] = await Promise.all([api("/api/admin/identity/candidates"), api("/api/admin/identity/merges"), api("/api/admin/identity/distinct")]);
       const candidates = Array.isArray(data.candidates) ? data.candidates : [];
       status.textContent = candidates.length ? `发现 ${candidates.length} 组疑似记录${data.truncated ? "（结果已截断）" : ""}` : (data.truncated ? "已检查的设备中没有发现疑似记录；设备数量超过检查上限。" : "没有发现疑似重复设备。");
-      const labels = { system_uuid: "系统 UUID", system_serial: "整机序列号", board_serial: "主板序列号", mac: "物理网卡 MAC", hostname: "主机名", model: "厂商和型号" };
+      const labels = { system_uuid: "系统 UUID", system_serial: "整机序列号", board_serial: "主板序列号", mac: "以太网 / WLAN MAC", hostname: "主机名", model: "厂商和型号" };
       for (const candidate of candidates) {
         const item = element("div", "identity-candidate");
         const links = element("div", "identity-links");
@@ -2220,7 +2231,28 @@
           });
           actions.append(button);
         }
+        const different = element("button", "ghost compact", "判定为不同设备"); different.type = "button";
+        different.addEventListener("click", async () => {
+          if (!confirm("确认这两条记录属于不同设备？此组合将不再作为疑似重复提示，可随时撤销。")) return;
+          different.disabled = true;
+          try { await api("/api/admin/identity/distinct", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({left_id:candidate.left_id,right_id:candidate.right_id}) }); await refreshIdentityReview(); showToast("已判定为不同设备"); }
+          catch (error) { showToast(error.message); different.disabled = false; }
+        });
+        actions.append(different);
         item.append(actions); list.append(item);
+      }
+      const decisions = Array.isArray(distinctData.decisions) ? distinctData.decisions : [];
+      if (!decisions.length) distinct.append(element("p", "muted small", "暂无不同设备判定。"));
+      for (const decision of decisions) {
+        const item = element("div", "identity-candidate");
+        item.append(element("p", "small", `${decision.left_name || decision.left_id} · ${decision.left_id.slice(0,8)} / ${decision.right_name || decision.right_id} · ${decision.right_id.slice(0,8)}`));
+        const undo = element("button", "ghost compact", "撤销不同设备判定"); undo.type = "button";
+        undo.addEventListener("click", async () => {
+          undo.disabled = true;
+          try { await api(`/api/admin/identity/distinct/${decision.id}`, { method:"DELETE" }); await refreshIdentityReview(); showToast("已撤销判定"); }
+          catch (error) { showToast(error.message); undo.disabled = false; }
+        });
+        item.append(undo); distinct.append(item);
       }
       const active = Array.isArray(mergeData.merges) ? mergeData.merges : [];
       if (!active.length) merges.append(element("p", "muted small", "暂无人工合并记录。"));
@@ -2346,13 +2378,13 @@
   }
   byId("attention-offline").addEventListener("click", () => applyAttentionFilter("offline", "all"));
   byId("attention-changed").addEventListener("click", () => applyAttentionFilter("all", "changed"));
-  for (const [index, tab] of ["live", "hardware", "parts", "history"].entries()) {
+  for (const [index, tab] of ["live", "hardware", "serials", "parts", "history"].entries()) {
     const button = byId(`detail-tab-${tab}`);
     button.addEventListener("click", () => selectDetailTab(tab));
     button.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
       event.preventDefault();
-      const tabs = ["live", "hardware", "parts", "history"];
+      const tabs = ["live", "hardware", "serials", "parts", "history"];
       selectDetailTab(tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length], true);
     });
   }

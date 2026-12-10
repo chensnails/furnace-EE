@@ -134,6 +134,7 @@
             <div class="detail-tabs" role="tablist" aria-label="设备详情分类">
               <button id="detail-tab-live" type="button" role="tab" aria-selected="true" aria-controls="detail-page-live" tabindex="0">实时状态</button>
               <button id="detail-tab-hardware" type="button" role="tab" aria-selected="false" aria-controls="detail-page-hardware" tabindex="-1">硬件配置</button>
+              <button id="detail-tab-serials" type="button" role="tab" aria-selected="false" aria-controls="detail-page-serials" tabindex="-1">序列号</button>
               <button id="detail-tab-parts" type="button" role="tab" aria-selected="false" aria-controls="detail-page-parts" tabindex="-1">零部件更换</button>
               <button id="detail-tab-history" type="button" role="tab" aria-selected="false" aria-controls="detail-page-history" tabindex="-1">历史快照</button>
             </div>
@@ -194,6 +195,12 @@
               <div id="hardware-sections" class="hardware-sections" hidden></div>
               <div id="hardware-errors" class="hw-errors" hidden></div>
             </section>
+            <section id="detail-page-serials" class="hardware-section" role="tabpanel" aria-labelledby="detail-tab-serials" hidden>
+              <div class="section-title"><h3>设备序列号</h3><span id="serials-count" class="badge">—</span></div>
+              <p class="hw-serial-note small">序列号属于敏感设备数据，请仅在受信任的内网查看与传递。</p>
+              <div id="serials-content" aria-live="polite"><p class="muted small">正在读取序列号…</p></div>
+              <div id="serials-errors" class="hw-errors" hidden></div>
+            </section>
             <section id="detail-page-history" role="tabpanel" aria-labelledby="detail-tab-history" hidden>
             <div class="timeline-heading"><h3>版本时间线</h3><button id="compare-button" class="primary compact" type="button" disabled>比较所选版本</button></div>
             <p class="muted small">点击两个版本进行比较；点击“查看 JSON”查看含序列号的完整快照。</p>
@@ -215,6 +222,8 @@
     <p class="muted small">根据最新快照中的标识查找相似设备。匹配线索不能单独证明是同一台；请对照冲突项和设备详情。合并保留历史数据，可在此撤销。</p>
     <p id="identity-status" class="muted small" role="status"></p>
     <div id="identity-candidates" class="identity-candidates"></div>
+    <h3>已判定为不同设备</h3>
+    <div id="identity-distinct" class="identity-candidates"></div>
     <h3>已确认的合并</h3>
     <div id="identity-merges" class="identity-candidates"></div>
   </dialog>

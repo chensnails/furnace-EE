@@ -53,24 +53,18 @@ fn macs(payload: &UploadPayload) -> BTreeSet<String> {
         .network
         .iter()
         .filter_map(|adapter| {
-            let name = adapter.name.as_deref()?.to_ascii_lowercase();
-            if [
-                "virtual",
-                "vmware",
-                "hyper-v",
-                "bluetooth",
-                "loopback",
-                "tunnel",
-                "tunneling",
-                "pseudo",
-                "virtualbox",
-                "wsl",
-                "docker",
-                "虚拟",
-            ]
-            .iter()
-            .any(|term| name.contains(term))
-            {
+            let name = adapter.name.as_deref()?.trim().to_ascii_lowercase();
+            let allowed = ["以太网", "ethernet", "wlan", "wi-fi"]
+                .iter()
+                .any(|prefix| {
+                    name == *prefix
+                        || name.strip_prefix(prefix).is_some_and(|suffix| {
+                            suffix.strip_prefix(' ').is_some_and(|n| {
+                                !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())
+                            })
+                        })
+                });
+            if !allowed {
                 return None;
             }
             let raw = adapter.mac_address.as_deref()?;
@@ -329,5 +323,48 @@ mod uuid_tests {
         assert!(uuid(Some("00000000-0000-0000-0000-000000000000")).is_none());
         assert!(uuid(Some("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF")).is_none());
         assert!(uuid(Some("xyz")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+    use hwinfo::NetAdapter;
+    #[test]
+    fn mac_identity_only_uses_ethernet_and_wlan_interface_names() {
+        let mut payload = UploadPayload {
+            schema_version: furnace_protocol::SCHEMA_VERSION,
+            client_id: "test".into(),
+            app_version: "1.0.6".into(),
+            client_kind: furnace_protocol::ClientKind::Probe,
+            hardware: hwinfo::HardwareInfo::default(),
+            serials: hwinfo::SerialInfo::default(),
+        };
+        let names = [
+            "以太网",
+            "以太网 2",
+            "Ethernet 3",
+            "WLAN",
+            "WLAN 4",
+            "Wi-Fi",
+            "vEthernet (WSL)",
+            "本地连接* 1",
+            "Bluetooth Network Connection",
+            "VMware Network Adapter VMnet1",
+            "Ethernet Virtual",
+            "WLAN bridge",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            payload.hardware.network.push(NetAdapter {
+                name: Some((*name).into()),
+                mac_address: Some(format!("00:11:22:33:44:{i:02X}")),
+                ..Default::default()
+            });
+        }
+        let found = macs(&payload);
+        assert_eq!(found.len(), 6);
+        assert!(found.contains("001122334400"));
+        assert!(found.contains("001122334405"));
+        assert!(!found.contains("001122334406"));
     }
 }

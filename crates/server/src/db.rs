@@ -237,6 +237,14 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
     if !key_columns.iter().any(|column| column == "encrypted_token") {
         connection.execute_batch("ALTER TABLE probe_keys ADD COLUMN encrypted_token BLOB")?;
     }
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS identity_distinct (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        left_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        right_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL, UNIQUE(left_id,right_id), CHECK(left_id < right_id)
+    );",
+    )?;
     recompute_changes(connection)?;
     Ok(())
 }
@@ -640,8 +648,12 @@ pub fn identity_candidates(
         })
         .collect();
     let mut result = Vec::new();
+    let excluded = distinct_roots(connection)?;
     'outer: for (i, (left_id, left)) in rows.iter().enumerate() {
         for (right_id, right) in rows.iter().skip(i + 1) {
+            if excluded.contains(&ordered_pair(left_id, right_id)) {
+                continue;
+            }
             if let Some((matched, conflicts)) = crate::identity::review_evidence(left, right) {
                 if result.len() == RESULTS {
                     truncated = true;
@@ -657,6 +669,77 @@ pub fn identity_candidates(
         }
     }
     Ok((result, truncated))
+}
+
+fn ordered_pair(a: &str, b: &str) -> (String, String) {
+    if a < b {
+        (a.to_owned(), b.to_owned())
+    } else {
+        (b.to_owned(), a.to_owned())
+    }
+}
+
+fn distinct_roots(connection: &Connection) -> Result<BTreeSet<(String, String)>, ApiError> {
+    let mut stmt=connection.prepare("SELECT COALESCE(a.client_id,d.left_id), COALESCE(b.client_id,d.right_id) FROM identity_distinct d LEFT JOIN client_aliases a ON a.alias=d.left_id LEFT JOIN client_aliases b ON b.alias=d.right_id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    Ok(rows
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|(a, b)| ordered_pair(&a, &b))
+        .collect())
+}
+
+#[derive(Serialize)]
+pub struct DistinctDecision {
+    pub id: i64,
+    pub left_id: String,
+    pub right_id: String,
+    pub left_name: Option<String>,
+    pub right_name: Option<String>,
+    pub created_at: String,
+}
+
+pub fn distinct_decisions(connection: &Connection) -> Result<Vec<DistinctDecision>, ApiError> {
+    let mut stmt=connection.prepare("SELECT d.id,d.left_id,d.right_id,COALESCE(NULLIF(a.note,''),a.hostname),COALESCE(NULLIF(b.note,''),b.hostname),d.created_at FROM identity_distinct d JOIN clients a ON a.client_id=d.left_id JOIN clients b ON b.client_id=d.right_id ORDER BY d.id DESC")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(DistinctDecision {
+            id: r.get(0)?,
+            left_id: r.get(1)?,
+            right_id: r.get(2)?,
+            left_name: r.get(3)?,
+            right_name: r.get(4)?,
+            created_at: r.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn mark_distinct(connection: &mut Connection, left: &str, right: &str) -> Result<(), ApiError> {
+    if left == right {
+        return Err(ApiError::bad_request("请选择两台不同的设备"));
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for id in [left, right] {
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM clients WHERE client_id=?1 AND deleted_at IS NULL)",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if !active {
+            return Err(ApiError::not_found("设备"));
+        }
+    }
+    let (a, b) = ordered_pair(left, right);
+    tx.execute("INSERT INTO identity_distinct(left_id,right_id,created_at) VALUES(?1,?2,?3) ON CONFLICT(left_id,right_id) DO NOTHING",params![a,b,now()])?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn undo_distinct(connection: &Connection, id: i64) -> Result<(), ApiError> {
+    if connection.execute("DELETE FROM identity_distinct WHERE id=?1", params![id])? == 0 {
+        return Err(ApiError::not_found("判定记录"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -801,6 +884,9 @@ fn associate_new_device(connection: &Connection, incoming: &UploadPayload) -> Re
         return Ok(());
     }
     let (target, score) = &matches[0];
+    if distinct_roots(connection)?.contains(&ordered_pair(id, target)) {
+        return Ok(());
+    }
     if existing.is_some() {
         let latest: Option<(String, String)> = connection
             .query_row(
@@ -865,6 +951,11 @@ pub fn merge_identity(
         return Err(ApiError::bad_request("请选择两台不同的设备"));
     }
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if distinct_roots(&tx)?.contains(&ordered_pair(source, target)) {
+        return Err(ApiError::bad_request(
+            "这两台设备已判定为不同设备，请先撤销该判定",
+        ));
+    }
     for id in [source, target] {
         let active: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM clients WHERE client_id=?1 AND deleted_at IS NULL)",
@@ -1674,6 +1765,30 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].matched.contains(&"system_serial"));
         assert!(found[0].conflicts.contains(&"board_serial"));
+        assert_eq!(clients(&db).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn distinct_decision_hides_candidate_blocks_merge_and_can_be_undone() {
+        let (_directory, mut db) = test_database();
+        let mut a = payload("distinct-a", "host", "BOARD-FIRST-123");
+        a.serials.computer = Some(DeviceSerial {
+            name: None,
+            serial: Some("SYSTEM-SHARED-123".into()),
+        });
+        upload(&mut db, a.clone()).unwrap();
+        a.client_id = "distinct-b".into();
+        a.serials.motherboard.as_mut().unwrap().serial = Some("BOARD-SECOND-456".into());
+        upload(&mut db, a).unwrap();
+        assert_eq!(identity_candidates(&db).unwrap().0.len(), 1);
+        mark_distinct(&mut db, "distinct-b", "distinct-a").unwrap();
+        mark_distinct(&mut db, "distinct-a", "distinct-b").unwrap();
+        assert_eq!(distinct_decisions(&db).unwrap().len(), 1);
+        assert!(identity_candidates(&db).unwrap().0.is_empty());
+        assert!(merge_identity(&mut db, "distinct-b", "distinct-a").is_err());
+        let id = distinct_decisions(&db).unwrap()[0].id;
+        undo_distinct(&db, id).unwrap();
+        assert_eq!(identity_candidates(&db).unwrap().0.len(), 1);
         assert_eq!(clients(&db).unwrap().len(), 2);
     }
 

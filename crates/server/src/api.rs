@@ -85,6 +85,12 @@ struct IdentityMergeRequest {
 }
 
 #[derive(Deserialize)]
+struct IdentityDistinctRequest {
+    left_id: String,
+    right_id: String,
+}
+
+#[derive(Deserialize)]
 struct CreateProbeKey {
     name: String,
     scope: String,
@@ -231,6 +237,11 @@ pub fn router(state: AppState) -> Router {
 
     let admin = Router::new()
         .route("/identity/candidates", get(identity_candidates))
+        .route(
+            "/identity/distinct",
+            get(identity_distinct).post(create_identity_distinct),
+        )
+        .route("/identity/distinct/{id}", delete(delete_identity_distinct))
         .route(
             "/identity/merges",
             get(identity_merges).post(create_identity_merge),
@@ -827,6 +838,29 @@ async fn upload(
         })
         .await?;
     Ok(Json(result))
+}
+
+async fn identity_distinct(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let decisions = state.with_database(|db| db::distinct_decisions(db)).await?;
+    Ok(Json(json!({"decisions":decisions})))
+}
+async fn create_identity_distinct(
+    State(state): State<AppState>,
+    Json(request): Json<IdentityDistinctRequest>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| db::mark_distinct(db, &request.left_id, &request.right_id))
+        .await?;
+    Ok(Json(json!({"saved":true})))
+}
+async fn delete_identity_distinct(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| db::undo_distinct(db, id))
+        .await?;
+    Ok(Json(json!({"undone":true})))
 }
 
 async fn identity_merges(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
