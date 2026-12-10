@@ -6,10 +6,54 @@ use furnace_protocol::{
 use hwinfo::{Cpu, HardwareInfo, Memory, Os, SerialInfo};
 use sysinfo::{Disks, Networks, System};
 
+#[cfg(windows)]
+struct SensorWorker<T> {
+    receiver: Option<std::sync::mpsc::Receiver<T>>,
+    collect: fn() -> T,
+}
+#[cfg(windows)]
+impl<T: Send + 'static> SensorWorker<T> {
+    fn new(collect: fn() -> T) -> Self {
+        let mut worker = Self {
+            receiver: None,
+            collect,
+        };
+        worker.start();
+        worker
+    }
+    fn start(&mut self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let collect = self.collect;
+        std::thread::spawn(move || {
+            let _ = tx.send(collect());
+        });
+        self.receiver = Some(rx);
+    }
+    fn poll(&mut self) -> Option<T> {
+        match self.receiver.as_ref()?.try_recv() {
+            Ok(value) => {
+                self.start();
+                Some(value)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.start();
+                None
+            }
+        }
+    }
+}
+
 pub struct Sampler {
     system: System,
     networks: Networks,
     network_sample_at: std::time::Instant,
+    #[cfg(windows)]
+    gpu: SensorWorker<Vec<(String, f32)>>,
+    #[cfg(windows)]
+    temperatures: SensorWorker<(Option<u8>, Option<u8>)>,
+    #[cfg(windows)]
+    battery: SensorWorker<Option<hwinfo::live::BatteryReading>>,
 }
 
 impl Sampler {
@@ -21,6 +65,12 @@ impl Sampler {
             system,
             networks: Networks::new_with_refreshed_list(),
             network_sample_at: std::time::Instant::now(),
+            #[cfg(windows)]
+            gpu: SensorWorker::new(hwinfo::live::gpu_usage),
+            #[cfg(windows)]
+            temperatures: SensorWorker::new(hwinfo::live::temperatures),
+            #[cfg(windows)]
+            battery: SensorWorker::new(hwinfo::live::battery),
         }
     }
 
@@ -89,7 +139,50 @@ impl Sampler {
                 mac_addresses.push(mac);
             }
         }
+        #[cfg(windows)]
+        let (gpus, temperatures, battery) = {
+            let gpus = self
+                .gpu
+                .poll()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(name, usage)| furnace_protocol::GpuTelemetry {
+                    name,
+                    usage_percent: Some(usage),
+                    temperature_celsius: None,
+                })
+                .collect();
+            let (cpu_celsius, gpu_celsius) = self.temperatures.poll().unwrap_or_default();
+            let temperatures = furnace_protocol::TemperatureTelemetry {
+                cpu_celsius,
+                gpu_celsius,
+                disk_celsius: None,
+            };
+            let battery =
+                self.battery
+                    .poll()
+                    .flatten()
+                    .map(|b| furnace_protocol::BatteryTelemetry {
+                        state: Some(b.state),
+                        charge_percent: b.charge_percent,
+                        charge_power_w: b.charge_power_w,
+                        discharge_power_w: b.discharge_power_w,
+                    });
+            (gpus, temperatures, battery)
+        };
         Some(TelemetryPayload {
+            #[cfg(windows)]
+            gpus,
+            #[cfg(windows)]
+            temperatures,
+            #[cfg(windows)]
+            battery,
+            #[cfg(not(windows))]
+            gpus: Vec::new(),
+            #[cfg(not(windows))]
+            temperatures: Default::default(),
+            #[cfg(not(windows))]
+            battery: None,
             schema_version: TELEMETRY_SCHEMA_VERSION,
             client_id: id.into(),
             agent_version: env!("CARGO_PKG_VERSION").into(),
@@ -110,7 +203,6 @@ impl Sampler {
             ip_addresses,
             mac_addresses,
             sampling_interval_seconds: Some(30),
-            ..Default::default()
         })
     }
 }
@@ -322,6 +414,21 @@ mod tests {
             assert!(!interface.name.is_empty());
             assert!(interface.received_bytes_total >= interface.receive_bytes_per_second);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slow_sensor_worker_never_blocks_sampler() {
+        fn slow() -> u8 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            7
+        }
+        let mut worker = SensorWorker::new(slow);
+        let start = std::time::Instant::now();
+        assert_eq!(worker.poll(), None);
+        assert!(start.elapsed() < std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(worker.poll(), Some(7));
     }
 
     #[test]

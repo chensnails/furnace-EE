@@ -44,3 +44,30 @@ pub fn collect() -> HardwareInfo {
         }
     }
 }
+
+/// Windows-only live sensors. Missing sensors remain unknown.
+#[cfg(windows)]
+pub mod live {
+    #[derive(Debug, Default)]
+    pub struct BatteryReading {
+        pub state: String,
+        pub charge_percent: Option<f32>,
+        pub charge_power_w: Option<f32>,
+        pub discharge_power_w: Option<f32>,
+    }
+    pub fn gpu_usage() -> Vec<(String, f32)> {
+        crate::win::telemetry::gpu_usage()
+    }
+    pub fn temperatures() -> (Option<u8>, Option<u8>) {
+        crate::win::telemetry::temperatures()
+    }
+    pub fn battery() -> Option<BatteryReading> {
+        let value = crate::win::power::power_state()?;
+        Some(BatteryReading {
+            state: value.state,
+            charge_percent: value.charge_percent,
+            charge_power_w: value.charge.map(|v| v as f32),
+            discharge_power_w: value.discharge.map(|v| v as f32),
+        })
+    }
+}

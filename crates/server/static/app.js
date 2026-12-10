@@ -88,18 +88,25 @@
 
   class AuthError extends Error {}
 
+  const themes = ["furnace", "github", "glass"];
+  const themeNames = { furnace: "炉火暗色", github: "GitHub 暗色", glass: "玻璃效果" };
   function setTheme(theme) {
-    const github = theme === "github";
-    document.documentElement.dataset.theme = github ? "github" : "furnace";
+    const current = themes.includes(theme) ? theme : "furnace";
+    document.documentElement.dataset.theme = current;
     const button = byId("theme-button");
-    button.textContent = github ? "炉火暗色" : "GitHub 暗色";
-    button.setAttribute("aria-pressed", String(github));
-    try { localStorage.setItem(THEME_KEY, github ? "github" : "furnace"); } catch { /* retain current session theme */ }
+    button.textContent = `主题：${themeNames[current]}`;
+    button.title = `当前${themeNames[current]}，点击切换主题`;
+    button.setAttribute("aria-label", button.title);
+    button.removeAttribute("aria-pressed");
+    try { localStorage.setItem(THEME_KEY, current); } catch { /* retain current session theme */ }
   }
   let savedTheme = "furnace";
   try { savedTheme = localStorage.getItem(THEME_KEY) || savedTheme; } catch { /* use default */ }
   setTheme(savedTheme);
-  byId("theme-button").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "github" ? "furnace" : "github"));
+  byId("theme-button").addEventListener("click", () => {
+    const index = themes.indexOf(document.documentElement.dataset.theme);
+    setTheme(themes[(index + 1) % themes.length]);
+  });
 
   function readCredentials() {
     try { return sessionStorage.getItem(SESSION_KEY) || ""; } catch { return ""; }
@@ -742,7 +749,7 @@
       : Number(battery?.discharge_power_w) > 0
         ? battery.discharge_power_w
         : null;
-    byId("live-battery").textContent = Number.isFinite(Number(battery?.charge_percent))
+    byId("live-battery").textContent = battery?.charge_percent != null && Number.isFinite(Number(battery.charge_percent))
       ? formatPercent(battery.charge_percent)
       : batteryState;
     byId("live-battery-extra").textContent = `${batteryState} · ${formatWatts(batteryPower)}`;
@@ -1786,11 +1793,13 @@
   }
 
   function formatPercent(value) {
+    if (value === null || value === undefined || value === "") return "—";
     const number = Number(value);
     return Number.isFinite(number) ? `${number.toFixed(1)}%` : "—";
   }
 
   function formatWatts(value) {
+    if (value === null || value === undefined || value === "") return "—";
     const number = Number(value);
     return Number.isFinite(number) ? `${number.toFixed(1)} W` : "—";
   }
