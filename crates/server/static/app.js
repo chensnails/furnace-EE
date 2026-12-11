@@ -2329,20 +2329,45 @@
         if (!values.some((v) => v != null)) {
           section.append(element("p", "muted small", "暂无数据")); container.append(section); return;
         }
-        const bars=element("div","network-stat-bars");
+        const chartScroll=element("div","network-stat-scroll");
         const max = title.includes("率") ? 100 : Math.max(1, ...values.filter((v) => v != null));
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svgNode = (name, attrs = {}, text = null) => {
+          const node = document.createElementNS(svgNS, name);
+          for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+          if (text !== null) node.textContent = text;
+          return node;
+        };
+        const chartWidth = Math.max(720, 64 + values.length * 100);
+        const svg = svgNode("svg", {viewBox:`0 0 ${chartWidth} 220`, width:chartWidth, height:220, role:"img", "aria-label":`${title}趋势图`});
+        for (let n=0; n<=4; n++) {
+          const y=28+n*35;
+          svg.append(svgNode("line", {x1:52,y1:y,x2:chartWidth-12,y2:y,class:"network-chart-grid"}));
+          svg.append(svgNode("text", {x:45,y:y+4,"text-anchor":"end",class:"network-chart-axis"}, format(max*(4-n)/4)));
+        }
+        let path = "";
+        let connected = false;
+        const points = [];
         values.forEach((v,i)=>{
           const time = new Date(start+(first+i)*width);
-          const bar=element("div","network-stat-bar");
-          bar.title=`${time.toLocaleString()} — ${new Date(Math.min(end,time.getTime()+width)).toLocaleString()} · ${v == null ? "无数据" : format(v)}`;
-          bar.append(element("span", "network-stat-value", v == null ? "—" : format(v)));
-          const track=element("div", "network-stat-track");
-          if(v!=null){const fill=element("i", ""); fill.style.height=`${Math.max(2,100*v/max)}%`; track.append(fill);}
-          bar.append(track, element("span", "network-stat-label", width < 86400000 ? time.toLocaleString([], {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : time.toLocaleDateString([], {month:"numeric",day:"numeric"})));
-          bars.append(bar);
+          const x=72+i*100;
+          const label=width < 86400000 ? time.toLocaleString([], {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : time.toLocaleDateString([], {month:"numeric",day:"numeric"});
+          svg.append(svgNode("text", {x,y:192,"text-anchor":"middle",class:"network-chart-axis"}, label));
+          if (v == null) { connected=false; return; }
+          const y=168-140*v/max;
+          path+=`${connected ? " L" : " M"}${x} ${y}`;
+          connected=true;
+          points.push({x,y,value:v,time});
         });
+        svg.append(svgNode("path", {d:path.trim(),class:"network-chart-line"}));
+        for (const point of points) {
+          const circle=svgNode("circle", {cx:point.x,cy:point.y,r:4,class:"network-chart-point"});
+          circle.append(svgNode("title", {}, `${point.time.toLocaleString()} — ${new Date(Math.min(end,point.time.getTime()+width)).toLocaleString()} · ${format(point.value)}`));
+          svg.append(circle,svgNode("text", {x:point.x,y:Math.max(14,point.y-10),"text-anchor":"middle",class:"network-chart-value"},format(point.value)));
+        }
+        chartScroll.append(svg);
         const intervalLabel = width < 3600000 ? `${width / 60000} 分钟` : width < 86400000 ? `${width / 3600000} 小时` : "1 天";
-        section.append(bars,element("p","muted small",`每柱 ${intervalLabel} · 图表上限 ${format(max)} · ${new Date(start+first*width).toLocaleString()} — ${new Date(end).toLocaleString()} · 每 30 秒自动刷新`));container.append(section);
+        section.append(chartScroll,element("p","muted small",`每点 ${intervalLabel} · ${new Date(start+first*width).toLocaleString()} — ${new Date(end).toLocaleString()} · 缺失数据时折线断开 · 每 30 秒自动刷新`));container.append(section);
       };
       const sum = (key) => visibleBins.reduce((total, bin) => total + bin[key], 0);
       const percentage = (value) => `${value.toFixed(1)}%`;

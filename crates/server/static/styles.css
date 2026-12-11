@@ -545,9 +545,11 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .network-stat-heading { display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin-bottom:12px; }
 .network-stat-chart h4 { margin:0; }
 .network-stat-summary { font-size:22px; font-variant-numeric:tabular-nums; color:var(--ink); }
-.network-stat-bars { display:flex; align-items:stretch; justify-content:flex-start; gap:4px; height:160px; overflow-x:auto; background:repeating-linear-gradient(to bottom, transparent 0, transparent 29px, var(--line-soft) 30px); }
-.network-stat-bar { flex:0 0 72px; min-width:0; display:flex; flex-direction:column; align-items:stretch; text-align:center; }
-.network-stat-value, .network-stat-label { color:var(--ink-soft); font-size:11px; white-space:nowrap; line-height:20px; }
-.network-stat-track { flex:1; min-height:0; display:flex; align-items:end; padding:0 8px; border-bottom:1px solid var(--line); }
-.network-stat-track i { display:block; width:100%; border-radius:4px 4px 0 0; background:linear-gradient(180deg,var(--ember-soft),var(--ember)); opacity:.85; }
+.network-stat-scroll { overflow-x:auto; }
+.network-stat-scroll svg { display:block; max-width:none; }
+.network-chart-grid { stroke:var(--line-soft); stroke-width:1; }
+.network-chart-axis { fill:var(--ink-soft); font-size:11px; font-variant-numeric:tabular-nums; }
+.network-chart-line { fill:none; stroke:var(--ember); stroke-width:2.5; stroke-linejoin:round; stroke-linecap:round; }
+.network-chart-point { fill:var(--ember); stroke:var(--inset); stroke-width:2; }
+.network-chart-value { fill:var(--ink); font-size:11px; font-variant-numeric:tabular-nums; }
 .network-stat-chart p { margin:8px 0 0; }
