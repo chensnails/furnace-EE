@@ -1073,7 +1073,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "furnace-app"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "bench",
  "chrono",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "furnace-cli"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "bench",
  "hwinfo",
@@ -1097,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "furnace-probe"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chrono",
  "furnace-protocol",
@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "furnace-protocol"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "hwinfo",
  "serde",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "furnace-server"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "axum",
  "base64 0.22.1",

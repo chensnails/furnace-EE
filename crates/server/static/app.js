@@ -2290,10 +2290,10 @@
     networkPeriod = button.dataset.networkPeriod;
     if (currentClientId) loadNetworkStats(currentClientId);
   }));
-  async function loadNetworkStats(id) {
+  async function loadNetworkStats(id, { silent = false } = {}) {
     const request = ++networkRequest;
     const message = byId("network-stats-message");
-    message.textContent = "正在读取统计…";
+    if (!silent) message.textContent = "正在读取统计…";
     try {
       const data = await api(`/api/clients/${encodeURIComponent(id)}/network-statistics/samples?period=${networkPeriod}`);
       if (request !== networkRequest || id !== currentClientId) return;
@@ -2313,19 +2313,39 @@
       for (const tick of data.ticks || []) { const time=Date.parse(tick); while(cursor<samples.length && samples[cursor].time<=time) last=samples[cursor++].time; const i=indexFor(tick); if(i>=0 && i<count && data.started_at && time>=Date.parse(data.started_at)) { bins[i].ticks++; if(time-last<=120000) bins[i].online++; } }
       for (const p of data.pings || []) { const i=indexFor(p.observed_at); if(i>=0 && i<count) { bins[i].pings++; if(p.success) bins[i].success++; } }
       const container=byId("network-stats-content"); clear(container);
+      const first = bins.findIndex((v) => v.ticks || v.traffic || v.pings);
+      const visibleBins = first < 0 ? [] : bins.slice(first);
       const chart=(title,values,format) => {
         const section=element("div","network-stat-chart"); section.append(element("h4","",title));
+        if (!values.some((v) => v != null)) {
+          section.append(element("p", "muted small", "暂无数据")); container.append(section); return;
+        }
         const bars=element("div","network-stat-bars");
         const max = title.includes("率") ? 100 : Math.max(1, ...values.filter((v) => v != null));
-        values.forEach((v,i)=>{ const bar=element("div","network-stat-bar"); bar.title=`${new Date(start+(i+1)*width).toLocaleString()} · ${v == null ? "无数据" : format(v)}`; if(v!=null){const fill=element("i","");fill.style.height=`${Math.max(2,100*v/max)}%`;bar.append(fill);} bars.append(bar); });
-        section.append(bars,element("p","muted small",`图表上限 ${format(max)} · ${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()} · 将鼠标放在图柱上查看数值`));container.append(section);
+        values.forEach((v,i)=>{
+          const time = new Date(start+(first+i)*width);
+          const bar=element("div","network-stat-bar");
+          bar.title=`${time.toLocaleString()} — ${new Date(time.getTime()+width).toLocaleString()} · ${v == null ? "无数据" : format(v)}`;
+          bar.append(element("span", "network-stat-value", v == null ? "—" : format(v)));
+          const track=element("div", "network-stat-track");
+          if(v!=null){const fill=element("i", ""); fill.style.height=`${Math.max(2,100*v/max)}%`; track.append(fill);}
+          bar.append(track, element("span", "network-stat-label", networkPeriod === "day" ? time.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : time.toLocaleDateString([], {month:"numeric",day:"numeric"})));
+          bars.append(bar);
+        });
+        section.append(bars,element("p","muted small",`图表上限 ${format(max)} · ${new Date(start+first*width).toLocaleString()} — ${new Date(end).toLocaleString()} · 每 30 秒自动刷新`));container.append(section);
       };
-      chart("设备在线率",bins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),(v)=>`${v.toFixed(1)}%`);
-      chart("下载流量（估算）",bins.map((v)=>v.traffic ? v.rx : null),formatBytes);
-      chart("上传流量（估算）",bins.map((v)=>v.traffic ? v.tx : null),formatBytes);
-      chart("服务器 Ping 连通率",bins.map((v)=>v.pings ? 100*v.success/v.pings : null),(v)=>`${v.toFixed(1)}%`);
+      chart("设备在线率",visibleBins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),(v)=>`${v.toFixed(1)}%`);
+      chart("下载流量（估算）",visibleBins.map((v)=>v.traffic ? v.rx : null),formatBytes);
+      chart("上传流量（估算）",visibleBins.map((v)=>v.traffic ? v.tx : null),formatBytes);
+      chart("服务器 Ping 连通率",visibleBins.map((v)=>v.pings ? 100*v.success/v.pings : null),(v)=>`${v.toFixed(1)}%`);
     } catch(error) { if(request===networkRequest && id===currentClientId) { message.textContent=error.message; byId("device-uptime-rate").textContent="总在线率：暂无数据"; } }
   }
+
+  setInterval(() => {
+    if (!document.hidden && !dashboardView.hidden && detailTab === "network" && currentClientId) {
+      void loadNetworkStats(currentClientId, { silent: true });
+    }
+  }, 30000);
 
   const probeDialog = byId("probe-dialog");
   let generatedProbe = null;
