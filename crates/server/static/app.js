@@ -2302,9 +2302,15 @@
       byId("network-stats-start").textContent = data.started_at ? `统计始于 ${formatTime(data.started_at)}` : "尚未开始统计";
       message.textContent = data.started_at ? "在线率仅包含有监测记录的时段；Ping 失败可能是设备或防火墙禁用了 ICMP。" : "统计从新版上线后开始积累，暂无历史数据。";
       const days = networkPeriod === "day" ? 1 : networkPeriod === "week" ? 7 : 30;
-      const count = networkPeriod === "day" ? 24 : days;
-      const width = days * 86400000 / count;
-      const end = Date.now(); const start = end - days * 86400000;
+      const end = Date.now();
+      const rangeStart = end - days * 86400000;
+      const startedAt = Date.parse(data.started_at);
+      const observedStart = Number.isFinite(startedAt) ? Math.max(rangeStart, Math.min(startedAt, end)) : end;
+      // Use finer buckets while history is short; widen them as history grows.
+      const intervals = [60000, 300000, 900000, 3600000, 21600000, 43200000, 86400000];
+      const width = intervals.find((interval) => (end - observedStart) / interval <= 48) || 86400000;
+      const start = Math.floor(observedStart / width) * width;
+      const count = Math.max(1, Math.ceil((end - start) / width));
       const bins = Array.from({length:count}, () => ({ticks:0,online:0,rx:0,tx:0,traffic:0,pings:0,success:0}));
       const indexFor = (stamp) => Math.floor((Date.parse(stamp) - start) / width);
       const samples = (data.samples || []).map((s) => ({...s,time:Date.parse(s.observed_at)})).filter((s)=>Number.isFinite(s.time)).sort((a,b)=>a.time-b.time);
@@ -2328,14 +2334,15 @@
         values.forEach((v,i)=>{
           const time = new Date(start+(first+i)*width);
           const bar=element("div","network-stat-bar");
-          bar.title=`${time.toLocaleString()} — ${new Date(time.getTime()+width).toLocaleString()} · ${v == null ? "无数据" : format(v)}`;
+          bar.title=`${time.toLocaleString()} — ${new Date(Math.min(end,time.getTime()+width)).toLocaleString()} · ${v == null ? "无数据" : format(v)}`;
           bar.append(element("span", "network-stat-value", v == null ? "—" : format(v)));
           const track=element("div", "network-stat-track");
           if(v!=null){const fill=element("i", ""); fill.style.height=`${Math.max(2,100*v/max)}%`; track.append(fill);}
-          bar.append(track, element("span", "network-stat-label", networkPeriod === "day" ? time.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : time.toLocaleDateString([], {month:"numeric",day:"numeric"})));
+          bar.append(track, element("span", "network-stat-label", width < 86400000 ? time.toLocaleString([], {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : time.toLocaleDateString([], {month:"numeric",day:"numeric"})));
           bars.append(bar);
         });
-        section.append(bars,element("p","muted small",`图表上限 ${format(max)} · ${new Date(start+first*width).toLocaleString()} — ${new Date(end).toLocaleString()} · 每 30 秒自动刷新`));container.append(section);
+        const intervalLabel = width < 3600000 ? `${width / 60000} 分钟` : width < 86400000 ? `${width / 3600000} 小时` : "1 天";
+        section.append(bars,element("p","muted small",`每柱 ${intervalLabel} · 图表上限 ${format(max)} · ${new Date(start+first*width).toLocaleString()} — ${new Date(end).toLocaleString()} · 每 30 秒自动刷新`));container.append(section);
       };
       const sum = (key) => visibleBins.reduce((total, bin) => total + bin[key], 0);
       const percentage = (value) => `${value.toFixed(1)}%`;
