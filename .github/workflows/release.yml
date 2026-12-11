@@ -129,7 +129,19 @@ jobs:
         run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: 构建agnet
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked -p furnace-probe --target ${{ matrix.target }}
+      - name: 检查运行库依赖
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $dumpbin) { throw '未找到 dumpbin，无法验证 agnet 运行库依赖。' }
+          $imports = & $dumpbin.FullName /dependents "target/${{ matrix.target }}/release/furnace-probe.exe" | Out-String
+          if ($LASTEXITCODE -ne 0) { throw '无法检查 agnet 的 DLL 依赖。' }
+          if ($imports -match '(?im)^\s*(VCRUNTIME\d*|MSVCP\d*|ucrtbase|api-ms-win-crt-[\w-]+)\.dll\s*$') { throw "agnet 仍依赖动态 VC 运行库：$imports" }
       - name: 整理agnet
         shell: pwsh
         run: |
