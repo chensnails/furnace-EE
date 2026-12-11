@@ -245,6 +245,29 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         created_at TEXT NOT NULL, UNIQUE(left_id,right_id), CHECK(left_id < right_id)
     );",
     )?;
+    // Long-term observations are separate from the capped detailed telemetry history.
+    // Each record identifies its source so a manual identity merge can be undone safely.
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS network_statistics_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        origin_client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        observed_at TEXT NOT NULL,
+        received_bytes INTEGER,
+        sent_bytes INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_network_statistics_origin_time
+        ON network_statistics_samples(origin_client_id, observed_at);",
+    )?;
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS statistics_monitor_ticks (
+        observed_at TEXT PRIMARY KEY
+    );
+    CREATE TABLE IF NOT EXISTS statistics_ping (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        observed_at TEXT NOT NULL, address TEXT NOT NULL, success INTEGER NOT NULL,
+        latency_ms REAL
+    );
+    CREATE INDEX IF NOT EXISTS idx_statistics_ping_client_time ON statistics_ping(client_id,observed_at);")?;
     recompute_changes(connection)?;
     Ok(())
 }
@@ -1248,6 +1271,46 @@ pub fn ingest_telemetry(
             payload_json = excluded.payload_json",
         params![payload.client_id, now, payload_json],
     )?;
+    // Use the unmerged source identity; empty network data means unknown, not zero traffic.
+    // A rate is integrated only over the actual interval between reports, capped at two
+    // sampling intervals to avoid inventing traffic during a network outage.
+    let previous_time: Option<String> = transaction.query_row(
+        "SELECT observed_at FROM network_statistics_samples WHERE origin_client_id=?1 ORDER BY observed_at DESC,id DESC LIMIT 1",
+        params![origin], |row| row.get(0),
+    ).optional()?;
+    let elapsed = previous_time
+        .as_deref()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .and_then(|then| {
+            chrono::DateTime::parse_from_rfc3339(&now)
+                .ok()
+                .map(|current| (current - then).num_seconds())
+        })
+        .filter(|seconds| {
+            *seconds > 0
+                && *seconds
+                    <= i64::from(payload.sampling_interval_seconds.unwrap_or(30)).saturating_mul(2)
+        });
+    let traffic = elapsed
+        .filter(|_| !payload.network.is_empty())
+        .map(|seconds| {
+            let sum = |recv: bool| -> i64 {
+                payload
+                    .network
+                    .iter()
+                    .fold(0u64, |total, item| {
+                        total.saturating_add(if recv {
+                            item.receive_bytes_per_second
+                        } else {
+                            item.send_bytes_per_second
+                        })
+                    })
+                    .saturating_mul(seconds as u64)
+                    .min(i64::MAX as u64) as i64
+            };
+            (sum(true), sum(false))
+        });
+    transaction.execute("INSERT INTO network_statistics_samples(origin_client_id,observed_at,received_bytes,sent_bytes) VALUES(?1,?2,?3,?4)", params![origin,now,traffic.map(|v|v.0),traffic.map(|v|v.1)])?;
     // IP 会被 DHCP 回收后分给别的机器，这里只保留每台设备最新一次采样里的地址
     save_addresses(
         &transaction,
@@ -1265,6 +1328,93 @@ pub fn ingest_telemetry(
     Ok(TelemetryResponse {
         accepted: true,
         received_at: now,
+    })
+}
+
+/// A bounded stream of long-term samples for the canonical device and its merged origins.
+/// Missing traffic is retained as NULL so callers cannot mistake unknown data for zero.
+#[derive(Debug, Serialize)]
+pub struct NetworkStatisticSample {
+    pub observed_at: String,
+    pub origin_client_id: String,
+    pub received_bytes: Option<i64>,
+    pub sent_bytes: Option<i64>,
+}
+
+pub fn network_statistic_samples(
+    connection: &Connection,
+    client_id: &str,
+    since: &str,
+) -> Result<Vec<NetworkStatisticSample>, ApiError> {
+    if find_client(connection, client_id)?.is_none() {
+        return Err(ApiError::not_found("设备"));
+    }
+    chrono::DateTime::parse_from_rfc3339(since)
+        .map_err(|_| ApiError::bad_request("起始时间无效"))?;
+    let mut stmt = connection.prepare(
+        "SELECT s.observed_at,s.origin_client_id,s.received_bytes,s.sent_bytes
+         FROM network_statistics_samples s LEFT JOIN client_aliases a ON a.alias=s.origin_client_id
+         WHERE COALESCE(a.client_id,s.origin_client_id)=?1 AND s.observed_at>=?2
+         ORDER BY s.observed_at ASC,s.id ASC LIMIT 100001",
+    )?;
+    let result = stmt
+        .query_map(params![client_id, since], |r| {
+            Ok(NetworkStatisticSample {
+                observed_at: r.get(0)?,
+                origin_client_id: r.get(1)?,
+                received_bytes: r.get(2)?,
+                sent_bytes: r.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if result.len() > 100000 {
+        return Err(ApiError::bad_request("统计数据过多，请缩短时间范围"));
+    }
+    Ok(result)
+}
+
+#[derive(Serialize)]
+pub struct PingObservation {
+    pub observed_at: String,
+    pub address: String,
+    pub success: bool,
+    pub latency_ms: Option<f64>,
+}
+#[derive(Serialize)]
+pub struct NetworkStatistics {
+    pub total_ticks: i64,
+    pub online_ticks: i64,
+    pub samples: Vec<NetworkStatisticSample>,
+    pub ticks: Vec<String>,
+    pub pings: Vec<PingObservation>,
+    pub started_at: Option<String>,
+}
+pub fn network_statistics(
+    connection: &Connection,
+    id: &str,
+    since: &str,
+) -> Result<NetworkStatistics, ApiError> {
+    let samples = network_statistic_samples(connection, id, since)?;
+    let started_at:Option<String>=connection.query_row("SELECT MIN(observed_at) FROM network_statistics_samples s LEFT JOIN client_aliases a ON a.alias=s.origin_client_id WHERE COALESCE(a.client_id,s.origin_client_id)=?1",params![id],|r|r.get(0))?;
+    let ticks=connection.prepare("SELECT observed_at FROM statistics_monitor_ticks WHERE observed_at>=?1 ORDER BY observed_at")?.query_map(params![since],|r|r.get(0))?.collect::<Result<Vec<_>,_>>()?;
+    let pings=connection.prepare("SELECT observed_at,address,success,latency_ms FROM statistics_ping WHERE client_id=?1 AND observed_at>=?2 ORDER BY observed_at")?.query_map(params![id,since],|r|Ok(PingObservation{observed_at:r.get(0)?,address:r.get(1)?,success:r.get(2)?,latency_ms:r.get(3)?}))?.collect::<Result<Vec<_>,_>>()?;
+    let (total_ticks,online_ticks):(i64,i64)=connection.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN EXISTS (
+            SELECT 1 FROM network_statistics_samples s
+            WHERE s.origin_client_id IN (SELECT alias FROM client_aliases WHERE client_id=?1 UNION SELECT ?1)
+              AND s.observed_at<=t.observed_at
+              AND s.observed_at>=strftime('%Y-%m-%dT%H:%M:%fZ',julianday(t.observed_at)-120.0/86400.0)
+         ) THEN 1 ELSE 0 END),0)
+         FROM statistics_monitor_ticks t
+         WHERE t.observed_at >= (SELECT MIN(s.observed_at) FROM network_statistics_samples s WHERE s.origin_client_id IN (SELECT alias FROM client_aliases WHERE client_id=?1 UNION SELECT ?1))",
+         params![id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    Ok(NetworkStatistics {
+        total_ticks,
+        online_ticks,
+        samples,
+        ticks,
+        pings,
+        started_at,
     })
 }
 
@@ -1634,6 +1784,101 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let connection = open(&directory.path().join("test.db")).unwrap();
         (directory, connection)
+    }
+
+    #[test]
+    fn statistics_keep_unknown_traffic_separate_from_zero() {
+        let (_directory, mut db) = test_database();
+        let payload = TelemetryPayload {
+            schema_version: TELEMETRY_SCHEMA_VERSION,
+            client_id: "statistics-device".into(),
+            agent_version: "1.0.12".into(),
+            collected_at: chrono::Utc::now().to_rfc3339(),
+            ..Default::default()
+        };
+        ingest_telemetry(&mut db, payload).unwrap();
+        let (source, received, sent): (String, Option<i64>, Option<i64>) = db
+            .query_row(
+                "SELECT origin_client_id,received_bytes,sent_bytes FROM network_statistics_samples",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(source, "statistics-device");
+        assert_eq!((received, sent), (None, None));
+    }
+
+    #[test]
+    fn uptime_counts_only_observed_server_ticks_after_first_sample() {
+        let (_directory, mut db) = test_database();
+        upload(&mut db, payload("uptime-device", "host", "board-one")).unwrap();
+        db.execute("INSERT INTO network_statistics_samples(origin_client_id,observed_at) VALUES('uptime-device','2026-01-01T00:01:00.000Z')",[]).unwrap();
+        for tick in [
+            "2026-01-01T00:00:00.000Z",
+            "2026-01-01T00:01:30.000Z",
+            "2026-01-01T00:04:00.000Z",
+        ] {
+            db.execute(
+                "INSERT INTO statistics_monitor_ticks(observed_at) VALUES(?1)",
+                params![tick],
+            )
+            .unwrap();
+        }
+        let stats = network_statistics(&db, "uptime-device", "2026-01-01T00:00:00.000Z").unwrap();
+        assert_eq!((stats.total_ticks, stats.online_ticks), (2, 1));
+        assert_eq!(
+            stats.started_at.as_deref(),
+            Some("2026-01-01T00:01:00.000Z")
+        );
+    }
+
+    #[test]
+    fn statistics_follow_identity_merge_and_undo() {
+        let (_directory, mut db) = test_database();
+        let first = payload("statistics-a", "first", "BOARD-FIRST-123");
+        let second = payload("statistics-b", "second", "BOARD-SECOND-456");
+        upload(&mut db, first).unwrap();
+        upload(&mut db, second).unwrap();
+        for id in ["statistics-a", "statistics-b"] {
+            ingest_telemetry(
+                &mut db,
+                TelemetryPayload {
+                    schema_version: TELEMETRY_SCHEMA_VERSION,
+                    client_id: id.into(),
+                    agent_version: "1.0.12".into(),
+                    collected_at: chrono::Utc::now().to_rfc3339(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let since = "2020-01-01T00:00:00.000Z";
+        assert_eq!(
+            network_statistic_samples(&db, "statistics-a", since)
+                .unwrap()
+                .len(),
+            1
+        );
+        let merge = merge_identity(&mut db, "statistics-b", "statistics-a").unwrap();
+        assert_eq!(
+            network_statistic_samples(&db, "statistics-a", since)
+                .unwrap()
+                .len(),
+            2
+        );
+        undo_identity_merge(&mut db, merge).unwrap();
+        assert_eq!(
+            network_statistic_samples(&db, "statistics-a", since)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            network_statistic_samples(&db, "statistics-b", since)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

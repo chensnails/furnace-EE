@@ -13,7 +13,7 @@ RUN cargo build --locked --release -p furnace-server
 FROM debian:bookworm-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 \
+    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 iputils-ping \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home furnace \
     && mkdir -p /data \

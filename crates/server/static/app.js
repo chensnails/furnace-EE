@@ -74,9 +74,10 @@
   let detailTab = "live";
 
   function selectDetailTab(name, focus = false) {
-    if (!["live", "hardware", "serials", "parts", "history"].includes(name)) return;
+    if (!["live", "hardware", "serials", "parts", "network", "history"].includes(name)) return;
     detailTab = name;
-    for (const tab of ["live", "hardware", "serials", "parts", "history"]) {
+    if (name === "network" && currentClientId) loadNetworkStats(currentClientId);
+    for (const tab of ["live", "hardware", "serials", "parts", "network", "history"]) {
       const selected = tab === name;
       const button = byId(`detail-tab-${tab}`);
       button.setAttribute("aria-selected", String(selected));
@@ -599,6 +600,7 @@
       const data = await api(`/api/clients/${encodeURIComponent(id)}`);
       if (requestId !== detailsRequest || currentClientId !== id) return;
       renderDetails(data);
+      loadNetworkStats(id);
       await Promise.all([loadTelemetry(id), loadHardware(id)]);
     } catch (error) {
       if (error instanceof AuthError || requestId !== detailsRequest) return;
@@ -2282,6 +2284,49 @@
   }
 
 
+  let networkPeriod = "day";
+  let networkRequest = 0;
+  document.querySelectorAll("[data-network-period]").forEach((button) => button.addEventListener("click", () => {
+    networkPeriod = button.dataset.networkPeriod;
+    if (currentClientId) loadNetworkStats(currentClientId);
+  }));
+  async function loadNetworkStats(id) {
+    const request = ++networkRequest;
+    const message = byId("network-stats-message");
+    message.textContent = "正在读取统计…";
+    try {
+      const data = await api(`/api/clients/${encodeURIComponent(id)}/network-statistics/samples?period=${networkPeriod}`);
+      if (request !== networkRequest || id !== currentClientId) return;
+      const total = Number(data.total_ticks) || 0;
+      byId("device-uptime-rate").textContent = `总在线率：${total ? (100 * data.online_ticks / total).toFixed(1) + "%" : "暂无数据"}`;
+      byId("network-stats-start").textContent = data.started_at ? `统计始于 ${formatTime(data.started_at)}` : "尚未开始统计";
+      message.textContent = data.started_at ? "在线率仅包含有监测记录的时段；Ping 失败可能是设备或防火墙禁用了 ICMP。" : "统计从新版上线后开始积累，暂无历史数据。";
+      const days = networkPeriod === "day" ? 1 : networkPeriod === "week" ? 7 : 30;
+      const count = networkPeriod === "day" ? 24 : days;
+      const width = days * 86400000 / count;
+      const end = Date.now(); const start = end - days * 86400000;
+      const bins = Array.from({length:count}, () => ({ticks:0,online:0,rx:0,tx:0,traffic:0,pings:0,success:0}));
+      const indexFor = (stamp) => Math.floor((Date.parse(stamp) - start) / width);
+      const samples = (data.samples || []).map((s) => ({...s,time:Date.parse(s.observed_at)})).filter((s)=>Number.isFinite(s.time)).sort((a,b)=>a.time-b.time);
+      for (const sample of samples) { const i=indexFor(sample.observed_at); if (i>=0 && i<count && sample.received_bytes != null && sample.sent_bytes != null) { bins[i].rx+=Number(sample.received_bytes); bins[i].tx+=Number(sample.sent_bytes); bins[i].traffic++; } }
+      let cursor=0, last=-Infinity;
+      for (const tick of data.ticks || []) { const time=Date.parse(tick); while(cursor<samples.length && samples[cursor].time<=time) last=samples[cursor++].time; const i=indexFor(tick); if(i>=0 && i<count && data.started_at && time>=Date.parse(data.started_at)) { bins[i].ticks++; if(time-last<=120000) bins[i].online++; } }
+      for (const p of data.pings || []) { const i=indexFor(p.observed_at); if(i>=0 && i<count) { bins[i].pings++; if(p.success) bins[i].success++; } }
+      const container=byId("network-stats-content"); clear(container);
+      const chart=(title,values,format) => {
+        const section=element("div","network-stat-chart"); section.append(element("h4","",title));
+        const bars=element("div","network-stat-bars");
+        const max=Math.max(1,...values.filter((v)=>v!=null));
+        values.forEach((v,i)=>{ const bar=element("div","network-stat-bar"); bar.title=`${new Date(start+(i+1)*width).toLocaleString()} · ${v == null ? "无数据" : format(v)}`; if(v!=null){const fill=element("i","");fill.style.height=`${Math.max(2,100*v/max)}%`;bar.append(fill);} bars.append(bar); });
+        section.append(bars,element("p","muted small",`${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()} · 将鼠标放在图柱上查看数值`));container.append(section);
+      };
+      chart("设备在线率",bins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),(v)=>`${v.toFixed(1)}%`);
+      chart("下载流量（估算）",bins.map((v)=>v.traffic ? v.rx : null),formatBytes);
+      chart("上传流量（估算）",bins.map((v)=>v.traffic ? v.tx : null),formatBytes);
+      chart("服务器 Ping 连通率",bins.map((v)=>v.pings ? 100*v.success/v.pings : null),(v)=>`${v.toFixed(1)}%`);
+    } catch(error) { if(request===networkRequest && id===currentClientId) { message.textContent=error.message; byId("device-uptime-rate").textContent="总在线率：暂无数据"; } }
+  }
+
   const probeDialog = byId("probe-dialog");
   let generatedProbe = null;
   let selectedProbeKey = null;
@@ -2387,13 +2432,13 @@
   }
   byId("attention-offline").addEventListener("click", () => applyAttentionFilter("offline", "all"));
   byId("attention-changed").addEventListener("click", () => applyAttentionFilter("all", "changed"));
-  for (const [index, tab] of ["live", "hardware", "serials", "parts", "history"].entries()) {
+  for (const [index, tab] of ["live", "hardware", "serials", "parts", "network", "history"].entries()) {
     const button = byId(`detail-tab-${tab}`);
     button.addEventListener("click", () => selectDetailTab(tab));
     button.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
       event.preventDefault();
-      const tabs = ["live", "hardware", "serials", "parts", "history"];
+      const tabs = ["live", "hardware", "serials", "parts", "network", "history"];
       selectDetailTab(tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length], true);
     });
   }

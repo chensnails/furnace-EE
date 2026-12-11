@@ -540,3 +540,10 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
   :root[data-theme="glass"] .panel, :root[data-theme="glass"] .metric, :root[data-theme="glass"] .json-dialog { background: #26343c; backdrop-filter: none; }
   :root[data-theme="glass"] .topbar { background: #1a252d; backdrop-filter: none; }
 }
+
+.network-stat-chart { margin-top: 20px; padding: 16px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--inset); }
+.network-stat-chart h4 { margin: 0 0 12px; }
+.network-stat-bars { display:flex; align-items:end; gap:4px; height:120px; border-bottom:1px solid var(--line); }
+.network-stat-bar { flex:1; height:100%; display:flex; align-items:end; min-width:0; }
+.network-stat-bar i { width:100%; border-radius:4px 4px 0 0; background:linear-gradient(180deg,var(--ember-soft),var(--ember)); opacity:.85; }
+.network-stat-chart p { margin:8px 0 0; }

@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod error;
 mod identity;
+mod monitor;
 mod update;
 
 use api::{AppState, router};
@@ -55,6 +56,7 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
         )
     })?;
     let state = AppState::new(connection, loaded.token_hash(), loaded.admin_hash());
+    monitor::start(state.clone());
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await

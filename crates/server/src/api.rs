@@ -69,6 +69,11 @@ struct HistoryQuery {
 }
 
 #[derive(Deserialize)]
+struct StatisticsQuery {
+    period: String,
+}
+
+#[derive(Deserialize)]
 struct SearchQuery {
     q: String,
 }
@@ -224,6 +229,10 @@ pub fn router(state: AppState) -> Router {
         .route("/search", get(search))
         .route("/clients/{id}", get(client))
         .route("/clients/{id}/telemetry", get(telemetry_history))
+        .route(
+            "/clients/{id}/network-statistics/samples",
+            get(network_statistics_samples),
+        )
         .route("/clients/{id}/changes", get(client_changes))
         .route("/snapshots/{id}", get(snapshot))
         .route("/compare", get(compare))
@@ -968,6 +977,25 @@ async fn ingest_telemetry(
         })
         .await?;
     Ok(Json(response))
+}
+
+async fn network_statistics_samples(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<String>,
+    JsonQuery(query): JsonQuery<StatisticsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let days = match query.period.as_str() {
+        "day" => 1,
+        "week" => 7,
+        "month" => 30,
+        _ => return Err(ApiError::bad_request("invalid period")),
+    };
+    let since = (chrono::Utc::now() - chrono::Duration::days(days))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let stats = state
+        .with_database(move |db| db::network_statistics(db, &id, &since))
+        .await?;
+    Ok(Json(json!(stats)))
 }
 
 async fn telemetry_history(

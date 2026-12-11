@@ -131,11 +131,13 @@
               </div>
             </div>
             <dl id="device-meta" class="device-meta"></dl>
+            <p id="device-uptime-rate" class="muted small">总在线率：统计中…</p>
             <div class="detail-tabs" role="tablist" aria-label="设备详情分类">
               <button id="detail-tab-live" type="button" role="tab" aria-selected="true" aria-controls="detail-page-live" tabindex="0">实时状态</button>
               <button id="detail-tab-hardware" type="button" role="tab" aria-selected="false" aria-controls="detail-page-hardware" tabindex="-1">硬件配置</button>
               <button id="detail-tab-serials" type="button" role="tab" aria-selected="false" aria-controls="detail-page-serials" tabindex="-1">序列号</button>
               <button id="detail-tab-parts" type="button" role="tab" aria-selected="false" aria-controls="detail-page-parts" tabindex="-1">零部件更换</button>
+              <button id="detail-tab-network" type="button" role="tab" aria-selected="false" aria-controls="detail-page-network" tabindex="-1">网络统计</button>
               <button id="detail-tab-history" type="button" role="tab" aria-selected="false" aria-controls="detail-page-history" tabindex="-1">历史快照</button>
             </div>
             <section id="detail-page-live" class="telemetry-section" role="tabpanel" aria-labelledby="detail-tab-live">
@@ -200,6 +202,13 @@
               <p class="hw-serial-note small">序列号属于敏感设备数据，请仅在受信任的内网查看与传递。</p>
               <div id="serials-content" aria-live="polite"><p class="muted small">正在读取序列号…</p></div>
               <div id="serials-errors" class="hw-errors" hidden></div>
+            </section>
+            <section id="detail-page-network" class="hardware-section" role="tabpanel" aria-labelledby="detail-tab-network" hidden>
+              <div class="section-title"><h3>网络统计</h3><span id="network-stats-start" class="badge">—</span></div>
+              <p class="muted small">在线率按服务端监测时段与最近两分钟内的上报计算；服务端未运行的时段不计入。流量为上报速率估算，缺失的数据不计入。Ping 使用最近 24 小时内上报的私有 IPv4 地址，最多监测 512 台；地址变化可能影响结果。</p>
+              <div class="identity-links"><button class="ghost compact" type="button" data-network-period="day">天</button><button class="ghost compact" type="button" data-network-period="week">周</button><button class="ghost compact" type="button" data-network-period="month">月</button></div>
+              <p id="network-stats-message" class="muted small" role="status">正在读取…</p>
+              <div id="network-stats-content"></div>
             </section>
             <section id="detail-page-history" role="tabpanel" aria-labelledby="detail-tab-history" hidden>
             <div class="timeline-heading"><h3>版本时间线</h3><button id="compare-button" class="primary compact" type="button" disabled>比较所选版本</button></div>
