@@ -2375,14 +2375,53 @@
       chart("设备在线率",visibleBins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),percentage,sum("ticks") ? 100*sum("online")/sum("ticks") : null);
       chart("下载流量（估算）",visibleBins.map((v)=>v.traffic ? v.rx : null),formatBytes,sum("traffic") ? sum("rx") : null);
       chart("上传流量（估算）",visibleBins.map((v)=>v.traffic ? v.tx : null),formatBytes,sum("traffic") ? sum("tx") : null);
-      for (const [key, title] of [["server", "agnet → 服务器 Ping 连通率"], ["gateway", "agnet → 默认网关 Ping 连通率"], ["internet", "agnet → news.qq.com Ping 连通率"]]) {
+      const pingSeries = [];
+      for (const [key, title, color] of [["server", "服务器", "#72c8ff"], ["gateway", "默认网关", "#78dba9"], ["internet", "news.qq.com", "#ffbd70"]]) {
         const total = visibleBins.reduce((n, bin) => n + bin[key].total, 0);
         const success = visibleBins.reduce((n, bin) => n + bin[key].success, 0);
-        chart(title, visibleBins.map((bin) => bin[key].total ? 100 * bin[key].success / bin[key].total : null), percentage, total ? 100 * success / total : null);
         const measured = visibleBins.reduce((n, bin) => n + bin[key].measured, 0);
         const latency = visibleBins.reduce((n, bin) => n + bin[key].latency, 0);
-        chart(title.replace("连通率", "平均延迟"), visibleBins.map((bin) => bin[key].measured ? bin[key].latency / bin[key].measured : null), (value) => `${value.toFixed(1)} ms`, measured ? latency / measured : null);
+        pingSeries.push({key,title,color, rate:total ? 100*success/total : null, latency:measured ? latency/measured : null});
       }
+      const pingSection=element("div", "network-stat-chart");
+      pingSection.append(element("h4", "", "agnet Ping 连通性与延迟"));
+      const legend=element("div", "ping-chart-legend");
+      for (const series of pingSeries) {
+        const item=element("div", "ping-chart-legend-item");
+        const dot=element("span", "ping-chart-dot"); dot.style.backgroundColor=series.color;
+        item.append(dot, element("strong", "", series.title), element("span", "", `连通率 ${series.rate == null ? "—" : percentage(series.rate)} · 平均延迟 ${series.latency == null ? "—" : series.latency.toFixed(1) + " ms"}`));
+        legend.append(item);
+      }
+      pingSection.append(legend);
+      if (!pingSeries.some((series) => series.rate != null)) {
+        pingSection.append(element("p", "muted small", "暂无 agnet Ping 数据；设备更新后开始采集。"));
+      } else {
+        const ns="http://www.w3.org/2000/svg";
+        const node=(name,attrs={},text=null)=>{const el=document.createElementNS(ns,name); for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,String(v)); if(text!==null) el.textContent=text; return el;};
+        const chartWidth=Math.max(720,120+visibleBins.length*100);
+        const svg=node("svg",{viewBox:`0 0 ${chartWidth} 220`,width:chartWidth,height:220,role:"img","aria-label":"服务器、默认网关与 news.qq.com 的 Ping 连通率及延迟"});
+        const latencyMax=Math.max(1,...visibleBins.flatMap((bin)=>pingSeries.map(({key})=>bin[key].measured ? bin[key].latency/bin[key].measured : 0)));
+        for(let n=0;n<=4;n++) {
+          const y=28+n*35;
+          svg.append(node("line",{x1:52,y1:y,x2:chartWidth-58,y2:y,class:"network-chart-grid"}),node("text",{x:45,y:y+4,"text-anchor":"end",class:"network-chart-axis"},`${100-n*25}%`),node("text",{x:chartWidth-50,y:y+4,class:"network-chart-axis"},`${(latencyMax*(4-n)/4).toFixed(1)} ms`));
+        }
+        visibleBins.forEach((_,i)=>{const time=new Date(start+(first+i)*width);const label=width<86400000?time.toLocaleString([],{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):time.toLocaleDateString([],{month:"numeric",day:"numeric"});svg.append(node("text",{x:72+i*100,y:192,"text-anchor":"middle",class:"network-chart-axis"},label));});
+        for(const series of pingSeries) for(const metric of ["rate","latency"]) {
+          let path="",connected=false;const points=[];
+          visibleBins.forEach((bin,i)=>{
+            const v=bin[series.key];const value=metric==="rate"?(v.total?100*v.success/v.total:null):(v.measured?v.latency/v.measured:null);
+            if(value==null){connected=false;return;}
+            const x=72+i*100,y=168-140*value/(metric==="rate"?100:latencyMax);
+            path+=`${connected?" L":" M"}${x} ${y}`;connected=true;points.push({x,y,value,i});
+          });
+          svg.append(node("path",{d:path.trim(),class:"network-chart-line",stroke:series.color,style:`stroke:${series.color}`, ...(metric==="latency"?{"stroke-dasharray":"5 4"}:{})}));
+          for(const point of points){const circle=node("circle",{cx:point.x,cy:point.y,r:metric==="rate"?4:3,fill:series.color,stroke:"var(--inset)","stroke-width":2});const time=new Date(start+(first+point.i)*width);circle.append(node("title",{},`${series.title} · ${time.toLocaleString()} · ${metric==="rate"?"连通率 "+percentage(point.value):"平均延迟 "+point.value.toFixed(1)+" ms"}`));svg.append(circle);}
+        }
+        const scroll=element("div","network-stat-scroll");scroll.append(svg);pingSection.append(scroll);
+      }
+      const pingInterval=width<3600000?`${width/60000} 分钟`:width<86400000?`${width/3600000} 小时`:"1 天";
+      pingSection.append(element("p","muted small",`实线：连通率（左轴） · 虚线：平均延迟（右轴） · 每点 ${pingInterval} · 数据缺失时折线断开 · 每 30 秒刷新`));
+      container.append(pingSection);
     } catch(error) { if(request===networkRequest && id===currentClientId) { message.textContent=error.message; byId("device-uptime-rate").textContent="总在线率：暂无数据"; } }
   }
 
