@@ -2300,7 +2300,7 @@
       const total = Number(data.total_ticks) || 0;
       byId("device-uptime-rate").textContent = `总在线率：${total ? (100 * data.online_ticks / total).toFixed(1) + "%" : "暂无数据"}`;
       byId("network-stats-start").textContent = data.started_at ? `统计始于 ${formatTime(data.started_at)}` : "尚未开始统计";
-      message.textContent = data.started_at ? "在线率仅包含有监测记录的时段；Ping 失败可能是设备或防火墙禁用了 ICMP。" : "统计从新版上线后开始积累，暂无历史数据。";
+      message.textContent = data.started_at ? "在线率仅包含有监测记录的时段；Ping 检测由 agnet 发起，未采集的数据不计入。" : "统计从新版上线后开始积累，暂无历史数据。";
       const days = networkPeriod === "day" ? 1 : networkPeriod === "week" ? 7 : 30;
       const end = Date.now();
       const rangeStart = end - days * 86400000;
@@ -2311,15 +2311,16 @@
       const width = intervals.find((interval) => (end - observedStart) / interval <= 48) || 86400000;
       const start = Math.floor(observedStart / width) * width;
       const count = Math.max(1, Math.ceil((end - start) / width));
-      const bins = Array.from({length:count}, () => ({ticks:0,online:0,rx:0,tx:0,traffic:0,pings:0,success:0}));
+      const pingBin = () => ({total:0,success:0,latency:0,measured:0});
+      const bins = Array.from({length:count}, () => ({ticks:0,online:0,rx:0,tx:0,traffic:0,server:pingBin(),gateway:pingBin(),internet:pingBin()}));
       const indexFor = (stamp) => Math.floor((Date.parse(stamp) - start) / width);
       const samples = (data.samples || []).map((s) => ({...s,time:Date.parse(s.observed_at)})).filter((s)=>Number.isFinite(s.time)).sort((a,b)=>a.time-b.time);
       for (const sample of samples) { const i=indexFor(sample.observed_at); if (i>=0 && i<count && sample.received_bytes != null && sample.sent_bytes != null) { bins[i].rx+=Number(sample.received_bytes); bins[i].tx+=Number(sample.sent_bytes); bins[i].traffic++; } }
       let cursor=0, last=-Infinity;
       for (const tick of data.ticks || []) { const time=Date.parse(tick); while(cursor<samples.length && samples[cursor].time<=time) last=samples[cursor++].time; const i=indexFor(tick); if(i>=0 && i<count && data.started_at && time>=Date.parse(data.started_at)) { bins[i].ticks++; if(time-last<=120000) bins[i].online++; } }
-      for (const p of data.pings || []) { const i=indexFor(p.observed_at); if(i>=0 && i<count) { bins[i].pings++; if(p.success) bins[i].success++; } }
+      for (const p of data.pings || []) { const i=indexFor(p.observed_at); if(i>=0 && i<count && ["server","gateway","internet"].includes(p.target)) { const item=bins[i][p.target]; item.total++; if(p.success) item.success++; if(p.success && p.latency_ms != null && Number.isFinite(p.latency_ms)) { item.latency += p.latency_ms; item.measured++; } } }
       const container=byId("network-stats-content"); clear(container);
-      const first = bins.findIndex((v) => v.ticks || v.traffic || v.pings);
+      const first = bins.findIndex((v) => v.ticks || v.traffic || v.server.total || v.gateway.total || v.internet.total);
       const visibleBins = first < 0 ? [] : bins.slice(first);
       const chart=(title,values,format,summary) => {
         const section=element("div","network-stat-chart");
@@ -2374,7 +2375,14 @@
       chart("设备在线率",visibleBins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),percentage,sum("ticks") ? 100*sum("online")/sum("ticks") : null);
       chart("下载流量（估算）",visibleBins.map((v)=>v.traffic ? v.rx : null),formatBytes,sum("traffic") ? sum("rx") : null);
       chart("上传流量（估算）",visibleBins.map((v)=>v.traffic ? v.tx : null),formatBytes,sum("traffic") ? sum("tx") : null);
-      chart("服务器 Ping 连通率",visibleBins.map((v)=>v.pings ? 100*v.success/v.pings : null),percentage,sum("pings") ? 100*sum("success")/sum("pings") : null);
+      for (const [key, title] of [["server", "agnet → 服务器 Ping 连通率"], ["gateway", "agnet → 默认网关 Ping 连通率"], ["internet", "agnet → news.qq.com Ping 连通率"]]) {
+        const total = visibleBins.reduce((n, bin) => n + bin[key].total, 0);
+        const success = visibleBins.reduce((n, bin) => n + bin[key].success, 0);
+        chart(title, visibleBins.map((bin) => bin[key].total ? 100 * bin[key].success / bin[key].total : null), percentage, total ? 100 * success / total : null);
+        const measured = visibleBins.reduce((n, bin) => n + bin[key].measured, 0);
+        const latency = visibleBins.reduce((n, bin) => n + bin[key].latency, 0);
+        chart(title.replace("连通率", "平均延迟"), visibleBins.map((bin) => bin[key].measured ? bin[key].latency / bin[key].measured : null), (value) => `${value.toFixed(1)} ms`, measured ? latency / measured : null);
+      }
     } catch(error) { if(request===networkRequest && id===currentClientId) { message.textContent=error.message; byId("device-uptime-rate").textContent="总在线率：暂无数据"; } }
   }
 

@@ -1132,6 +1132,7 @@ mod tests {
                 usage_percent: 60.0,
             }],
             network: Vec::new(),
+            connectivity: Vec::new(),
             ip_addresses: vec!["192.168.1.10".into()],
             mac_addresses: vec!["AA:BB:CC:DD:EE:FF".into()],
         }

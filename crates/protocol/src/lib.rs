@@ -99,12 +99,25 @@ pub struct TelemetryPayload {
     pub sampling_interval_seconds: Option<u32>,
     pub disks: Vec<DiskTelemetry>,
     pub network: Vec<NetworkTelemetry>,
+    /// ICMP observations collected by the agnet, including buffered observations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connectivity: Vec<ConnectivityObservation>,
     /// 本次采样时活动网卡的地址，仅用于 Dashboard 检索。
     /// IP 可能被 DHCP 回收后分给别的机器，MAC 也可能随机化，不能当作设备身份。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ip_addresses: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mac_addresses: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct ConnectivityObservation {
+    pub target: String,
+    pub address: String,
+    pub observed_at: String,
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]

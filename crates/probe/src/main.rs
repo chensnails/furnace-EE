@@ -1,5 +1,7 @@
 //! 无界面agnet。安装命令保存配置，服务进程只从受保护文件读取令牌。
 mod collect;
+#[cfg(windows)]
+mod connectivity;
 mod service;
 mod update;
 
@@ -183,6 +185,8 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
         .build()
         .map_err(|e| e.to_string())?;
     let mut sampler = collect::Sampler::new();
+    #[cfg(windows)]
+    let mut pending_connectivity = Vec::new();
     let mut inventory_due = std::time::Instant::now();
     let mut telemetry_due = std::time::Instant::now() + Duration::from_secs(1);
     let mut failures = 0u32;
@@ -212,9 +216,22 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
             }
         }
         if now >= telemetry_due {
-            if let Some(payload) = sampler.collect(&id) {
-                if let Err(error) = post(&client, &settings, "telemetry", &payload).await {
-                    log(&format!("遥测上传失败：{error}"));
+            #[allow(unused_mut)]
+            if let Some(mut payload) = sampler.collect(&id) {
+                #[cfg(windows)]
+                {
+                    pending_connectivity.extend(connectivity::collect(&settings.server_url));
+                    if pending_connectivity.len() > 720 {
+                        pending_connectivity.drain(..pending_connectivity.len() - 720);
+                    }
+                    payload.connectivity = pending_connectivity.clone();
+                }
+                match post(&client, &settings, "telemetry", &payload).await {
+                    Ok(()) => {
+                        #[cfg(windows)]
+                        pending_connectivity.clear();
+                    }
+                    Err(error) => log(&format!("遥测上传失败：{error}")),
                 }
             } else {
                 log("CPU 或内存数据不可用，本次遥测未上报");

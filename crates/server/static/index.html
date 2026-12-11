@@ -205,7 +205,7 @@
             </section>
             <section id="detail-page-network" class="hardware-section" role="tabpanel" aria-labelledby="detail-tab-network" hidden>
               <div class="section-title"><h3>网络统计</h3><span id="network-stats-start" class="badge">—</span></div>
-              <p class="muted small">在线率按服务端监测时段与最近两分钟内的上报计算；服务端未运行的时段不计入。流量为上报速率估算，缺失的数据不计入。Ping 使用最近 24 小时内上报的私有 IPv4 地址，最多监测 512 台；地址变化可能影响结果。</p>
+              <p class="muted small">在线率按服务端监测时段与最近两分钟内的上报计算；服务端未运行的时段不计入。流量为上报速率估算。Ping 由 agnet 检测服务器、默认网关和 news.qq.com；失败可能由 ICMP 被禁用或网络不通造成，旧版 agnet 暂无数据。</p>
               <div class="identity-links"><button class="ghost compact" type="button" data-network-period="day">天</button><button class="ghost compact" type="button" data-network-period="week">周</button><button class="ghost compact" type="button" data-network-period="month">月</button></div>
               <p id="network-stats-message" class="muted small" role="status">正在读取…</p>
               <div id="network-stats-content"></div>

@@ -268,6 +268,13 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         latency_ms REAL
     );
     CREATE INDEX IF NOT EXISTS idx_statistics_ping_client_time ON statistics_ping(client_id,observed_at);")?;
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS agnet_connectivity (
+        origin_client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        observed_at TEXT NOT NULL, target TEXT NOT NULL, address TEXT NOT NULL,
+        success INTEGER NOT NULL, latency_ms REAL,
+        PRIMARY KEY(origin_client_id, observed_at, target)
+    );
+    CREATE INDEX IF NOT EXISTS idx_agnet_connectivity_origin_time ON agnet_connectivity(origin_client_id, observed_at);")?;
     recompute_changes(connection)?;
     Ok(())
 }
@@ -1311,6 +1318,14 @@ pub fn ingest_telemetry(
             (sum(true), sum(false))
         });
     transaction.execute("INSERT INTO network_statistics_samples(origin_client_id,observed_at,received_bytes,sent_bytes) VALUES(?1,?2,?3,?4)", params![origin,now,traffic.map(|v|v.0),traffic.map(|v|v.1)])?;
+    for observation in &payload.connectivity {
+        let observed_at = chrono::DateTime::parse_from_rfc3339(&observation.observed_at)
+            .map_err(|_| ApiError::bad_request("连通性检测时间无效"))?
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        transaction.execute("INSERT OR IGNORE INTO agnet_connectivity(origin_client_id,observed_at,target,address,success,latency_ms) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![origin, observed_at, observation.target, observation.address, observation.success, observation.latency_ms])?;
+    }
     // IP 会被 DHCP 回收后分给别的机器，这里只保留每台设备最新一次采样里的地址
     save_addresses(
         &transaction,
@@ -1376,6 +1391,7 @@ pub fn network_statistic_samples(
 #[derive(Serialize)]
 pub struct PingObservation {
     pub observed_at: String,
+    pub target: String,
     pub address: String,
     pub success: bool,
     pub latency_ms: Option<f64>,
@@ -1397,7 +1413,7 @@ pub fn network_statistics(
     let samples = network_statistic_samples(connection, id, since)?;
     let started_at:Option<String>=connection.query_row("SELECT MIN(observed_at) FROM network_statistics_samples s LEFT JOIN client_aliases a ON a.alias=s.origin_client_id WHERE COALESCE(a.client_id,s.origin_client_id)=?1",params![id],|r|r.get(0))?;
     let ticks=connection.prepare("SELECT observed_at FROM statistics_monitor_ticks WHERE observed_at>=?1 ORDER BY observed_at")?.query_map(params![since],|r|r.get(0))?.collect::<Result<Vec<_>,_>>()?;
-    let pings=connection.prepare("SELECT observed_at,address,success,latency_ms FROM statistics_ping WHERE client_id=?1 AND observed_at>=?2 ORDER BY observed_at")?.query_map(params![id,since],|r|Ok(PingObservation{observed_at:r.get(0)?,address:r.get(1)?,success:r.get(2)?,latency_ms:r.get(3)?}))?.collect::<Result<Vec<_>,_>>()?;
+    let pings=connection.prepare("SELECT p.observed_at,p.target,p.address,p.success,p.latency_ms FROM agnet_connectivity p LEFT JOIN client_aliases a ON a.alias=p.origin_client_id WHERE COALESCE(a.client_id,p.origin_client_id)=?1 AND p.observed_at>=?2 ORDER BY p.observed_at")?.query_map(params![id,since],|r|Ok(PingObservation{observed_at:r.get(0)?,target:r.get(1)?,address:r.get(2)?,success:r.get(3)?,latency_ms:r.get(4)?}))?.collect::<Result<Vec<_>,_>>()?;
     let (total_ticks,online_ticks):(i64,i64)=connection.query_row(
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN EXISTS (
             SELECT 1 FROM network_statistics_samples s
@@ -1450,6 +1466,21 @@ pub fn validate_telemetry(payload: &TelemetryPayload) -> Result<(), ApiError> {
         )));
     }
     validate_client_id(&payload.client_id)?;
+    if payload.connectivity.len() > 720
+        || payload.connectivity.iter().any(|entry| {
+            !matches!(entry.target.as_str(), "server" | "gateway" | "internet")
+                || entry.address.is_empty()
+                || entry.address.len() > 253
+                || entry.address.chars().any(char::is_control)
+                || entry.latency_ms.is_some_and(|value| {
+                    !value.is_finite() || !(0.0..=60000.0).contains(&value) || !entry.success
+                })
+                || !chrono::DateTime::parse_from_rfc3339(&entry.observed_at)
+                    .is_ok_and(|time| time <= Utc::now() + chrono::Duration::minutes(5))
+        })
+    {
+        return Err(ApiError::bad_request("连通性检测数据无效"));
+    }
     let version_length = payload.agent_version.chars().count();
     if !(1..=64).contains(&version_length) || payload.agent_version.chars().any(char::is_control) {
         return Err(ApiError::bad_request("agent_version 无效"));
@@ -1784,6 +1815,33 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let connection = open(&directory.path().join("test.db")).unwrap();
         (directory, connection)
+    }
+
+    #[test]
+    fn agnet_connectivity_is_stored_once_and_old_ping_is_not_mixed_in() {
+        let (_directory, mut db) = test_database();
+        let observed_at = chrono::Utc::now().to_rfc3339();
+        let payload = TelemetryPayload {
+            schema_version: TELEMETRY_SCHEMA_VERSION,
+            client_id: "ping-device".into(),
+            agent_version: "1.0.18".into(),
+            collected_at: observed_at.clone(),
+            connectivity: vec![furnace_protocol::ConnectivityObservation {
+                target: "gateway".into(),
+                address: "192.168.1.1".into(),
+                observed_at,
+                success: false,
+                latency_ms: None,
+            }],
+            ..Default::default()
+        };
+        ingest_telemetry(&mut db, payload.clone()).unwrap();
+        ingest_telemetry(&mut db, payload).unwrap();
+        db.execute("INSERT INTO statistics_ping(client_id,observed_at,address,success) VALUES('ping-device',?1,'192.168.1.10',1)", params![now()]).unwrap();
+        let stats = network_statistics(&db, "ping-device", "2000-01-01T00:00:00.000Z").unwrap();
+        assert_eq!(stats.pings.len(), 1);
+        assert_eq!(stats.pings[0].target, "gateway");
+        assert!(!stats.pings[0].success);
     }
 
     #[test]

@@ -184,6 +184,7 @@ impl Sampler {
             #[cfg(not(windows))]
             battery: None,
             schema_version: TELEMETRY_SCHEMA_VERSION,
+            connectivity: Vec::new(),
             client_id: id.into(),
             agent_version: env!("CARGO_PKG_VERSION").into(),
             collected_at: chrono::Utc::now().to_rfc3339(),
