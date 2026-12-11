@@ -238,6 +238,8 @@ pub fn router(state: AppState) -> Router {
         .route("/compare", get(compare))
         .route("/telemetry", post(ingest_telemetry))
         .route("/probe/policy", post(probe_policy))
+        .route("/probe/asset", get(probe_asset))
+        .route("/probe/asset/metadata", get(probe_asset_metadata))
         .route("/update/check", get(crate::update::check))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -306,16 +308,21 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
                     && constant_time(&admin_credential_hash(credential), &state.admin_hash))
         });
     if !authorized
-        && request.method() == axum::http::Method::POST
-        && matches!(
-            request.uri().path(),
-            "/api/upload"
-                | "/api/telemetry"
-                | "/api/probe/policy"
-                | "/upload"
-                | "/telemetry"
-                | "/probe/policy"
-        )
+        && ((request.method() == axum::http::Method::POST
+            && matches!(
+                request.uri().path(),
+                "/api/upload"
+                    | "/api/telemetry"
+                    | "/api/probe/policy"
+                    | "/upload"
+                    | "/telemetry"
+                    | "/probe/policy"
+            ))
+            || (request.method() == axum::http::Method::GET
+                && matches!(
+                    request.uri().path(),
+                    "/api/probe/asset" | "/api/probe/asset/metadata"
+                )))
     {
         let credential = request
             .headers()
@@ -676,14 +683,73 @@ async fn probe_policy(
     });
     let enabled = enabled && safe_updater;
     let (proxy_enabled, proxy_url) = state.with_database(|db| proxy_from_db(db)).await?;
+    if enabled {
+        schedule_agnet_cache(if proxy_enabled {
+            Some(proxy_url.clone())
+        } else {
+            None
+        });
+    }
+    let local = crate::update::cached_agnet().await;
     let release = if enabled && proxy_enabled {
-        Some(crate::update::agnet_release_metadata().await?)
+        if local.is_some() {
+            local.clone()
+        } else {
+            crate::update::agnet_release_metadata().await.ok()
+        }
     } else {
         None
     };
     Ok(Json(
-        json!({"auto_update":enabled,"github_proxy":if proxy_enabled { Some(proxy_url) } else { None },"latest_version":release.as_ref().map(|v| &v.0),"sha256":release.as_ref().map(|v| &v.1)}),
+        json!({"auto_update":enabled,"github_proxy":if proxy_enabled { Some(proxy_url) } else { None },"latest_version":release.as_ref().map(|v| &v.0),"sha256":release.as_ref().map(|v| &v.1),"local_version":local.as_ref().map(|v| &v.0),"local_sha256":local.as_ref().map(|v| &v.1)}),
     ))
+}
+
+fn schedule_agnet_cache(proxy: Option<String>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let previous = LAST.load(Ordering::Relaxed);
+    if now.saturating_sub(previous) < 300
+        || LAST
+            .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    tokio::spawn(async move {
+        if let Err(error) = crate::update::refresh_agnet_cache(proxy.as_deref()).await {
+            eprintln!("agnet 缓存更新失败：{}", error.message);
+        }
+    });
+}
+
+async fn probe_asset_metadata(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let (enabled, proxy) = state.with_database(|db| proxy_from_db(db)).await?;
+    schedule_agnet_cache(enabled.then_some(proxy));
+    let (version, sha256) = crate::update::cached_agnet()
+        .await
+        .ok_or_else(|| ApiError::not_found("本地 agnet 缓存"))?;
+    Ok(Json(json!({"version":version,"sha256":sha256})))
+}
+
+async fn probe_asset() -> Result<Response, ApiError> {
+    let (version, _) = crate::update::cached_agnet()
+        .await
+        .ok_or_else(|| ApiError::not_found("本地 agnet 缓存"))?;
+    let path = format!("/data/agnet-cache/furnace-agnet_{version}_x86_64-pc-windows-msvc.exe");
+    let bytes = tokio::fs::read(path).await.map_err(ApiError::internal)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn create_probe_key(
@@ -772,8 +838,14 @@ async fn probe_install_script(
         return Err(ApiError::unauthorized());
     }
     let (proxy_enabled, proxy_url) = state.with_database(|db| proxy_from_db(db)).await?;
+    if platform == "windows" {
+        schedule_agnet_cache(proxy_enabled.then_some(proxy_url.clone()));
+    }
     let metadata = if platform == "windows" && proxy_enabled {
-        Some(crate::update::agnet_release_metadata().await?)
+        match crate::update::cached_agnet().await {
+            Some(local) => Some(local),
+            None => crate::update::agnet_release_metadata().await.ok(),
+        }
     } else {
         None
     };

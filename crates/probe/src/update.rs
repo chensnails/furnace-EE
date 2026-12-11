@@ -21,6 +21,10 @@ struct Policy {
     latest_version: Option<String>,
     #[serde(default)]
     sha256: Option<String>,
+    #[serde(default)]
+    local_version: Option<String>,
+    #[serde(default)]
+    local_sha256: Option<String>,
 }
 #[cfg(not(windows))]
 #[derive(Deserialize)]
@@ -149,7 +153,73 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
         return Ok(false);
     }
     let target = target().ok_or("不支持的更新平台")?;
-    let tag = if let Some(version) = policy.latest_version.as_deref() {
+    let local = if target == "x86_64-pc-windows-msvc.exe" {
+        policy
+            .local_version
+            .as_deref()
+            .zip(policy.local_sha256.as_deref())
+            .filter(|(version, hash)| {
+                version.split('.').count() == 3
+                    && version
+                        .split('.')
+                        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    && hash.len() == 64
+                    && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    && furnace_protocol::version_newer(version, env!("CARGO_PKG_VERSION"))
+            })
+    } else {
+        None
+    };
+    let local_bytes = if let Some((version, expected)) = local {
+        let url = format!(
+            "{}/api/probe/asset",
+            settings.server_url.trim_end_matches('/')
+        );
+        let response = client.get(url).bearer_auth(&settings.token).send().await;
+        match response {
+            Ok(mut response)
+                if response.status().is_success()
+                    && response
+                        .content_length()
+                        .is_none_or(|n| n <= MAX_BINARY as u64) =>
+            {
+                let mut bytes = Vec::new();
+                let mut failed = false;
+                loop {
+                    match response.chunk().await {
+                        Ok(Some(chunk))
+                            if bytes.len().saturating_add(chunk.len()) <= MAX_BINARY =>
+                        {
+                            bytes.extend_from_slice(&chunk)
+                        }
+                        Ok(None) => break,
+                        _ => {
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                if !failed
+                    && bytes.len() >= 4096
+                    && Sha256::digest(&bytes)
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                        .eq_ignore_ascii_case(expected)
+                {
+                    Some((version.to_string(), bytes))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let tag = if let Some((version, _)) = &local_bytes {
+        format!("v{version}")
+    } else if let Some(version) = policy.latest_version.as_deref() {
         format!("v{version}")
     } else {
         latest_tag(client).await?
@@ -167,44 +237,49 @@ pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Res
     }
     let name = format!("furnace-agnet_{version}_{target}");
     let base = format!("{REPO}/{tag}");
-    let (expected, download_url) = if let Some(proxy) = policy.github_proxy.as_deref() {
-        let proxy = reqwest::Url::parse(proxy).map_err(|_| "加速站地址无效")?;
-        if proxy.scheme() != "https"
-            || !proxy.username().is_empty()
-            || proxy.password().is_some()
-            || proxy.query().is_some()
-            || proxy.fragment().is_some()
-            || proxy.path() != "/"
-        {
-            return Err("加速站地址无效".into());
-        }
-        let expected = policy
-            .sha256
-            .as_deref()
-            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or("服务端缺少校验值")?
-            .to_ascii_lowercase();
-        (
-            expected,
-            format!("{}/{base}/{name}", proxy.origin().ascii_serialization()),
-        )
+    let bytes = if let Some((_, bytes)) = local_bytes {
+        bytes
     } else {
-        let sums = download(client, &format!("{base}/SHA256SUMS.txt"), 256 * 1024).await?;
-        let expected = checksum(
-            std::str::from_utf8(&sums).map_err(|_| "校验文件格式无效")?,
-            &name,
-        )
-        .ok_or("缺少agnet校验值")?;
-        (expected, format!("{base}/{name}"))
+        let (expected, download_url) = if let Some(proxy) = policy.github_proxy.as_deref() {
+            let proxy = reqwest::Url::parse(proxy).map_err(|_| "加速站地址无效")?;
+            if proxy.scheme() != "https"
+                || !proxy.username().is_empty()
+                || proxy.password().is_some()
+                || proxy.query().is_some()
+                || proxy.fragment().is_some()
+                || proxy.path() != "/"
+            {
+                return Err("加速站地址无效".into());
+            }
+            let expected = policy
+                .sha256
+                .as_deref()
+                .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or("服务端缺少校验值")?
+                .to_ascii_lowercase();
+            (
+                expected,
+                format!("{}/{base}/{name}", proxy.origin().ascii_serialization()),
+            )
+        } else {
+            let sums = download(client, &format!("{base}/SHA256SUMS.txt"), 256 * 1024).await?;
+            let expected = checksum(
+                std::str::from_utf8(&sums).map_err(|_| "校验文件格式无效")?,
+                &name,
+            )
+            .ok_or("缺少agnet校验值")?;
+            (expected, format!("{base}/{name}"))
+        };
+        let bytes = download(client, &download_url, MAX_BINARY).await?;
+        let actual: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != expected || bytes.len() < 4096 {
+            return Err("agnet文件校验失败".into());
+        }
+        bytes
     };
-    let bytes = download(client, &download_url, MAX_BINARY).await?;
-    let actual: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if actual != expected || bytes.len() < 4096 {
-        return Err("agnet文件校验失败".into());
-    }
     let dir = crate::config_dir()?;
     let stage = dir.join(if cfg!(windows) {
         "furnace-agnet.pending.exe"

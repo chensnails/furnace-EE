@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "炉大师",
   "mainBinaryName": "furnace-clinet",
-  "version": "1.0.20",
+  "version": "1.0.21",
   "identifier": "dev.furnace.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",

@@ -17,6 +17,19 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('furnace-probe-' + [guid]::NewGuid(
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $localReady = $false
+    try {
+        $headers = @{ Authorization = "Bearer $env:FURNACE_PROBE_TOKEN" }
+        $local = Invoke-RestMethod -Uri ($ServerUrl.TrimEnd('/') + '/api/probe/asset/metadata') -Headers $headers -TimeoutSec 15
+        if ($local.version -notmatch '^\d+\.\d+\.\d+$' -or $local.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw '本地版本信息无效。' }
+        $version = $local.version
+        $asset = "furnace-agnet_${version}_x86_64-pc-windows-msvc.exe"
+        Invoke-WebRequest -UseBasicParsing -Uri ($ServerUrl.TrimEnd('/') + '/api/probe/asset') -Headers $headers -OutFile (Join-Path $tmp $asset) -TimeoutSec 60
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $asset)).Hash -ine $local.sha256 -or (Get-Item -LiteralPath (Join-Path $tmp $asset)).Length -lt 4096) { throw '本地 agnet 校验失败。' }
+        Write-Host "使用服务器缓存的 Windows agnet $version。"
+        $localReady = $true
+    } catch { Write-Host '服务器尚无可用的 agnet 缓存，尝试 GitHub 下载。' }
+    if (-not $localReady) {
     if ($ProxyUrl) {
         if ($PinnedVersion -notmatch '^\d+\.\d+\.\d+$' -or $PinnedHash -notmatch '^[a-f0-9]{64}$') { throw '服务端版本或校验值无效。' }
         $version = $PinnedVersion; $tag = "v$version"
@@ -38,6 +51,7 @@ try {
     $expected = $line[0].Substring(0, 64).ToLowerInvariant()
     }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $asset)).Hash.ToLowerInvariant() -ne $expected) { throw 'agnet校验失败，已停止安装。' }
+    }
     $downloaded = Join-Path $tmp $asset
     $directory = Join-Path ${env:ProgramFiles(x86)} 'FurnaceEE Agnet'
     $target = Join-Path $directory 'furnace-agnet.exe'
@@ -133,6 +147,17 @@ try {
         & $downloaded install --server-url $ServerUrl
         if ($LASTEXITCODE -ne 0) { throw "agnet安装失败（退出码 $LASTEXITCODE）。" }
     }
+} catch {
+    if (Get-Service -Name 'FurnaceEEAgnet' -ErrorAction SilentlyContinue) {
+        Write-Warning 'agnet安装或启动未完成，下面是服务状态和近期系统事件编号：'
+        & sc.exe queryex FurnaceEEAgnet
+        try {
+            Get-WinEvent -FilterHashtable @{ LogName='System'; ProviderName='Service Control Manager'; StartTime=(Get-Date).AddMinutes(-10) } -ErrorAction Stop |
+                Where-Object { $_.Message -match 'FurnaceEEAgnet|Furnace EE Agnet' } |
+                Select-Object -First 5 TimeCreated, Id, Message | Format-List | Out-Host
+        } catch { Write-Warning '无法读取服务控制管理器事件。' }
+    }
+    throw
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     if ($clearToken) { Remove-Item Env:FURNACE_PROBE_TOKEN -ErrorAction SilentlyContinue }

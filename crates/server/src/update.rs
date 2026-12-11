@@ -10,6 +10,110 @@ use furnace_protocol::version_newer;
 use serde::Serialize;
 use std::time::Duration;
 
+/// The server's previously verified Windows agnet release, persisted in its data volume.
+pub async fn cached_agnet() -> Option<(String, String)> {
+    let data = tokio::fs::read("/data/agnet-cache/manifest.json")
+        .await
+        .ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    let version = manifest.get("version")?.as_str()?;
+    let hash = manifest.get("sha256")?.as_str()?;
+    if version.split('.').count() != 3
+        || !version
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        || hash.len() != 64
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let path = format!("/data/agnet-cache/furnace-agnet_{version}_x86_64-pc-windows-msvc.exe");
+    let bytes = tokio::fs::read(path).await.ok()?;
+    if bytes.len() < 4096 || bytes.len() > 100 * 1024 * 1024 {
+        return None;
+    }
+    let actual = crate::config::sha256(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if !actual.eq_ignore_ascii_case(hash) {
+        return None;
+    }
+    Some((version.to_owned(), actual))
+}
+
+/// Download only the exact published asset and retain it only after SHA-256 verification.
+pub async fn refresh_agnet_cache(proxy: Option<&str>) -> Result<(), ApiError> {
+    let (version, expected) = agnet_release_metadata().await?;
+    if cached_agnet()
+        .await
+        .as_ref()
+        .is_some_and(|entry| entry.0 == version && entry.1 == expected)
+    {
+        return Ok(());
+    }
+    let name = format!("furnace-agnet_{version}_x86_64-pc-windows-msvc.exe");
+    let source =
+        format!("https://github.com/chensnails/furnace-EE/releases/download/v{version}/{name}");
+    let url = proxy.map_or(source.clone(), |base| {
+        format!("{}/{source}", base.trim_end_matches('/'))
+    });
+    let mut response = client()
+        .await?
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| ApiError::bad_request("无法下载 agnet"))?
+        .error_for_status()
+        .map_err(|_| ApiError::bad_request("无法下载 agnet"))?;
+    if response
+        .content_length()
+        .is_some_and(|n| n > 100 * 1024 * 1024)
+    {
+        return Err(ApiError::bad_request("agnet 文件过大"));
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ApiError::bad_request("读取 agnet 失败"))?
+    {
+        if data.len().saturating_add(chunk.len()) > 100 * 1024 * 1024 {
+            return Err(ApiError::bad_request("agnet 文件过大"));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let actual = crate::config::sha256(&data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if data.len() < 4096 || actual != expected {
+        return Err(ApiError::bad_request("agnet SHA-256 校验失败"));
+    }
+    tokio::fs::create_dir_all("/data/agnet-cache")
+        .await
+        .map_err(ApiError::internal)?;
+    let file = format!("/data/agnet-cache/{name}");
+    tokio::fs::write(format!("{file}.tmp"), data)
+        .await
+        .map_err(ApiError::internal)?;
+    tokio::fs::rename(format!("{file}.tmp"), file)
+        .await
+        .map_err(ApiError::internal)?;
+    let manifest = serde_json::to_vec(&serde_json::json!({"version":version,"sha256":expected}))
+        .map_err(ApiError::internal)?;
+    tokio::fs::write("/data/agnet-cache/manifest.tmp", manifest)
+        .await
+        .map_err(ApiError::internal)?;
+    tokio::fs::rename(
+        "/data/agnet-cache/manifest.tmp",
+        "/data/agnet-cache/manifest.json",
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(())
+}
+
 const LATEST_RELEASE: &str = "https://github.com/chensnails/furnace-EE/releases/latest";
 const COMPOSE_COMMAND: &str = "在服务器源码目录执行：\ngit pull --ff-only\ndocker compose -f docker/compose.yaml up -d --build";
 
