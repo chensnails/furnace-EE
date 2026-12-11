@@ -2315,8 +2315,11 @@
       const container=byId("network-stats-content"); clear(container);
       const first = bins.findIndex((v) => v.ticks || v.traffic || v.pings);
       const visibleBins = first < 0 ? [] : bins.slice(first);
-      const chart=(title,values,format) => {
-        const section=element("div","network-stat-chart"); section.append(element("h4","",title));
+      const chart=(title,values,format,summary) => {
+        const section=element("div","network-stat-chart");
+        const heading=element("div", "network-stat-heading");
+        heading.append(element("h4","",title), element("strong", "network-stat-summary", summary == null ? "暂无数据" : format(summary)));
+        section.append(heading);
         if (!values.some((v) => v != null)) {
           section.append(element("p", "muted small", "暂无数据")); container.append(section); return;
         }
@@ -2334,10 +2337,12 @@
         });
         section.append(bars,element("p","muted small",`图表上限 ${format(max)} · ${new Date(start+first*width).toLocaleString()} — ${new Date(end).toLocaleString()} · 每 30 秒自动刷新`));container.append(section);
       };
-      chart("设备在线率",visibleBins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),(v)=>`${v.toFixed(1)}%`);
-      chart("下载流量（估算）",visibleBins.map((v)=>v.traffic ? v.rx : null),formatBytes);
-      chart("上传流量（估算）",visibleBins.map((v)=>v.traffic ? v.tx : null),formatBytes);
-      chart("服务器 Ping 连通率",visibleBins.map((v)=>v.pings ? 100*v.success/v.pings : null),(v)=>`${v.toFixed(1)}%`);
+      const sum = (key) => visibleBins.reduce((total, bin) => total + bin[key], 0);
+      const percentage = (value) => `${value.toFixed(1)}%`;
+      chart("设备在线率",visibleBins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),percentage,sum("ticks") ? 100*sum("online")/sum("ticks") : null);
+      chart("下载流量（估算）",visibleBins.map((v)=>v.traffic ? v.rx : null),formatBytes,sum("traffic") ? sum("rx") : null);
+      chart("上传流量（估算）",visibleBins.map((v)=>v.traffic ? v.tx : null),formatBytes,sum("traffic") ? sum("tx") : null);
+      chart("服务器 Ping 连通率",visibleBins.map((v)=>v.pings ? 100*v.success/v.pings : null),percentage,sum("pings") ? 100*sum("success")/sum("pings") : null);
     } catch(error) { if(request===networkRequest && id===currentClientId) { message.textContent=error.message; byId("device-uptime-rate").textContent="总在线率：暂无数据"; } }
   }
 
