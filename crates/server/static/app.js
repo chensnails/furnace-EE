@@ -2316,9 +2316,9 @@
       const chart=(title,values,format) => {
         const section=element("div","network-stat-chart"); section.append(element("h4","",title));
         const bars=element("div","network-stat-bars");
-        const max=Math.max(1,...values.filter((v)=>v!=null));
+        const max = title.includes("率") ? 100 : Math.max(1, ...values.filter((v) => v != null));
         values.forEach((v,i)=>{ const bar=element("div","network-stat-bar"); bar.title=`${new Date(start+(i+1)*width).toLocaleString()} · ${v == null ? "无数据" : format(v)}`; if(v!=null){const fill=element("i","");fill.style.height=`${Math.max(2,100*v/max)}%`;bar.append(fill);} bars.append(bar); });
-        section.append(bars,element("p","muted small",`${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()} · 将鼠标放在图柱上查看数值`));container.append(section);
+        section.append(bars,element("p","muted small",`图表上限 ${format(max)} · ${new Date(start).toLocaleString()} — ${new Date(end).toLocaleString()} · 将鼠标放在图柱上查看数值`));container.append(section);
       };
       chart("设备在线率",bins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),(v)=>`${v.toFixed(1)}%`);
       chart("下载流量（估算）",bins.map((v)=>v.traffic ? v.rx : null),formatBytes);
