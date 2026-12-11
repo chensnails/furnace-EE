@@ -1355,7 +1355,7 @@ pub fn network_statistic_samples(
         "SELECT s.observed_at,s.origin_client_id,s.received_bytes,s.sent_bytes
          FROM network_statistics_samples s LEFT JOIN client_aliases a ON a.alias=s.origin_client_id
          WHERE COALESCE(a.client_id,s.origin_client_id)=?1 AND s.observed_at>=?2
-         ORDER BY s.observed_at ASC,s.id ASC LIMIT 100001",
+         ORDER BY s.observed_at ASC,s.id ASC LIMIT 500001",
     )?;
     let result = stmt
         .query_map(params![client_id, since], |r| {
@@ -1367,7 +1367,7 @@ pub fn network_statistic_samples(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    if result.len() > 100000 {
+    if result.len() > 500000 {
         return Err(ApiError::bad_request("统计数据过多，请缩短时间范围"));
     }
     Ok(result)
