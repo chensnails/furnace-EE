@@ -321,7 +321,10 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             || (request.method() == axum::http::Method::GET
                 && matches!(
                     request.uri().path(),
-                    "/api/probe/asset" | "/api/probe/asset/metadata"
+                    "/api/probe/asset"
+                        | "/api/probe/asset/metadata"
+                        | "/probe/asset"
+                        | "/probe/asset/metadata"
                 )))
     {
         let credential = request
@@ -1271,6 +1274,45 @@ mod tests {
         .unwrap();
         assert!(authorize_probe(&mut db, &one, "probe-id").is_ok());
         assert!(authorize_probe(&mut db, &two, "probe-id").is_err());
+    }
+
+    #[tokio::test]
+    async fn agnet_key_can_read_cached_asset_and_unknown_key_cannot() {
+        let (app, _directory) = test_app();
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/admin/probe-keys")
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"name":"cache test","scope":"shared","server_url":"http://localhost:8787"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let token = data["token"].as_str().unwrap();
+        for path in ["/api/probe/asset/metadata", "/api/probe/asset"] {
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_ne!(response.status(), StatusCode::UNAUTHORIZED);
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .header(header::AUTHORIZATION, "Bearer invalid-key")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
     }
 
     #[tokio::test]
