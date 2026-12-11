@@ -93,10 +93,24 @@ pub async fn refresh_agnet_cache(proxy: Option<&str>) -> Result<(), ApiError> {
     tokio::fs::create_dir_all("/data/agnet-cache")
         .await
         .map_err(ApiError::internal)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions("/data/agnet-cache", std::fs::Permissions::from_mode(0o700))
+            .await
+            .map_err(ApiError::internal)?;
+    }
     let file = format!("/data/agnet-cache/{name}");
     tokio::fs::write(format!("{file}.tmp"), data)
         .await
         .map_err(ApiError::internal)?;
+    #[cfg(unix)]
+    tokio::fs::set_permissions(format!("{file}.tmp"), {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(0o600)
+    })
+    .await
+    .map_err(ApiError::internal)?;
     tokio::fs::rename(format!("{file}.tmp"), file)
         .await
         .map_err(ApiError::internal)?;
@@ -105,6 +119,13 @@ pub async fn refresh_agnet_cache(proxy: Option<&str>) -> Result<(), ApiError> {
     tokio::fs::write("/data/agnet-cache/manifest.tmp", manifest)
         .await
         .map_err(ApiError::internal)?;
+    #[cfg(unix)]
+    tokio::fs::set_permissions("/data/agnet-cache/manifest.tmp", {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(0o600)
+    })
+    .await
+    .map_err(ApiError::internal)?;
     tokio::fs::rename(
         "/data/agnet-cache/manifest.tmp",
         "/data/agnet-cache/manifest.json",
