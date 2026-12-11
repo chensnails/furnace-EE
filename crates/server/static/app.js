@@ -2285,9 +2285,11 @@
 
 
   let networkPeriod = "day";
+  let pingMetric = "latency";
   let networkRequest = 0;
   document.querySelectorAll("[data-network-period]").forEach((button) => button.addEventListener("click", () => {
     networkPeriod = button.dataset.networkPeriod;
+    document.querySelectorAll("[data-network-period]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
     if (currentClientId) loadNetworkStats(currentClientId);
   }));
   async function loadNetworkStats(id, { silent = false } = {}) {
@@ -2322,6 +2324,17 @@
       const container=byId("network-stats-content"); clear(container);
       const first = bins.findIndex((v) => v.ticks || v.traffic || v.server.total || v.gateway.total || v.internet.total);
       const visibleBins = first < 0 ? [] : bins.slice(first);
+      const chartWidth = Math.max(320, container.clientWidth - 36);
+      const labelStep = (length) => Math.max(1, Math.ceil((length-1) / Math.max(1, Math.floor((chartWidth-100)/120))));
+      const sum = (key) => visibleBins.reduce((total, bin) => total + bin[key], 0);
+      const percentage = (value) => `${value.toFixed(1)}%`;
+      const overview = element("div", "network-overview");
+      for (const [label, value, hint] of [
+        ["时段在线率", sum("ticks") ? percentage(100*sum("online")/sum("ticks")) : "—", "按有效监测时段计算"],
+        ["下载流量", sum("traffic") ? formatBytes(sum("rx")) : "—", "根据采样速率估算"],
+        ["上传流量", sum("traffic") ? formatBytes(sum("tx")) : "—", "根据采样速率估算"],
+      ]) { const card=element("div","network-overview-card"); card.append(element("span","",label),element("strong","",value),element("small","",hint)); overview.append(card); }
+      container.append(overview);
       const chart=(title,values,format,summary) => {
         const section=element("div","network-stat-chart");
         const heading=element("div", "network-stat-heading");
@@ -2339,8 +2352,7 @@
           if (text !== null) node.textContent = text;
           return node;
         };
-        const chartWidth = Math.max(720, 64 + values.length * 100);
-        const svg = svgNode("svg", {viewBox:`0 0 ${chartWidth} 220`, width:chartWidth, height:220, role:"img", "aria-label":`${title}趋势图`});
+        const svg = svgNode("svg", {viewBox:`0 0 ${chartWidth} 220`, width:"100%", height:220, role:"img", "aria-label":`${title}趋势图`});
         for (let n=0; n<=4; n++) {
           const y=28+n*35;
           svg.append(svgNode("line", {x1:52,y1:y,x2:chartWidth-12,y2:y,class:"network-chart-grid"}));
@@ -2351,27 +2363,27 @@
         const points = [];
         values.forEach((v,i)=>{
           const time = new Date(start+(first+i)*width);
-          const x=72+i*100;
+          const x=72+(values.length > 1 ? i*(chartWidth-100)/(values.length-1) : 0);
           const label=width < 86400000 ? time.toLocaleString([], {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : time.toLocaleDateString([], {month:"numeric",day:"numeric"});
-          svg.append(svgNode("text", {x,y:192,"text-anchor":"middle",class:"network-chart-axis"}, label));
+          const showLabel = i === 0 || i === values.length-1 || i % labelStep(values.length) === 0;
+          if(showLabel) svg.append(svgNode("text", {x,y:192,"text-anchor":"middle",class:"network-chart-axis"}, label));
           if (v == null) { connected=false; return; }
           const y=168-140*v/max;
           path+=`${connected ? " L" : " M"}${x} ${y}`;
           connected=true;
-          points.push({x,y,value:v,time});
+          points.push({x,y,value:v,time,showLabel});
         });
         svg.append(svgNode("path", {d:path.trim(),class:"network-chart-line"}));
         for (const point of points) {
           const circle=svgNode("circle", {cx:point.x,cy:point.y,r:4,class:"network-chart-point"});
           circle.append(svgNode("title", {}, `${point.time.toLocaleString()} — ${new Date(Math.min(end,point.time.getTime()+width)).toLocaleString()} · ${format(point.value)}`));
-          svg.append(circle,svgNode("text", {x:point.x,y:Math.max(14,point.y-10),"text-anchor":"middle",class:"network-chart-value"},format(point.value)));
+          svg.append(circle);
+          if(point.showLabel) svg.append(svgNode("text", {x:point.x,y:Math.max(14,point.y-10),"text-anchor":"middle",class:"network-chart-value"},format(point.value)));
         }
         chartScroll.append(svg);
         const intervalLabel = width < 3600000 ? `${width / 60000} 分钟` : width < 86400000 ? `${width / 3600000} 小时` : "1 天";
         section.append(chartScroll,element("p","muted small",`每点 ${intervalLabel} · ${new Date(start+first*width).toLocaleString()} — ${new Date(end).toLocaleString()} · 缺失数据时折线断开 · 每 30 秒自动刷新`));container.append(section);
       };
-      const sum = (key) => visibleBins.reduce((total, bin) => total + bin[key], 0);
-      const percentage = (value) => `${value.toFixed(1)}%`;
       chart("设备在线率",visibleBins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),percentage,sum("ticks") ? 100*sum("online")/sum("ticks") : null);
       chart("下载流量（估算）",visibleBins.map((v)=>v.traffic ? v.rx : null),formatBytes,sum("traffic") ? sum("rx") : null);
       chart("上传流量（估算）",visibleBins.map((v)=>v.traffic ? v.tx : null),formatBytes,sum("traffic") ? sum("tx") : null);
@@ -2384,7 +2396,16 @@
         pingSeries.push({key,title,color, rate:total ? 100*success/total : null, latency:measured ? latency/measured : null});
       }
       const pingSection=element("div", "network-stat-chart");
-      pingSection.append(element("h4", "", "agnet Ping 连通性与延迟"));
+      const pingHeading=element("div", "network-stat-heading");
+      pingHeading.append(element("h4", "", "agnet 网络连通性"));
+      const metricSwitch=element("div", "network-metric-switch");
+      for(const [metric,label] of [["latency","延迟"],["rate","连通率"]]) {
+        const button=element("button","ghost compact",label); button.type="button";
+        button.setAttribute("aria-pressed",String(pingMetric===metric));
+        button.addEventListener("click",()=>{if(pingMetric!==metric){pingMetric=metric;void loadNetworkStats(id,{silent:true});}});
+        metricSwitch.append(button);
+      }
+      pingHeading.append(metricSwitch); pingSection.append(pingHeading);
       const legend=element("div", "ping-chart-legend");
       for (const series of pingSeries) {
         const item=element("div", "ping-chart-legend-item");
@@ -2393,34 +2414,38 @@
         legend.append(item);
       }
       pingSection.append(legend);
-      if (!pingSeries.some((series) => series.rate != null)) {
-        pingSection.append(element("p", "muted small", "暂无 agnet Ping 数据；设备更新后开始采集。"));
+      if (!pingSeries.some((series) => series[pingMetric] != null)) {
+        pingSection.append(element("p", "muted small", pingMetric === "latency" && pingSeries.some((series) => series.rate != null) ? "当前时段没有可用的成功响应延迟。" : "暂无 agnet Ping 数据；设备更新后开始采集。"));
       } else {
+        const pingFirst = visibleBins.findIndex((bin)=>pingSeries.some(({key})=>bin[key][pingMetric === "rate" ? "total" : "measured"]));
+        const pingBins = visibleBins.slice(pingFirst);
         const ns="http://www.w3.org/2000/svg";
         const node=(name,attrs={},text=null)=>{const el=document.createElementNS(ns,name); for(const [k,v] of Object.entries(attrs)) el.setAttribute(k,String(v)); if(text!==null) el.textContent=text; return el;};
-        const chartWidth=Math.max(720,120+visibleBins.length*100);
-        const svg=node("svg",{viewBox:`0 0 ${chartWidth} 220`,width:chartWidth,height:220,role:"img","aria-label":"服务器、默认网关与 news.qq.com 的 Ping 连通率及延迟"});
-        const latencyMax=Math.max(1,...visibleBins.flatMap((bin)=>pingSeries.map(({key})=>bin[key].measured ? bin[key].latency/bin[key].measured : 0)));
+        const svg=node("svg",{viewBox:`0 0 ${chartWidth} 220`,width:"100%",height:220,role:"img","aria-label":`服务器、默认网关与 news.qq.com 的 Ping ${pingMetric==="rate"?"连通率":"延迟"}`});
+        const latencyMax=Math.max(1,...pingBins.flatMap((bin)=>pingSeries.map(({key})=>bin[key].measured ? bin[key].latency/bin[key].measured : 0)));
         for(let n=0;n<=4;n++) {
           const y=28+n*35;
-          svg.append(node("line",{x1:52,y1:y,x2:chartWidth-58,y2:y,class:"network-chart-grid"}),node("text",{x:45,y:y+4,"text-anchor":"end",class:"network-chart-axis"},`${100-n*25}%`),node("text",{x:chartWidth-50,y:y+4,class:"network-chart-axis"},`${(latencyMax*(4-n)/4).toFixed(1)} ms`));
+          const label=pingMetric==="rate"?`${100-n*25}%`:`${(latencyMax*(4-n)/4).toFixed(1)} ms`;
+          svg.append(node("line",{x1:60,y1:y,x2:chartWidth-28,y2:y,class:"network-chart-grid"}),node("text",{x:55,y:y+4,"text-anchor":"end",class:"network-chart-axis"},label));
         }
-        visibleBins.forEach((_,i)=>{const time=new Date(start+(first+i)*width);const label=width<86400000?time.toLocaleString([],{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):time.toLocaleDateString([],{month:"numeric",day:"numeric"});svg.append(node("text",{x:72+i*100,y:192,"text-anchor":"middle",class:"network-chart-axis"},label));});
-        for(const series of pingSeries) for(const metric of ["rate","latency"]) {
+        const xAt=(i)=>80+(pingBins.length>1?i*(chartWidth-110)/(pingBins.length-1):0);
+        pingBins.forEach((_,i)=>{if(i!==0 && i!==pingBins.length-1 && i%labelStep(pingBins.length)!==0)return;const time=new Date(start+(first+pingFirst+i)*width);const label=width<86400000?time.toLocaleString([],{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):time.toLocaleDateString([],{month:"numeric",day:"numeric"});svg.append(node("text",{x:xAt(i),y:192,"text-anchor":"middle",class:"network-chart-axis"},label));});
+        for(const series of pingSeries) {
+          const metric=pingMetric;
           let path="",connected=false;const points=[];
-          visibleBins.forEach((bin,i)=>{
+          pingBins.forEach((bin,i)=>{
             const v=bin[series.key];const value=metric==="rate"?(v.total?100*v.success/v.total:null):(v.measured?v.latency/v.measured:null);
             if(value==null){connected=false;return;}
-            const x=72+i*100,y=168-140*value/(metric==="rate"?100:latencyMax);
+            const x=xAt(i),y=168-140*value/(metric==="rate"?100:latencyMax);
             path+=`${connected?" L":" M"}${x} ${y}`;connected=true;points.push({x,y,value,i});
           });
-          svg.append(node("path",{d:path.trim(),class:"network-chart-line",stroke:series.color,style:`stroke:${series.color}`, ...(metric==="latency"?{"stroke-dasharray":"5 4"}:{})}));
-          for(const point of points){const circle=node("circle",{cx:point.x,cy:point.y,r:metric==="rate"?4:3,fill:series.color,stroke:"var(--inset)","stroke-width":2});const time=new Date(start+(first+point.i)*width);circle.append(node("title",{},`${series.title} · ${time.toLocaleString()} · ${metric==="rate"?"连通率 "+percentage(point.value):"平均延迟 "+point.value.toFixed(1)+" ms"}`));svg.append(circle);}
+          svg.append(node("path",{d:path.trim(),class:"network-chart-line",style:`stroke:${series.color}`}));
+          for(const point of points){const circle=node("circle",{cx:point.x,cy:point.y,r:metric==="rate"?4:3,fill:series.color,stroke:"var(--inset)","stroke-width":2});const time=new Date(start+(first+pingFirst+point.i)*width);circle.append(node("title",{},`${series.title} · ${time.toLocaleString()} · ${metric==="rate"?"连通率 "+percentage(point.value):"平均延迟 "+point.value.toFixed(1)+" ms"}`));svg.append(circle);}
         }
         const scroll=element("div","network-stat-scroll");scroll.append(svg);pingSection.append(scroll);
       }
       const pingInterval=width<3600000?`${width/60000} 分钟`:width<86400000?`${width/3600000} 小时`:"1 天";
-      pingSection.append(element("p","muted small",`实线：连通率（左轴） · 虚线：平均延迟（右轴） · 每点 ${pingInterval} · 数据缺失时折线断开 · 每 30 秒刷新`));
+      pingSection.append(element("p","muted small",`每点 ${pingInterval} · ${pingMetric==="latency"?"仅统计成功响应的平均延迟":"按检测次数计算连通率"} · 数据缺失时折线断开 · 每 30 秒刷新`));
       container.append(pingSection);
     } catch(error) { if(request===networkRequest && id===currentClientId) { message.textContent=error.message; byId("device-uptime-rate").textContent="总在线率：暂无数据"; } }
   }

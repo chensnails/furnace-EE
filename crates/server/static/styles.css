@@ -545,8 +545,8 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .network-stat-heading { display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin-bottom:12px; }
 .network-stat-chart h4 { margin:0; }
 .network-stat-summary { font-size:22px; font-variant-numeric:tabular-nums; color:var(--ink); }
-.network-stat-scroll { overflow-x:auto; }
-.network-stat-scroll svg { display:block; max-width:none; }
+.network-stat-scroll { width:100%; }
+.network-stat-scroll svg { display:block; width:100%; }
 .network-chart-grid { stroke:var(--line-soft); stroke-width:1; }
 .network-chart-axis { fill:var(--ink-soft); font-size:11px; font-variant-numeric:tabular-nums; }
 .network-chart-line { fill:none; stroke:var(--ember); stroke-width:2.5; stroke-linejoin:round; stroke-linecap:round; }
@@ -557,3 +557,9 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .ping-chart-legend-item { display:flex; align-items:center; flex-wrap:wrap; gap:7px; font-size:12px; color:var(--ink-soft); }
 .ping-chart-legend-item strong { color:var(--ink); }
 .ping-chart-dot { width:10px; height:10px; border-radius:50%; flex:none; }
+.network-overview { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:18px; }
+.network-overview-card { display:flex; flex-direction:column; gap:4px; padding:16px; border:1px solid var(--line-soft); border-radius:12px; background:var(--inset); color:var(--ink-soft); }
+.network-overview-card strong { color:var(--ink); font-size:24px; font-variant-numeric:tabular-nums; }
+.network-metric-switch { display:flex; gap:6px; }
+.network-metric-switch button[aria-pressed="true"], [data-network-period][aria-pressed="true"] { border-color:var(--ember); color:var(--ink); background:var(--surface-3); }
+@media (max-width:680px) { .network-overview { grid-template-columns:1fr; } .network-stat-heading { flex-wrap:wrap; } }
