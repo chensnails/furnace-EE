@@ -159,6 +159,14 @@ struct TaskRequest {
     client_ids: Vec<String>,
 }
 #[derive(Deserialize)]
+struct SoftwareBaselineRequest {
+    name: String,
+    program_name: String,
+    #[serde(default)]
+    required_version: String,
+    mode: String,
+}
+#[derive(Deserialize)]
 struct AlertAckRequest {
     note: String,
 }
@@ -293,6 +301,7 @@ pub fn router(state: AppState) -> Router {
     // Stable integration surface.  `/api/*` remains compatible with existing
     // agnets; new third-party integrations should target the versioned API.
     let v1 = Router::new()
+        .route("/operations/summary", get(operations_summary))
         .route("/clients", get(clients))
         .route("/clients/{id}", get(client))
         .route("/clients/{id}/telemetry", get(telemetry_history))
@@ -307,6 +316,7 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
 
     let admin = Router::new()
+        .route("/operations/summary", get(operations_summary))
         .route("/identity/candidates", get(identity_candidates))
         .route(
             "/identity/distinct",
@@ -328,6 +338,11 @@ pub fn router(state: AppState) -> Router {
             post(add_group_member).delete(remove_group_member),
         )
         .route("/tasks", get(list_tasks).post(create_task))
+        .route(
+            "/software-baselines",
+            get(list_software_baselines).post(create_software_baseline),
+        )
+        .route("/software-baselines/{id}", delete(delete_software_baseline))
         .route("/alerts/{client_id}/{kind}/ack", post(acknowledge_alert))
         .route("/audit", get(audit_log))
         .route("/retention", get(retention).put(save_retention))
@@ -382,7 +397,8 @@ async fn openapi() -> Json<Value> {
           "/clients/{id}/network-statistics/samples":{"get":{"summary":"网络统计","security":[{"bearerAuth":[]}]}},
           "/search":{"get":{"summary":"历史与最新快照搜索","security":[{"bearerAuth":[]}]}},
           "/events":{"get":{"summary":"全局事件","security":[{"bearerAuth":[]}]}},
-          "/alerts":{"get":{"summary":"当前告警","security":[{"bearerAuth":[]}]}}
+          "/alerts":{"get":{"summary":"当前告警","security":[{"bearerAuth":[]}]}},
+          "/operations/summary":{"get":{"summary":"终端运维健康汇总","security":[{"bearerAuth":[]}]}}
         },
         "components":{"securitySchemes":{"bearerAuth":{"type":"http","scheme":"bearer","bearerFormat":"Furnace server token"}}}
     }))
@@ -820,10 +836,10 @@ async fn probe_tasks(
     let tasks=state.with_database(move|db|{
         let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2)",params![key.0.as_slice(),id],|r|r.get(0))?;
         if !bound{return Err(ApiError::unauthorized())}
-        let mut s=db.prepare("SELECT t.id,t.kind FROM probe_tasks t JOIN probe_task_targets x ON x.task_id=t.id WHERE x.client_id=?1 AND x.status='queued' ORDER BY t.id LIMIT 20")?;
-        let rows=s.query_map(params![id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
-        for (task,_) in &rows { db.execute("UPDATE probe_task_targets SET status='issued',updated_at=?1 WHERE task_id=?2 AND client_id=?3",params![chrono::Utc::now().to_rfc3339(),task,id])?; }
-        Ok(rows.into_iter().map(|(id,kind)|json!({"id":id,"kind":kind})).collect::<Vec<_>>())
+        let mut s=db.prepare("SELECT t.id,t.kind,t.detail FROM probe_tasks t JOIN probe_task_targets x ON x.task_id=t.id WHERE x.client_id=?1 AND x.status='queued' ORDER BY t.id LIMIT 20")?;
+        let rows=s.query_map(params![id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<Result<Vec<_>,_>>()?;
+        for (task, _, _) in &rows { db.execute("UPDATE probe_task_targets SET status='issued',updated_at=?1 WHERE task_id=?2 AND client_id=?3",params![chrono::Utc::now().to_rfc3339(),task,id])?; }
+        Ok(rows.into_iter().map(|(id,kind,detail)|json!({"id":id,"kind":kind,"detail":detail})).collect::<Vec<_>>())
     }).await?;
     Ok(Json(json!({"tasks":tasks})))
 }
@@ -841,7 +857,7 @@ async fn probe_task_result(
     }
     let client = request.client_id;
     let status = request.status;
-    let result = request.result.chars().take(500).collect::<String>();
+    let result = request.result.chars().take(8_000).collect::<String>();
     state.with_database(move|db|{let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2)",params![key.0.as_slice(),client],|r|r.get(0))?;if !bound{return Err(ApiError::unauthorized())};if db.execute("UPDATE probe_task_targets SET status=?1,result=?2,updated_at=?3 WHERE task_id=?4 AND client_id=?5",params![status,result,chrono::Utc::now().to_rfc3339(),id,client])?==0{return Err(ApiError::not_found("任务"))};db.execute("UPDATE probe_tasks SET status=CASE WHEN EXISTS(SELECT 1 FROM probe_task_targets WHERE task_id=?1 AND status IN ('queued','issued')) THEN 'running' WHEN EXISTS(SELECT 1 FROM probe_task_targets WHERE task_id=?1 AND status='failed') THEN 'failed' ELSE 'done' END WHERE id=?1",params![id])?;Ok(())}).await?;
     Ok(Json(json!({"ok":true})))
 }
@@ -1154,6 +1170,22 @@ async fn active_alerts(State(state): State<AppState>) -> Result<Json<Value>, Api
     Ok(Json(json!({"alerts":alerts})))
 }
 
+/// A compact, stable operations summary for dashboards and external tooling.
+/// It deliberately returns aggregate health only, never inventory serial numbers.
+async fn operations_summary(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let summary = state.with_database(|db| {
+        let total: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL", [], |r| r.get(0))?;
+        let probes: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL AND client_kind='probe'", [], |r| r.get(0))?;
+        let online: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL AND last_seen_at >= datetime('now','-90 seconds')", [], |r| r.get(0))?;
+        let alerts: i64 = db.query_row("SELECT COUNT(*) FROM device_alerts a JOIN clients c ON c.client_id=a.client_id WHERE a.active=1 AND c.deleted_at IS NULL", [], |r| r.get(0))?;
+        let queued: i64 = db.query_row("SELECT COUNT(*) FROM probe_task_targets WHERE status IN ('queued','issued')", [], |r| r.get(0))?;
+        let failed: i64 = db.query_row("SELECT COUNT(*) FROM probe_tasks WHERE status='failed' AND requested_at >= datetime('now','-7 days')", [], |r| r.get(0))?;
+        let score = if probes == 0 { 100 } else { ((online * 70 / probes) + (30 - (alerts * 30 / probes).min(30))).clamp(0,100) };
+        Ok(json!({"generated_at":chrono::Utc::now().to_rfc3339(),"endpoints":{"total":total,"probes":probes,"online":online},"health_score":score,"alerts":{"active":alerts},"tasks":{"pending":queued,"failed_7d":failed}}))
+    }).await?;
+    Ok(Json(summary))
+}
+
 fn audit(
     db: &rusqlite::Connection,
     action: &str,
@@ -1252,8 +1284,10 @@ async fn create_task(
     State(state): State<AppState>,
     Json(request): Json<TaskRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    if !matches!(request.kind.as_str(), "collect" | "update" | "restart")
-        || request.client_ids.is_empty()
+    if !matches!(
+        request.kind.as_str(),
+        "collect" | "update" | "restart" | "diagnostics" | "network_test" | "service_status"
+    ) || request.client_ids.is_empty()
         || request.client_ids.len() > 500
     {
         return Err(ApiError::bad_request("任务或设备列表无效"));
@@ -1262,6 +1296,49 @@ async fn create_task(
     let ids = request.client_ids;
     let task=state.with_database(move|db|{let tx=db.unchecked_transaction()?;tx.execute("INSERT INTO probe_tasks(kind,requested_at) VALUES(?1,?2)",params![kind,chrono::Utc::now().to_rfc3339()])?;let id=tx.last_insert_rowid();for client in &ids {tx.execute("INSERT INTO probe_task_targets(task_id,client_id,updated_at) SELECT ?1,client_id,?2 FROM clients WHERE client_id=?3 AND client_kind='probe' AND deleted_at IS NULL",params![id,chrono::Utc::now().to_rfc3339(),client])?;}tx.commit()?;audit(db,"task_create",&id.to_string(),&kind)?;Ok(id)}).await?;
     Ok(Json(json!({"id":task,"queued":true})))
+}
+async fn list_software_baselines(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let items = state.with_database(|db| {
+        let mut s = db.prepare("SELECT id,name,program_name,required_version,mode,created_at FROM software_baselines ORDER BY name")?;
+        Ok(s.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"program_name":r.get::<_,String>(2)?,"required_version":r.get::<_,String>(3)?,"mode":r.get::<_,String>(4)?,"created_at":r.get::<_,String>(5)?})))?.collect::<Result<Vec<_>,_>>()?)
+    }).await?;
+    Ok(Json(json!({"items":items})))
+}
+async fn create_software_baseline(
+    State(state): State<AppState>,
+    Json(request): Json<SoftwareBaselineRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let name = request.name.trim().to_owned();
+    let program = request.program_name.trim().to_owned();
+    let version = request
+        .required_version
+        .trim()
+        .chars()
+        .take(120)
+        .collect::<String>();
+    let mode = request.mode;
+    if name.is_empty()
+        || program.is_empty()
+        || name.chars().count() > 80
+        || program.chars().count() > 160
+        || !matches!(mode.as_str(), "required" | "blocked")
+    {
+        return Err(ApiError::bad_request("软件基线参数无效"));
+    }
+    let id=state.with_database(move|db| { db.execute("INSERT INTO software_baselines(name,program_name,required_version,mode,created_at) VALUES(?1,?2,?3,?4,?5)",params![name,program,version,mode,chrono::Utc::now().to_rfc3339()])?; let id=db.last_insert_rowid(); audit(db,"software_baseline_create",&id.to_string(),"")?; Ok(id) }).await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn delete_software_baseline(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| {
+            db.execute("DELETE FROM software_baselines WHERE id=?1", params![id])?;
+            audit(db, "software_baseline_delete", &id.to_string(), "")
+        })
+        .await?;
+    Ok(Json(json!({"deleted":true})))
 }
 async fn acknowledge_alert(
     State(state): State<AppState>,

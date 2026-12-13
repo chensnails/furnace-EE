@@ -326,6 +326,19 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             note TEXT NOT NULL DEFAULT '', PRIMARY KEY(client_id,kind)
         );",
     )?;
+    // P3: software baselines are intentionally declarative.  They are evaluated
+    // against the latest inventory only; the server never installs or removes software.
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS software_baselines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            program_name TEXT NOT NULL,
+            required_version TEXT NOT NULL DEFAULT '',
+            mode TEXT NOT NULL DEFAULT 'required' CHECK(mode IN ('required','blocked')),
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_software_baselines_program ON software_baselines(program_name);",
+    )?;
     recompute_changes(connection)?;
     Ok(())
 }

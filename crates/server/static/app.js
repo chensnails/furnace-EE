@@ -62,7 +62,7 @@
     workspace.hidden=true; pageHost.hidden=false;
     for (const pageId of pageDialogs) byId(pageId).hidden=pageId!==id;
     document.querySelectorAll(".side-nav-item").forEach(node=>node.classList.toggle("active", node.id === navId));
-    const labels={"identity-dialog":"资产治理","event-center-dialog":"风险与告警","operations-dialog":"运维任务","probe-dialog":"采集节点管理"};
+    const labels={"identity-dialog":"终端身份整理","event-center-dialog":"告警与事件","operations-dialog":"终端运维工作台","probe-dialog":"agnet 管理"};
     byId("nav-current").textContent = labels[id] || "企业资产";
     history.replaceState({page:id}, "", `#${id.replace("-dialog", "")}`);
     pageHost.scrollIntoView({block:"start"});
@@ -412,6 +412,10 @@
     try {
       const data = await api("/api/clients");
       clients = Array.isArray(data.clients) ? data.clients : [];
+      void api("/api/admin/operations/summary").then(summary => {
+        const copy=byId("overview-copy");
+        if (copy) copy.textContent=`健康评分 ${summary.health_score}/100 · ${summary.endpoints.online}/${summary.endpoints.probes} 台 agnet 在线 · ${summary.alerts.active} 条活动告警`;
+      }).catch(() => {});
       if (deviceSearch.value.trim()) scheduleSnapshotSearch();
       setConnection(true);
       renderClients();
@@ -2646,18 +2650,21 @@
   byId("dashboard-nav-button").addEventListener("click", showDashboardPage);
   const operationsDialog = byId("operations-dialog");
   async function loadOperations() {
-    const [groups, tasks, retention, audit, software] = await Promise.all([api("/api/admin/groups"), api("/api/admin/tasks"), api("/api/admin/retention"), api("/api/admin/audit"), api("/api/software")]);
+    const [groups, tasks, retention, audit, software, baselines, summary] = await Promise.all([api("/api/admin/groups"), api("/api/admin/tasks"), api("/api/admin/retention"), api("/api/admin/audit"), api("/api/software"), api("/api/admin/software-baselines"), api("/api/admin/operations/summary")]);
     const groupList=byId("group-list"); clear(groupList);
     if (!groups.groups.length) groupList.append(element("p","muted small","尚未创建分组"));
     for (const group of groups.groups) { const row=element("div","network-stat-chart"); row.append(element("strong","",group.name),element("span","muted small",`${group.device_count} 台`)); const del=element("button","danger compact","删除"); del.type="button"; del.addEventListener("click",async()=>{try{await api(`/api/admin/groups/${group.id}`,{method:"DELETE"});await loadOperations();}catch(e){showToast(e.message)}});row.append(del);groupList.append(row); }
-    const taskList=byId("task-list");clear(taskList); for(const task of tasks.tasks.slice(0,12)){taskList.append(element("p","muted small",`#${task.id} · ${task.kind} · ${task.done}/${task.targets} · ${formatTime(task.requested_at)}`));}
+    const taskList=byId("task-list");clear(taskList); for(const task of tasks.tasks.slice(0,12)){taskList.append(element("p","muted small",`#${task.id} · ${task.kind} · ${task.status} · ${task.done}/${task.targets} · ${formatTime(task.requested_at)}`));}
     const softwareList=byId("software-list");clear(softwareList); for(const item of software.items.sort((a,b)=>b.devices-a.devices||a.name.localeCompare(b.name)).slice(0,50)){softwareList.append(element("p","muted small",`${item.name}${item.version ? ` ${item.version}` : ""} · ${item.devices} 台${item.publisher ? ` · ${item.publisher}` : ""}`));}
+    const baselineList=byId("baseline-list");clear(baselineList); if(!baselines.items.length) baselineList.append(element("p","muted small","尚未建立软件基线")); for(const base of baselines.items){const row=element("div","network-stat-chart");row.append(element("strong","",base.name),element("span","muted small",`${base.mode === "required" ? "必须安装" : "禁止安装"} · ${base.program_name}${base.required_version ? ` ${base.required_version}` : ""}`));const del=element("button","danger compact","删除");del.type="button";del.addEventListener("click",async()=>{try{await api(`/api/admin/software-baselines/${base.id}`,{method:"DELETE"});await loadOperations();}catch(e){showToast(e.message)}});row.append(del);baselineList.append(row);}
+    const opsSummary=byId("operations-summary"); if(opsSummary) opsSummary.textContent=`健康 ${summary.health_score}/100 · 在线 ${summary.endpoints.online}/${summary.endpoints.probes} · 告警 ${summary.alerts.active} · 待执行 ${summary.tasks.pending}`;
     byId("retention-telemetry").value=retention.telemetry_days;byId("retention-events").value=retention.events_days;byId("retention-snapshots").value=retention.snapshots_per_device;
     const auditList=byId("audit-list");clear(auditList);for(const entry of audit.entries.slice(0,12)){auditList.append(element("p","muted small",`${formatTime(entry.created_at)} · ${entry.action} · ${entry.subject}`));}
   }
   byId("operations-button").addEventListener("click",()=>{showPage("operations-dialog", "operations-button");void loadOperations().catch(e=>showToast(e.message));});
   byId("close-operations").addEventListener("click",showDashboardPage);
   byId("create-group").addEventListener("click",async()=>{try{const name=byId("group-name").value.trim();if(!name)throw new Error("请输入分组名称");await api("/api/admin/groups",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,color:byId("group-color").value})});byId("group-name").value="";await loadOperations();showToast("分组已创建");}catch(e){showToast(e.message)}});
+  byId("create-baseline").addEventListener("click",async()=>{try{const name=byId("baseline-name").value.trim(),program_name=byId("baseline-program").value.trim();if(!name||!program_name)throw new Error("请输入基线名称和软件名称");await api("/api/admin/software-baselines",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,program_name,mode:byId("baseline-mode").value})});byId("baseline-name").value="";byId("baseline-program").value="";await loadOperations();showToast("软件基线已创建");}catch(e){showToast(e.message)}});
   document.querySelectorAll(".task-button").forEach(button=>button.addEventListener("click",async()=>{try{const client_ids=byId("task-client-ids").value.split(",").map(v=>v.trim()).filter(Boolean);if(!client_ids.length)throw new Error("请输入 agnet 设备编号");await api("/api/admin/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:button.dataset.task,client_ids})});await loadOperations();showToast("运维任务已创建");}catch(e){showToast(e.message)}}));
   byId("save-retention").addEventListener("click",async()=>{try{await api("/api/admin/retention",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({telemetry_days:Number(byId("retention-telemetry").value),events_days:Number(byId("retention-events").value),snapshots_per_device:Number(byId("retention-snapshots").value)})});showToast("保留策略已保存");}catch(e){showToast(e.message)}});
   function applyAttentionFilter(status, change) {

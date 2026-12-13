@@ -98,6 +98,32 @@ fn recent_errors() -> Vec<String> {
         .collect()
 }
 
+fn diagnostic_report() -> String {
+    let service = if cfg!(windows) {
+        "FurnaceEEAgnet"
+    } else {
+        "furnace-probe.service"
+    };
+    let mut report = serde_json::json!({
+        "agent_version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "service": service,
+        "recent_errors": recent_errors(),
+    });
+    if let Some(object) = report.as_object_mut() {
+        object.insert(
+            "config_readable".into(),
+            serde_json::json!(
+                config_dir()
+                    .ok()
+                    .is_some_and(|d| d.join("probe.json").is_file())
+            ),
+        );
+    }
+    report.to_string()
+}
+
 fn entry() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -308,25 +334,44 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
             match update::tasks(&client, &settings, &id).await {
                 Ok(tasks) => {
                     for task in tasks {
-                        let outcome = match task.kind.as_str() {
+                        // Reserved for future, server-defined task metadata.  Do not execute
+                        // it as a command: task kinds remain an explicit allow-list below.
+                        let _task_context = &task.detail;
+                        let outcome: Result<String, String> = match task.kind.as_str() {
                             "collect" => {
                                 inventory_due = now;
                                 telemetry_due = now;
-                                Ok("已安排立即采集")
+                                Ok("已安排立即采集".into())
                             }
                             "update" => {
                                 update_due = now;
-                                Ok("已安排更新检查")
+                                Ok("已安排更新检查".into())
                             }
-                            "restart" => schedule_service_restart().map(|_| "已安排服务重启"),
-                            _ => Err("未知任务"),
+                            "restart" => schedule_service_restart()
+                                .map(|_| "已安排服务重启".into())
+                                .map_err(str::to_owned),
+                            "diagnostics" => Ok(diagnostic_report()),
+                            "service_status" => Ok("服务入口运行中；详细状态请见下一次心跳".into()),
+                            "network_test" => {
+                                #[cfg(windows)]
+                                {
+                                    let observations = connectivity::collect(&settings.server_url);
+                                    Ok(serde_json::to_string(&observations)
+                                        .unwrap_or_else(|_| "[]".into()))
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    Err("当前平台尚未提供网络测试".into())
+                                }
+                            }
+                            _ => Err("未知任务".into()),
                         };
                         let (status, result) = match outcome {
                             Ok(text) => ("done", text),
                             Err(text) => ("failed", text),
                         };
                         if let Err(error) =
-                            update::task_result(&client, &settings, &id, &task, status, result)
+                            update::task_result(&client, &settings, &id, &task, status, &result)
                                 .await
                         {
                             log(&format!("任务结果上报失败：{error}"));

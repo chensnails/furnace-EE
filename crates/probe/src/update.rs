@@ -30,6 +30,8 @@ struct Policy {
 pub struct Task {
     pub id: i64,
     pub kind: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 pub async fn tasks(
