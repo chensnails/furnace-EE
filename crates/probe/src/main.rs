@@ -65,6 +65,21 @@ fn log(message: &str) {
     }
 }
 
+fn schedule_service_restart() -> Result<(), &'static str> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd.exe").args(["/C", "timeout /t 2 /nobreak >NUL & sc stop FurnaceEEAgnet >NUL & sc start FurnaceEEAgnet >NUL"]).spawn().map(|_|()).map_err(|_|"无法启动服务重启命令")
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("sh")
+            .args(["-c", "sleep 2; systemctl restart furnace-probe.service"])
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "无法启动服务重启命令")
+    }
+}
+
 fn recent_errors() -> Vec<String> {
     let Ok(dir) = config_dir() else {
         return Vec::new();
@@ -212,6 +227,7 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
     let mut update_due = std::time::Instant::now() + Duration::from_secs(30);
     #[cfg(not(windows))]
     let mut update_due = std::time::Instant::now() + Duration::from_secs(120);
+    let mut task_due = std::time::Instant::now() + Duration::from_secs(20);
     while !stop.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
         if now >= inventory_due {
@@ -270,6 +286,39 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(error) => log(&format!("agnet更新检查失败：{error}")),
+            }
+        }
+        if now >= task_due {
+            task_due = now + Duration::from_secs(30);
+            match update::tasks(&client, &settings, &id).await {
+                Ok(tasks) => {
+                    for task in tasks {
+                        let outcome = match task.kind.as_str() {
+                            "collect" => {
+                                inventory_due = now;
+                                telemetry_due = now;
+                                Ok("已安排立即采集")
+                            }
+                            "update" => {
+                                update_due = now;
+                                Ok("已安排更新检查")
+                            }
+                            "restart" => schedule_service_restart().map(|_| "已安排服务重启"),
+                            _ => Err("未知任务"),
+                        };
+                        let (status, result) = match outcome {
+                            Ok(text) => ("done", text),
+                            Err(text) => ("failed", text),
+                        };
+                        if let Err(error) =
+                            update::task_result(&client, &settings, &id, &task, status, result)
+                                .await
+                        {
+                            log(&format!("任务结果上报失败：{error}"));
+                        }
+                    }
+                }
+                Err(error) => log(&format!("任务查询失败：{error}")),
             }
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

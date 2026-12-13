@@ -263,6 +263,12 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .live-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
 .live-columns h4 { margin: 0 0 8px; color: var(--ink-soft); font-size: 11.5px; letter-spacing: .06em; }
 .live-list { display: grid; gap: 6px; }
+.inline-form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.inline-form input { min-width: 120px; }
+.inline-form label { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
+.inline-form input[type="color"] { min-width: 42px; width: 42px; padding: 2px; }
+.json-dialog section { margin-top: 18px; }
+.json-dialog section h3 { margin: 0 0 8px; }
 .live-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 11px; border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--surface-1); font-size: 11.5px; }
 .live-row span:last-child { color: #d2b39a; font-variant-numeric: tabular-nums; text-align: right; }
 .net-row { align-items: flex-start; }

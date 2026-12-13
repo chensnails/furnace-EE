@@ -292,6 +292,40 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         PRIMARY KEY(client_id,kind)
     );",
     )?;
+    // P2: groups, operational task queue, alert acknowledgement and auditable admin actions.
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS device_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+            color TEXT NOT NULL DEFAULT '#75c8ff', created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS device_group_members (
+            group_id INTEGER NOT NULL REFERENCES device_groups(id) ON DELETE CASCADE,
+            client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+            PRIMARY KEY(group_id,client_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_group_members_client ON device_group_members(client_id);
+        CREATE TABLE IF NOT EXISTS admin_audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, subject TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_created ON admin_audit_log(created_at DESC);
+        CREATE TABLE IF NOT EXISTS probe_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+            requested_at TEXT NOT NULL, requested_by TEXT NOT NULL DEFAULT 'admin',
+            status TEXT NOT NULL DEFAULT 'queued', detail TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS probe_task_targets (
+            task_id INTEGER NOT NULL REFERENCES probe_tasks(id) ON DELETE CASCADE,
+            client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+            status TEXT NOT NULL DEFAULT 'queued', result TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL,
+            PRIMARY KEY(task_id,client_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_targets_client ON probe_task_targets(client_id,status);
+        CREATE TABLE IF NOT EXISTS alert_acknowledgements (
+            client_id TEXT NOT NULL, kind TEXT NOT NULL, acknowledged_at TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '', PRIMARY KEY(client_id,kind)
+        );",
+    )?;
     recompute_changes(connection)?;
     Ok(())
 }

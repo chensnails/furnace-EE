@@ -15,8 +15,8 @@ use furnace_protocol::{TelemetryPayload, TelemetryResponse, UploadPayload, Uploa
 use rand::RngCore;
 use rusqlite::Connection;
 use rusqlite::{OptionalExtension, params};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -118,6 +118,17 @@ struct ProbePolicyRequest {
     #[serde(default)]
     agent_version: Option<String>,
 }
+#[derive(Deserialize)]
+struct ProbeTasksRequest {
+    client_id: String,
+}
+#[derive(Deserialize)]
+struct ProbeTaskResult {
+    client_id: String,
+    status: String,
+    #[serde(default)]
+    result: String,
+}
 
 #[derive(Deserialize)]
 struct ProbeKeySettings {
@@ -131,6 +142,31 @@ struct GithubProxySettings {
 #[derive(Deserialize)]
 struct RecoverProbeKey {
     token: String,
+}
+#[derive(Deserialize)]
+struct GroupRequest {
+    name: String,
+    #[serde(default)]
+    color: String,
+}
+#[derive(Deserialize)]
+struct GroupMemberRequest {
+    client_id: String,
+}
+#[derive(Deserialize)]
+struct TaskRequest {
+    kind: String,
+    client_ids: Vec<String>,
+}
+#[derive(Deserialize)]
+struct AlertAckRequest {
+    note: String,
+}
+#[derive(Deserialize, Serialize)]
+struct RetentionRequest {
+    telemetry_days: u64,
+    events_days: u64,
+    snapshots_per_device: u64,
 }
 struct StoredProbeKey {
     name: String,
@@ -238,11 +274,14 @@ pub fn router(state: AppState) -> Router {
         .route("/clients/{id}/agent-errors", get(agent_errors))
         .route("/events", get(all_events))
         .route("/alerts", get(active_alerts))
+        .route("/software", get(software_inventory))
         .route("/clients/{id}/agnet-status", get(agnet_status))
         .route("/snapshots/{id}", get(snapshot))
         .route("/compare", get(compare))
         .route("/telemetry", post(ingest_telemetry))
         .route("/probe/policy", post(probe_policy))
+        .route("/probe/tasks", post(probe_tasks))
+        .route("/probe/tasks/{id}/result", post(probe_task_result))
         .route("/probe/asset", get(probe_asset))
         .route("/probe/asset/metadata", get(probe_asset_metadata))
         .route("/update/check", get(crate::update::check))
@@ -266,6 +305,16 @@ pub fn router(state: AppState) -> Router {
         .route("/agnet-proxy", get(get_agnet_proxy).put(set_agnet_proxy))
         .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
         .route("/alert-rules", get(alert_rules).put(save_alert_rules))
+        .route("/groups", get(list_groups).post(create_group))
+        .route("/groups/{id}", delete(delete_group))
+        .route(
+            "/groups/{id}/members",
+            post(add_group_member).delete(remove_group_member),
+        )
+        .route("/tasks", get(list_tasks).post(create_task))
+        .route("/alerts/{client_id}/{kind}/ack", post(acknowledge_alert))
+        .route("/audit", get(audit_log))
+        .route("/retention", get(retention).put(save_retention))
         .route(
             "/probe-keys/{id}",
             get(probe_key_detail)
@@ -714,6 +763,44 @@ async fn probe_policy(
     ))
 }
 
+async fn probe_tasks(
+    State(state): State<AppState>,
+    probe: Option<Extension<ProbeCredential>>,
+    Json(request): Json<ProbeTasksRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(Extension(key)) = probe else {
+        return Err(ApiError::unauthorized());
+    };
+    let id = request.client_id;
+    let tasks=state.with_database(move|db|{
+        let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2)",params![key.0.as_slice(),id],|r|r.get(0))?;
+        if !bound{return Err(ApiError::unauthorized())}
+        let mut s=db.prepare("SELECT t.id,t.kind FROM probe_tasks t JOIN probe_task_targets x ON x.task_id=t.id WHERE x.client_id=?1 AND x.status='queued' ORDER BY t.id LIMIT 20")?;
+        let rows=s.query_map(params![id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+        for (task,_) in &rows { db.execute("UPDATE probe_task_targets SET status='issued',updated_at=?1 WHERE task_id=?2 AND client_id=?3",params![chrono::Utc::now().to_rfc3339(),task,id])?; }
+        Ok(rows.into_iter().map(|(id,kind)|json!({"id":id,"kind":kind})).collect::<Vec<_>>())
+    }).await?;
+    Ok(Json(json!({"tasks":tasks})))
+}
+async fn probe_task_result(
+    State(state): State<AppState>,
+    probe: Option<Extension<ProbeCredential>>,
+    JsonPath(id): JsonPath<i64>,
+    Json(request): Json<ProbeTaskResult>,
+) -> Result<Json<Value>, ApiError> {
+    let Some(Extension(key)) = probe else {
+        return Err(ApiError::unauthorized());
+    };
+    if !matches!(request.status.as_str(), "done" | "failed") {
+        return Err(ApiError::bad_request("任务状态无效"));
+    }
+    let client = request.client_id;
+    let status = request.status;
+    let result = request.result.chars().take(500).collect::<String>();
+    state.with_database(move|db|{let bound:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2)",params![key.0.as_slice(),client],|r|r.get(0))?;if !bound{return Err(ApiError::unauthorized())};if db.execute("UPDATE probe_task_targets SET status=?1,result=?2,updated_at=?3 WHERE task_id=?4 AND client_id=?5",params![status,result,chrono::Utc::now().to_rfc3339(),id,client])?==0{return Err(ApiError::not_found("任务"))};db.execute("UPDATE probe_tasks SET status=CASE WHEN EXISTS(SELECT 1 FROM probe_task_targets WHERE task_id=?1 AND status IN ('queued','issued')) THEN 'running' WHEN EXISTS(SELECT 1 FROM probe_task_targets WHERE task_id=?1 AND status='failed') THEN 'failed' ELSE 'done' END WHERE id=?1",params![id])?;Ok(())}).await?;
+    Ok(Json(json!({"ok":true})))
+}
+
 fn schedule_agnet_cache(proxy: Option<String>) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
@@ -1003,12 +1090,178 @@ async fn all_events(State(state): State<AppState>) -> Result<Json<Value>, ApiErr
     Ok(Json(json!({"events":events})))
 }
 
+async fn software_inventory(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let items = state.with_database(|db| {
+        let mut statement = db.prepare("SELECT s.payload_json FROM snapshots s JOIN (SELECT client_id,MAX(id) id FROM snapshots GROUP BY client_id) x ON x.id=s.id JOIN clients c ON c.client_id=s.client_id WHERE c.deleted_at IS NULL")?;
+        let texts=statement.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        let mut counts=std::collections::BTreeMap::<(String,String,String),i64>::new();
+        for text in texts { if let Ok(payload)=serde_json::from_str::<UploadPayload>(&text) { for program in payload.hardware.installed_programs { let name=program.name.unwrap_or_default().trim().to_owned(); if !name.is_empty() { *counts.entry((name,program.version.unwrap_or_default(),program.publisher.unwrap_or_default())).or_default()+=1; } } } }
+        Ok(counts.into_iter().map(|((name,version,publisher),devices)|json!({"name":name,"version":version,"publisher":publisher,"devices":devices})).collect::<Vec<_>>())
+    }).await?;
+    Ok(Json(json!({"items":items})))
+}
+
 async fn active_alerts(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let alerts = state.with_database(|db| {
         let mut s = db.prepare("SELECT a.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),a.kind,a.updated_at FROM device_alerts a JOIN clients c ON c.client_id=a.client_id WHERE a.active=1 AND c.deleted_at IS NULL ORDER BY a.updated_at DESC")?;
         Ok(s.query_map([], |r| Ok(json!({"client_id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"updated_at":r.get::<_,String>(3)?})))?.collect::<Result<Vec<_>,_>>()?)
     }).await?;
     Ok(Json(json!({"alerts":alerts})))
+}
+
+fn audit(
+    db: &rusqlite::Connection,
+    action: &str,
+    subject: &str,
+    detail: &str,
+) -> Result<(), ApiError> {
+    db.execute(
+        "INSERT INTO admin_audit_log(action,subject,detail,created_at) VALUES(?1,?2,?3,?4)",
+        params![action, subject, detail, chrono::Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
+async fn list_groups(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let groups=state.with_database(|db| { let mut s=db.prepare("SELECT g.id,g.name,g.color,g.created_at,COUNT(m.client_id) FROM device_groups g LEFT JOIN device_group_members m ON m.group_id=g.id GROUP BY g.id ORDER BY g.name")?; Ok(s.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"color":r.get::<_,String>(2)?,"created_at":r.get::<_,String>(3)?,"device_count":r.get::<_,i64>(4)?})))?.collect::<Result<Vec<_>,_>>()?) }).await?;
+    Ok(Json(json!({"groups":groups})))
+}
+async fn create_group(
+    State(state): State<AppState>,
+    Json(request): Json<GroupRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let name = request.name.trim().to_owned();
+    let color = if request.color.trim().is_empty() {
+        "#75c8ff".to_owned()
+    } else {
+        request.color.trim().to_owned()
+    };
+    if name.is_empty() || name.chars().count() > 80 || !color.starts_with('#') || color.len() != 7 {
+        return Err(ApiError::bad_request("分组名称或颜色无效"));
+    }
+    let id = state
+        .with_database(move |db| {
+            db.execute(
+                "INSERT INTO device_groups(name,color,created_at) VALUES(?1,?2,?3)",
+                params![name, color, chrono::Utc::now().to_rfc3339()],
+            )?;
+            let id = db.last_insert_rowid();
+            audit(db, "group_create", &id.to_string(), "")?;
+            Ok(id)
+        })
+        .await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn delete_group(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| {
+            db.execute("DELETE FROM device_groups WHERE id=?1", params![id])?;
+            audit(db, "group_delete", &id.to_string(), "")
+        })
+        .await?;
+    Ok(Json(json!({"deleted":true})))
+}
+async fn add_group_member(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+    Json(request): Json<GroupMemberRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let client = request.client_id;
+    state
+        .with_database(move |db| {
+            db.execute(
+                "INSERT OR IGNORE INTO device_group_members(group_id,client_id) VALUES(?1,?2)",
+                params![id, client],
+            )?;
+            audit(db, "group_add_device", &id.to_string(), &client)
+        })
+        .await?;
+    Ok(Json(json!({"saved":true})))
+}
+async fn remove_group_member(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+    Json(request): Json<GroupMemberRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let client = request.client_id;
+    state
+        .with_database(move |db| {
+            db.execute(
+                "DELETE FROM device_group_members WHERE group_id=?1 AND client_id=?2",
+                params![id, client],
+            )?;
+            audit(db, "group_remove_device", &id.to_string(), &client)
+        })
+        .await?;
+    Ok(Json(json!({"saved":true})))
+}
+
+async fn list_tasks(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let tasks=state.with_database(|db|{let mut s=db.prepare("SELECT t.id,t.kind,t.requested_at,t.status,t.detail,COUNT(x.client_id),SUM(x.status='done') FROM probe_tasks t LEFT JOIN probe_task_targets x ON x.task_id=t.id GROUP BY t.id ORDER BY t.id DESC LIMIT 200")?;Ok(s.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"requested_at":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"detail":r.get::<_,String>(4)?,"targets":r.get::<_,i64>(5)?,"done":r.get::<_,Option<i64>>(6)?.unwrap_or(0)})))?.collect::<Result<Vec<_>,_>>()?)}).await?;
+    Ok(Json(json!({"tasks":tasks})))
+}
+async fn create_task(
+    State(state): State<AppState>,
+    Json(request): Json<TaskRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if !matches!(request.kind.as_str(), "collect" | "update" | "restart")
+        || request.client_ids.is_empty()
+        || request.client_ids.len() > 500
+    {
+        return Err(ApiError::bad_request("任务或设备列表无效"));
+    }
+    let kind = request.kind;
+    let ids = request.client_ids;
+    let task=state.with_database(move|db|{let tx=db.unchecked_transaction()?;tx.execute("INSERT INTO probe_tasks(kind,requested_at) VALUES(?1,?2)",params![kind,chrono::Utc::now().to_rfc3339()])?;let id=tx.last_insert_rowid();for client in &ids {tx.execute("INSERT INTO probe_task_targets(task_id,client_id,updated_at) SELECT ?1,client_id,?2 FROM clients WHERE client_id=?3 AND client_kind='probe' AND deleted_at IS NULL",params![id,chrono::Utc::now().to_rfc3339(),client])?;}tx.commit()?;audit(db,"task_create",&id.to_string(),&kind)?;Ok(id)}).await?;
+    Ok(Json(json!({"id":task,"queued":true})))
+}
+async fn acknowledge_alert(
+    State(state): State<AppState>,
+    JsonPath((client_id, kind)): JsonPath<(String, String)>,
+    Json(request): Json<AlertAckRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let note = request.note.trim().chars().take(500).collect::<String>();
+    state.with_database(move|db|{db.execute("INSERT INTO alert_acknowledgements(client_id,kind,acknowledged_at,note) VALUES(?1,?2,?3,?4) ON CONFLICT(client_id,kind) DO UPDATE SET acknowledged_at=excluded.acknowledged_at,note=excluded.note",params![client_id,kind,chrono::Utc::now().to_rfc3339(),note])?;audit(db,"alert_ack",&client_id,&kind)}).await?;
+    Ok(Json(json!({"acknowledged":true})))
+}
+async fn audit_log(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let entries=state.with_database(|db|{let mut s=db.prepare("SELECT id,action,subject,detail,created_at FROM admin_audit_log ORDER BY id DESC LIMIT 500")?;Ok(s.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"action":r.get::<_,String>(1)?,"subject":r.get::<_,String>(2)?,"detail":r.get::<_,String>(3)?,"created_at":r.get::<_,String>(4)?})))?.collect::<Result<Vec<_>,_>>()?)}).await?;
+    Ok(Json(json!({"entries":entries})))
+}
+const DEFAULT_RETENTION: &str =
+    r#"{"telemetry_days":90,"events_days":365,"snapshots_per_device":100}"#;
+async fn retention(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let v = state
+        .with_database(|db| {
+            let s: Option<String> = db
+                .query_row(
+                    "SELECT value FROM meta WHERE key='retention_rules'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            serde_json::from_str::<Value>(s.as_deref().unwrap_or(DEFAULT_RETENTION))
+                .map_err(ApiError::internal)
+        })
+        .await?;
+    Ok(Json(v))
+}
+async fn save_retention(
+    State(state): State<AppState>,
+    Json(rules): Json<RetentionRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if !(7..=3650).contains(&rules.telemetry_days)
+        || !(30..=3650).contains(&rules.events_days)
+        || !(10..=1000).contains(&rules.snapshots_per_device)
+    {
+        return Err(ApiError::bad_request("保留策略无效"));
+    }
+    let text = serde_json::to_string(&rules).map_err(ApiError::internal)?;
+    state.with_database(move|db|{db.execute("INSERT INTO meta(key,value) VALUES('retention_rules',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![text])?;audit(db,"retention_save","server","")}).await?;
+    Ok(Json(json!({"saved":true})))
 }
 
 const DEFAULT_ALERT_RULES: &str =

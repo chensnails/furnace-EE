@@ -44,6 +44,7 @@
         <button id="server-update-button" class="ghost" type="button" title="从 GitHub Releases 检查并更新收集端">检查更新</button>
         <button id="identity-review-button" class="ghost" type="button">疑似重复</button>
         <button id="event-center-button" class="ghost" type="button">事件中心</button>
+        <button id="operations-button" class="ghost" type="button">运维中心</button>
         <button id="probe-management-button" class="ghost" type="button">agnet管理</button>
         <button id="theme-button" class="ghost" type="button" title="当前玻璃效果，点击切换主题">主题：玻璃效果</button>
         <button id="logout-button" class="ghost" type="button">退出</button>
@@ -288,6 +289,14 @@
     <div class="dialog-heading"><div><p class="eyebrow">EVENT CENTER</p><h2>事件与告警</h2></div><button id="close-event-center" class="icon-button" type="button" aria-label="关闭">×</button></div>
     <section><h3>当前告警</h3><div id="active-alerts" class="identity-candidates"></div></section>
     <section><h3>最近事件</h3><label>类型 <select id="event-center-filter"><option value="all">全部</option><option value="online">恢复在线</option><option value="offline">离线</option><option value="alert">告警状态</option></select></label><div id="all-events" class="identity-candidates"></div></section>
+  </dialog>
+  <dialog id="operations-dialog" class="json-dialog">
+    <div class="dialog-heading"><div><p class="eyebrow">P2 OPERATIONS</p><h2>运维中心</h2></div><button id="close-operations" class="icon-button" type="button" aria-label="关闭">×</button></div>
+    <section><h3>设备分组</h3><div class="inline-form"><input id="group-name" maxlength="80" placeholder="例如：财务部 / 三楼会议室"><input id="group-color" type="color" value="#75c8ff"><button id="create-group" class="ghost compact" type="button">新建分组</button></div><div id="group-list" class="live-list"></div></section>
+    <section><h3>批量运维</h3><p class="muted small">输入 agnet 设备编号，以逗号分隔。任务将由 agnet 在下一次策略检查时接收。</p><input id="task-client-ids" placeholder="设备编号，逗号分隔"><div class="dialog-actions"><button data-task="collect" class="ghost compact task-button" type="button">立即采集</button><button data-task="update" class="ghost compact task-button" type="button">检查更新</button><button data-task="restart" class="ghost compact task-button" type="button">重启 agnet</button></div><div id="task-list" class="live-list"></div></section>
+    <section><h3>软件资产</h3><p class="muted small">按各设备最新硬件快照汇总，显示已安装程序及覆盖数量。</p><div id="software-list" class="live-list"></div></section>
+    <section><h3>数据保留</h3><div class="inline-form"><label>遥测天数<input id="retention-telemetry" type="number" min="7" max="3650"></label><label>事件天数<input id="retention-events" type="number" min="30" max="3650"></label><label>每设备快照<input id="retention-snapshots" type="number" min="10" max="1000"></label><button id="save-retention" class="ghost compact" type="button">保存策略</button></div></section>
+    <section><h3>管理审计</h3><div id="audit-list" class="live-list"></div></section>
   </dialog>
   <dialog id="note-dialog" class="json-dialog note-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">DEVICE ALIAS</p><h2>设备备注命名</h2></div><button id="close-note" class="icon-button" type="button" aria-label="关闭">×</button></div>

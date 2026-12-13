@@ -26,6 +26,62 @@ struct Policy {
     #[serde(default)]
     local_sha256: Option<String>,
 }
+#[derive(Deserialize)]
+pub struct Task {
+    pub id: i64,
+    pub kind: String,
+}
+
+pub async fn tasks(
+    client: &reqwest::Client,
+    settings: &Config,
+    id: &str,
+) -> Result<Vec<Task>, String> {
+    client
+        .post(format!(
+            "{}/api/probe/tasks",
+            settings.server_url.trim_end_matches('/')
+        ))
+        .bearer_auth(&settings.token)
+        .json(&serde_json::json!({"client_id":id}))
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .get("tasks")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| e.to_string())
+        .map(|v| v.unwrap_or_default())
+}
+pub async fn task_result(
+    client: &reqwest::Client,
+    settings: &Config,
+    client_id: &str,
+    task: &Task,
+    status: &str,
+    result: &str,
+) -> Result<(), String> {
+    client
+        .post(format!(
+            "{}/api/probe/tasks/{}/result",
+            settings.server_url.trim_end_matches('/'),
+            task.id
+        ))
+        .bearer_auth(&settings.token)
+        .json(&serde_json::json!({"client_id":client_id,"status":status,"result":result}))
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+    Ok(())
+}
 #[cfg(not(windows))]
 #[derive(Deserialize)]
 struct Release {
