@@ -36,7 +36,7 @@
         <div><strong>炉大师</strong><span>设备收集中心</span></div>
       </div>
       <nav class="breadcrumbs" aria-label="当前位置">
-        <span>设备中心</span><span class="crumb-sep" aria-hidden="true">/</span><span id="nav-current">全部设备</span>
+        <span>企业资产</span><span class="crumb-sep" aria-hidden="true">/</span><span id="nav-current">资产总览</span>
       </nav>
       <div class="topbar-actions">
         <span id="connection-status" class="status"><i></i>已连接</span>
@@ -48,30 +48,33 @@
     </header>
     <div class="console-layout">
       <aside class="side-nav" aria-label="主菜单">
-        <p class="eyebrow">NAVIGATION</p>
+        <p class="eyebrow">ENTERPRISE ASSETS</p>
         <nav>
-          <button class="side-nav-item active" id="dashboard-nav-button" type="button"><span>▦</span>设备中心</button>
-          <button class="side-nav-item" id="event-center-button" type="button"><span>◉</span>事件中心</button>
-          <button class="side-nav-item" id="operations-button" type="button"><span>⌘</span>运维中心</button>
-          <button class="side-nav-item" id="probe-management-button" type="button"><span>◌</span>agnet管理</button>
-          <button class="side-nav-item" id="identity-review-button" type="button"><span>⌁</span>疑似重复</button>
+          <span class="side-nav-label">资产管理</span>
+          <button class="side-nav-item active" id="dashboard-nav-button" type="button"><span>▦</span>资产总览</button>
+          <button class="side-nav-item" id="identity-review-button" type="button"><span>⌁</span>资产治理</button>
+          <span class="side-nav-label">运维与风险</span>
+          <button class="side-nav-item" id="event-center-button" type="button"><span>◉</span>风险与告警</button>
+          <button class="side-nav-item" id="operations-button" type="button"><span>⌘</span>运维任务</button>
+          <button class="side-nav-item" id="probe-management-button" type="button"><span>◌</span>采集节点</button>
+          <span class="side-nav-label">平台集成</span>
           <a class="side-nav-item api-link" href="/api-docs" target="_blank" rel="noopener"><span>↗</span>开放 API</a>
         </nav>
-        <div class="side-nav-footer"><span class="muted small">Furnace EE</span><span class="muted small">内网资产控制台</span></div>
+        <div class="side-nav-footer"><span class="muted small">Furnace EE</span><span class="muted small">企业资产管理台</span></div>
       </aside>
       <main class="workspace">
       <section class="overview" aria-label="收集概览">
-        <div><p class="eyebrow">LOCAL INVENTORY</p><h1>内网设备资产</h1><p id="overview-copy" class="muted">正在读取设备列表…</p></div>
+        <div><p class="eyebrow">ASSET OVERVIEW</p><h1>企业资产总览</h1><p id="overview-copy" class="muted">正在读取资产台账与实时状态…</p></div>
         <div class="metrics">
-          <div class="metric"><span>设备</span><strong id="device-count">—</strong></div>
-          <div class="metric"><span>agnet</span><strong id="probe-count">—</strong></div>
-          <div class="metric"><span>在线</span><strong id="online-count">—</strong></div>
-          <div class="metric"><span>快照版本</span><strong id="snapshot-count">—</strong></div>
+          <div class="metric"><span>资产总数</span><strong id="device-count">—</strong></div>
+          <div class="metric"><span>采集节点</span><strong id="probe-count">—</strong></div>
+          <div class="metric"><span>当前在线</span><strong id="online-count">—</strong></div>
+          <div class="metric"><span>资产版本</span><strong id="snapshot-count">—</strong></div>
         </div>
       </section>
 
       <section class="attention panel" aria-label="需要关注">
-        <div><p class="eyebrow">ATTENTION</p><h2>需要关注</h2><p class="muted small">按当前设备状态快速筛选</p></div>
+        <div><p class="eyebrow">RISK WORKBENCH</p><h2>风险工作台</h2><p class="muted small">优先处理影响资产可用性与配置完整性的事项</p></div>
         <div class="attention-actions">
           <button id="attention-offline" class="attention-item" type="button"><span>离线设备</span><strong id="attention-offline-count">—</strong><small>查看设备 →</small></button>
           <button id="attention-changed" class="attention-item" type="button"><span>有部件更换记录</span><strong id="attention-changed-count">—</strong><small>查看设备 →</small></button>
@@ -247,8 +250,7 @@
   </div>
 
   <dialog id="identity-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">IDENTITY REVIEW</p><h2>疑似重复设备</h2></div><button id="close-identity" class="ghost compact" type="button">← 设备中心</button></div>
-    <p class="muted small">根据最新快照中的标识查找相似设备。匹配线索不能单独证明是同一台；请对照冲突项和设备详情。合并保留历史数据，可在此撤销。</p>
+    <div class="dialog-heading"><div><p class="eyebrow">ASSET GOVERNANCE</p><h2>资产治理</h2><p class="muted small">处理重复资产、身份冲突与合并审计，确保一台设备只对应一份资产台账。</p></div><button id="close-identity" class="ghost compact" type="button">← 资产总览</button></div>
     <p id="identity-status" class="muted small" role="status"></p>
     <div id="identity-candidates" class="identity-candidates"></div>
     <h3>已判定为不同设备</h3>
@@ -269,7 +271,7 @@
     <div class="dialog-actions"><button id="cancel-delete" class="ghost" type="button">取消</button><button id="confirm-delete" class="danger" type="button">确认删除</button></div>
   </dialog>
   <dialog id="probe-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">AGNET MANAGEMENT</p><h2>agnet 管理</h2></div><button id="close-probe" class="ghost compact" type="button">← 设备中心</button></div>
+    <div class="dialog-heading"><div><p class="eyebrow">COLLECTION NODES</p><h2>采集节点管理</h2><p class="muted small">管理 agnet 密钥、安装命令、自动更新策略与通信下载设置。</p></div><button id="close-probe" class="ghost compact" type="button">← 资产总览</button></div>
     <p class="muted small">单台密钥首次上报后绑定一台设备；通用密钥可用于多台设备。点击密钥可再次查看安装命令。</p>
     <p class="muted small">自动更新默认关闭，勾选后对该密钥下所有 Windows agnet生效；新版约每五分钟检查一次。旧版agnet需先手动升级。</p>
     <label class="probe-update-option"><input id="agnet-proxy-enabled" type="checkbox"><span>使用 GitHub 加速站下载 agnet</span></label>
@@ -296,12 +298,12 @@
     <h3>已创建的密钥</h3><div id="probe-keys" class="live-list"></div>
   </dialog>
   <dialog id="event-center-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">EVENT CENTER</p><h2>事件与告警</h2></div><button id="close-event-center" class="ghost compact" type="button">← 设备中心</button></div>
+    <div class="dialog-heading"><div><p class="eyebrow">RISK & ALERTS</p><h2>风险与告警</h2><p class="muted small">集中查看资产离线、存储空间、网络连通性和恢复事件。</p></div><button id="close-event-center" class="ghost compact" type="button">← 资产总览</button></div>
     <section><h3>当前告警</h3><div id="active-alerts" class="identity-candidates"></div></section>
     <section><h3>最近事件</h3><label>类型 <select id="event-center-filter"><option value="all">全部</option><option value="online">恢复在线</option><option value="offline">离线</option><option value="alert">告警状态</option></select></label><div id="all-events" class="identity-candidates"></div></section>
   </dialog>
   <dialog id="operations-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">OPERATIONS</p><h2>运维中心</h2></div><button id="close-operations" class="ghost compact" type="button">← 设备中心</button></div>
+    <div class="dialog-heading"><div><p class="eyebrow">OPERATIONS</p><h2>运维任务</h2><p class="muted small">按资产范围组织采集、更新和服务重启任务，查看执行记录与数据保留策略。</p></div><button id="close-operations" class="ghost compact" type="button">← 资产总览</button></div>
     <section><h3>设备分组</h3><div class="inline-form"><input id="group-name" maxlength="80" placeholder="例如：财务部 / 三楼会议室"><input id="group-color" type="color" value="#75c8ff"><button id="create-group" class="ghost compact" type="button">新建分组</button></div><div id="group-list" class="live-list"></div></section>
     <section><h3>批量运维</h3><p class="muted small">输入 agnet 设备编号，以逗号分隔。任务将由 agnet 在下一次策略检查时接收。</p><input id="task-client-ids" placeholder="设备编号，逗号分隔"><div class="dialog-actions"><button data-task="collect" class="ghost compact task-button" type="button">立即采集</button><button data-task="update" class="ghost compact task-button" type="button">检查更新</button><button data-task="restart" class="ghost compact task-button" type="button">重启 agnet</button></div><div id="task-list" class="live-list"></div></section>
     <section><h3>软件资产</h3><p class="muted small">按各设备最新硬件快照汇总，显示已安装程序及覆盖数量。</p><div id="software-list" class="live-list"></div></section>

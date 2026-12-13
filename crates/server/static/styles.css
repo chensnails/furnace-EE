@@ -133,6 +133,8 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .side-nav { position: sticky; top: 64px; display: flex; flex-direction: column; height: calc(100vh - 64px); padding: 26px 14px 18px; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--surface-1) 72%, transparent); backdrop-filter: blur(16px); }
 .side-nav > .eyebrow { padding: 0 11px; }
 .side-nav nav { display: grid; gap: 5px; margin-top: 7px; }
+.side-nav-label { margin: 12px 10px 2px; color: var(--faint); font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.side-nav-label:first-child { margin-top: 2px; }
 .side-nav-item { display: flex; align-items: center; gap: 10px; min-height: 38px; width: 100%; padding: 8px 11px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; text-align: left; text-decoration: none; }
 .side-nav-item > span { width: 16px; color: var(--faint); font-family: ui-monospace, Consolas, monospace; text-align: center; }
 .side-nav-item:hover { border-color: var(--line); background: var(--surface-2); color: var(--ink); }
@@ -153,6 +155,8 @@ dialog.workspace-page[hidden] { display: none; }
 .workspace-page .dialog-heading h2 { font-size: clamp(22px, 2.2vw, 30px); }
 .workspace-page > section { max-width: 1180px; padding: 18px 0; border-bottom: 1px solid var(--line-soft); }
 .workspace-page > section:last-child { border-bottom: 0; }
+.workspace-page .network-stat-chart { transition: border-color .16s ease, transform .16s ease; }
+.workspace-page .network-stat-chart:hover { border-color: var(--line-strong); transform: translateY(-1px); }
 .overview { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
 .overview h1 { margin-bottom: 7px; font-size: clamp(24px, 2.6vw, 32px); letter-spacing: -.01em; }
 .overview .muted { font-size: 12px; }
@@ -497,6 +501,7 @@ dialog.workspace-page[hidden] { display: none; }
   .console-layout { display: block; min-height: auto; }
   .side-nav { position: static; width: auto; height: auto; padding: 8px 14px; border-right: 0; border-bottom: 1px solid var(--line); background: rgba(13,11,10,.38); }
   .side-nav > .eyebrow, .side-nav-footer { display: none; }
+  .side-nav-label { display: none; }
   .side-nav nav { display: flex; gap: 7px; margin: 0; overflow-x: auto; scrollbar-width: none; }
   .side-nav nav::-webkit-scrollbar { display: none; }
   .side-nav-item { width: auto; flex: 0 0 auto; min-height: 34px; padding: 7px 10px; white-space: nowrap; }

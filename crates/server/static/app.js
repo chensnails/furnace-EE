@@ -55,12 +55,15 @@
     pageHost.hidden=true; workspace.hidden=false;
     for (const id of pageDialogs) byId(id).hidden=true;
     document.querySelectorAll(".side-nav-item").forEach(node=>node.classList.toggle("active", node.id === "dashboard-nav-button"));
+    byId("nav-current").textContent = "资产总览";
     history.replaceState({page:"dashboard"}, "", "#devices");
   }
   function showPage(id, navId) {
     workspace.hidden=true; pageHost.hidden=false;
     for (const pageId of pageDialogs) byId(pageId).hidden=pageId!==id;
     document.querySelectorAll(".side-nav-item").forEach(node=>node.classList.toggle("active", node.id === navId));
+    const labels={"identity-dialog":"资产治理","event-center-dialog":"风险与告警","operations-dialog":"运维任务","probe-dialog":"采集节点管理"};
+    byId("nav-current").textContent = labels[id] || "企业资产";
     history.replaceState({page:id}, "", `#${id.replace("-dialog", "")}`);
     pageHost.scrollIntoView({block:"start"});
   }
