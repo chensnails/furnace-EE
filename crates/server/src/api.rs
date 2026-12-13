@@ -290,6 +290,22 @@ pub fn router(state: AppState) -> Router {
         .route_layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
 
+    // Stable integration surface.  `/api/*` remains compatible with existing
+    // agnets; new third-party integrations should target the versioned API.
+    let v1 = Router::new()
+        .route("/clients", get(clients))
+        .route("/clients/{id}", get(client))
+        .route("/clients/{id}/telemetry", get(telemetry_history))
+        .route("/clients/{id}/events", get(client_events))
+        .route(
+            "/clients/{id}/network-statistics/samples",
+            get(network_statistics_samples),
+        )
+        .route("/search", get(search))
+        .route("/events", get(all_events))
+        .route("/alerts", get(active_alerts))
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+
     let admin = Router::new()
         .route("/identity/candidates", get(identity_candidates))
         .route(
@@ -336,11 +352,14 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/openapi.json", get(openapi))
+        .route("/api-docs", get(api_docs))
         .route(
             "/api/probe/install/{platform}/{token}",
             get(probe_install_script),
         )
         .nest("/api", protected)
+        .nest("/api/v1", v1)
         .nest("/api/admin", admin)
         .route("/", get(index))
         .route("/styles.css", get(styles))
@@ -348,6 +367,32 @@ pub fn router(state: AppState) -> Router {
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .with_state(state)
+}
+
+async fn openapi() -> Json<Value> {
+    Json(json!({
+        "openapi":"3.1.0",
+        "info":{"title":"Furnace EE API","version":"v1","description":"使用 Authorization: Bearer <服务器上传令牌> 访问只读资产 API。管理操作仍需管理端 Basic 凭据。"},
+        "servers":[{"url":"/api/v1"}],
+        "paths":{
+          "/clients":{"get":{"summary":"设备列表","security":[{"bearerAuth":[]}]}},
+          "/clients/{id}":{"get":{"summary":"设备详情","security":[{"bearerAuth":[]}]}},
+          "/clients/{id}/telemetry":{"get":{"summary":"遥测历史","security":[{"bearerAuth":[]}]}},
+          "/clients/{id}/events":{"get":{"summary":"设备事件","security":[{"bearerAuth":[]}]}},
+          "/clients/{id}/network-statistics/samples":{"get":{"summary":"网络统计","security":[{"bearerAuth":[]}]}},
+          "/search":{"get":{"summary":"历史与最新快照搜索","security":[{"bearerAuth":[]}]}},
+          "/events":{"get":{"summary":"全局事件","security":[{"bearerAuth":[]}]}},
+          "/alerts":{"get":{"summary":"当前告警","security":[{"bearerAuth":[]}]}}
+        },
+        "components":{"securitySchemes":{"bearerAuth":{"type":"http","scheme":"bearer","bearerFormat":"Furnace server token"}}}
+    }))
+}
+
+async fn api_docs() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        include_str!("../static/api-docs.html"),
+    )
 }
 
 async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
