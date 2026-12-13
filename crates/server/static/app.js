@@ -47,6 +47,23 @@
   const toast = byId("toast");
   const serverUpdateButton = byId("server-update-button");
   const updateStatus = byId("update-status");
+  const workspace = document.querySelector("main.workspace");
+  const pageHost = byId("page-host");
+  const pageDialogs = ["identity-dialog", "probe-dialog", "event-center-dialog", "operations-dialog"];
+  for (const id of pageDialogs) { const page=byId(id); page.classList.add("workspace-page"); page.hidden=true; pageHost.append(page); }
+  function showDashboardPage() {
+    pageHost.hidden=true; workspace.hidden=false;
+    for (const id of pageDialogs) byId(id).hidden=true;
+    document.querySelectorAll(".side-nav-item").forEach(node=>node.classList.toggle("active", node.id === "dashboard-nav-button"));
+    history.replaceState({page:"dashboard"}, "", "#devices");
+  }
+  function showPage(id, navId) {
+    workspace.hidden=true; pageHost.hidden=false;
+    for (const pageId of pageDialogs) byId(pageId).hidden=pageId!==id;
+    document.querySelectorAll(".side-nav-item").forEach(node=>node.classList.toggle("active", node.id === navId));
+    history.replaceState({page:id}, "", `#${id.replace("-dialog", "")}`);
+    pageHost.scrollIntoView({block:"start"});
+  }
 
   let credentials = readCredentials();
   let deviceView = readDeviceView();
@@ -86,7 +103,7 @@
       const filter=byId("event-center-filter").value;
       const list=eventData.events.filter((event) => filter === "all" || (filter === "alert" ? event.kind.startsWith("alert_") : event.kind === filter));
       if (!list.length) events.append(element("p", "muted small", "暂无符合条件的事件"));
-      for (const event of list) { const row=element("div", "network-stat-chart"); row.append(element("strong", "", eventLabel(event.kind)), element("p", "muted small", `${event.name} · ${formatTime(event.occurred_at)}`)); row.addEventListener("click",()=>{byId("event-center-dialog").close();selectClient(event.client_id);}); events.append(row); }
+      for (const event of list) { const row=element("div", "network-stat-chart"); row.append(element("strong", "", eventLabel(event.kind)), element("p", "muted small", `${event.name} · ${formatTime(event.occurred_at)}`)); row.addEventListener("click",()=>{showDashboardPage();selectClient(event.client_id);}); events.append(row); }
     } catch (error) { clear(alerts); clear(events); alerts.append(element("p", "error-text", error.message)); }
   }
 
@@ -133,8 +150,8 @@
   byId("device-event-filter").addEventListener("change", () => {
     if (currentClientId && detailTab === "events") void loadDeviceEvents(currentClientId);
   });
-  byId("event-center-button").addEventListener("click", () => { byId("event-center-dialog").showModal(); void loadEventCenter(); });
-  byId("close-event-center").addEventListener("click", () => byId("event-center-dialog").close());
+  byId("event-center-button").addEventListener("click", () => { showPage("event-center-dialog", "event-center-button"); void loadEventCenter(); });
+  byId("close-event-center").addEventListener("click", showDashboardPage);
   byId("event-center-filter").addEventListener("change", () => void loadEventCenter());
 
   class AuthError extends Error {}
@@ -2263,9 +2280,9 @@
   });
   window.addEventListener("resize", () => renderDeviceWindow());
   const identityDialog = byId("identity-dialog");
-  byId("close-identity").addEventListener("click", () => identityDialog.close());
+  byId("close-identity").addEventListener("click", showDashboardPage);
   byId("identity-review-button").addEventListener("click", () => {
-    identityDialog.showModal();
+    showPage("identity-dialog", "identity-review-button");
     refreshIdentityReview();
   });
   async function refreshIdentityReview() {
@@ -2288,7 +2305,7 @@
           const name = (client && (client.note || client.hostname)) || "未知主机";
           const button = element("button", "ghost compact", `${index ? "右" : "左"}：${name} · ${id.slice(0, 8)}`);
           button.type = "button"; button.title = id;
-          button.addEventListener("click", () => { identityDialog.close(); selectClient(id); });
+          button.addEventListener("click", () => { showDashboardPage(); selectClient(id); });
           links.append(button);
         }
         item.append(links, element("p", "small", `相同：${candidate.matched.map((key) => labels[key] || key).join("、")}`));
@@ -2575,7 +2592,7 @@
   }
   byId("probe-management-button").addEventListener("click", async () => {
     byId("probe-server-url").value = window.location.origin;
-    probeDialog.showModal();
+    showPage("probe-dialog", "probe-management-button");
     try { const [proxy, rules] = await Promise.all([api("/api/admin/agnet-proxy"), api("/api/admin/alert-rules")]); byId("agnet-proxy-enabled").checked = proxy.enabled; byId("agnet-proxy-url").value = proxy.url; byId("alert-offline-minutes").value=rules.offline_minutes; byId("alert-disk-percent").value=rules.disk_free_percent; byId("alert-ping-failures").value=rules.ping_failures; await loadProbeKeys(); } catch (error) { showToast(error.message); }
   });
   byId("save-alert-rules").addEventListener("click", async () => {
@@ -2587,12 +2604,11 @@
     try { const result = await api("/api/admin/agnet-proxy", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: byId("agnet-proxy-enabled").checked, url: byId("agnet-proxy-url").value.trim() }) }); byId("agnet-proxy-url").value = result.url; showToast("下载设置已保存"); }
     catch (error) { showToast(error.message); } finally { button.disabled = false; }
   });
-  byId("close-probe").addEventListener("click", () => probeDialog.close());
+  byId("close-probe").addEventListener("click", showDashboardPage);
   byId("probe-server-url").addEventListener("change", async () => {
     if (selectedProbeKey === null) return;
     try { showProbeDetails(await api(`/api/admin/probe-keys/${selectedProbeKey}`)); } catch (error) { showToast(error.message); }
   });
-  probeDialog.addEventListener("close", () => { generatedProbe = null; selectedProbeKey = null; byId("probe-token").value = ""; byId("probe-command-windows").value = ""; byId("probe-command-uninstall").value = ""; byId("probe-recover-token").value = ""; byId("probe-created").hidden = true; byId("probe-recover").hidden = true; });
   byId("create-probe-key").addEventListener("click", async () => {
     try {
       const url = probeServerUrl();
@@ -2624,6 +2640,7 @@
     } catch (error) { showToast(error.message); }
   });
   byId("refresh-button").addEventListener("click", () => loadClients());
+  byId("dashboard-nav-button").addEventListener("click", showDashboardPage);
   const operationsDialog = byId("operations-dialog");
   async function loadOperations() {
     const [groups, tasks, retention, audit, software] = await Promise.all([api("/api/admin/groups"), api("/api/admin/tasks"), api("/api/admin/retention"), api("/api/admin/audit"), api("/api/software")]);
@@ -2635,8 +2652,8 @@
     byId("retention-telemetry").value=retention.telemetry_days;byId("retention-events").value=retention.events_days;byId("retention-snapshots").value=retention.snapshots_per_device;
     const auditList=byId("audit-list");clear(auditList);for(const entry of audit.entries.slice(0,12)){auditList.append(element("p","muted small",`${formatTime(entry.created_at)} · ${entry.action} · ${entry.subject}`));}
   }
-  byId("operations-button").addEventListener("click",()=>{operationsDialog.showModal();void loadOperations().catch(e=>showToast(e.message));});
-  byId("close-operations").addEventListener("click",()=>operationsDialog.close());
+  byId("operations-button").addEventListener("click",()=>{showPage("operations-dialog", "operations-button");void loadOperations().catch(e=>showToast(e.message));});
+  byId("close-operations").addEventListener("click",showDashboardPage);
   byId("create-group").addEventListener("click",async()=>{try{const name=byId("group-name").value.trim();if(!name)throw new Error("请输入分组名称");await api("/api/admin/groups",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,color:byId("group-color").value})});byId("group-name").value="";await loadOperations();showToast("分组已创建");}catch(e){showToast(e.message)}});
   document.querySelectorAll(".task-button").forEach(button=>button.addEventListener("click",async()=>{try{const client_ids=byId("task-client-ids").value.split(",").map(v=>v.trim()).filter(Boolean);if(!client_ids.length)throw new Error("请输入 agnet 设备编号");await api("/api/admin/tasks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:button.dataset.task,client_ids})});await loadOperations();showToast("运维任务已创建");}catch(e){showToast(e.message)}}));
   byId("save-retention").addEventListener("click",async()=>{try{await api("/api/admin/retention",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({telemetry_days:Number(byId("retention-telemetry").value),events_days:Number(byId("retention-events").value),snapshots_per_device:Number(byId("retention-snapshots").value)})});showToast("保留策略已保存");}catch(e){showToast(e.message)}});

@@ -146,6 +146,13 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 
 /* ---------- Workspace shell ---------- */
 .workspace { width: min(100%, 1680px); margin: 0 auto; padding: 28px 32px 56px; }
+.page-host { align-self: start; }
+dialog.workspace-page { position: static; display: block; width: 100%; max-width: none; max-height: none; min-height: calc(100vh - 120px); margin: 0; padding: 26px 28px 44px; overflow: visible; border: 1px solid var(--line); border-radius: var(--r-lg); background: linear-gradient(180deg, var(--surface-2), var(--surface-1)); color: var(--ink); box-shadow: var(--shadow); }
+dialog.workspace-page[hidden] { display: none; }
+.workspace-page .dialog-heading { position: sticky; top: 76px; z-index: 2; margin: -26px -28px 22px; padding: 20px 28px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 90%, transparent); backdrop-filter: blur(14px); }
+.workspace-page .dialog-heading h2 { font-size: clamp(22px, 2.2vw, 30px); }
+.workspace-page > section { max-width: 1180px; padding: 18px 0; border-bottom: 1px solid var(--line-soft); }
+.workspace-page > section:last-child { border-bottom: 0; }
 .overview { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
 .overview h1 { margin-bottom: 7px; font-size: clamp(24px, 2.6vw, 32px); letter-spacing: -.01em; }
 .overview .muted { font-size: 12px; }
