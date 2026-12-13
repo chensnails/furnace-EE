@@ -223,6 +223,7 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
     let mut inventory_due = std::time::Instant::now();
     let mut telemetry_due = std::time::Instant::now() + Duration::from_secs(1);
     let mut failures = 0u32;
+    let mut telemetry_failures = 0u32;
     #[cfg(windows)]
     let mut update_due = std::time::Instant::now() + Duration::from_secs(30);
     #[cfg(not(windows))]
@@ -263,15 +264,29 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
                 }
                 match post(&client, &settings, "telemetry", &payload).await {
                     Ok(()) => {
+                        telemetry_failures = 0;
                         #[cfg(windows)]
                         pending_connectivity.clear();
                     }
-                    Err(error) => log(&format!("遥测上传失败：{error}")),
+                    Err(error) => {
+                        telemetry_failures = telemetry_failures.saturating_add(1);
+                        log(&format!(
+                            "遥测心跳失败（第 {telemetry_failures} 次）：{error}"
+                        ));
+                    }
                 }
             } else {
                 log("CPU 或内存数据不可用，本次遥测未上报");
             }
-            telemetry_due = now + Duration::from_secs(30);
+            // Fast bounded retries retain buffered connectivity observations while avoiding a tight loop.
+            telemetry_due = now
+                + Duration::from_secs(match telemetry_failures {
+                    0 => 30,
+                    1 => 5,
+                    2 => 15,
+                    3 => 30,
+                    _ => 60,
+                });
         }
         if now >= update_due {
             #[cfg(windows)]

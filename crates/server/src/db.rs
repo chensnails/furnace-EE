@@ -1883,6 +1883,9 @@ mod tests {
                 observed_at,
                 success: false,
                 latency_ms: None,
+                attempts: 1,
+                successful_attempts: 0,
+                method: "icmp".into(),
             }],
             ..Default::default()
         };

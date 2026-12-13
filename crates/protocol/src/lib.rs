@@ -121,6 +121,19 @@ pub struct ConnectivityObservation {
     pub success: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<f64>,
+    /// Number of probes aggregated into this observation (normally three).
+    #[serde(default = "one")]
+    pub attempts: u8,
+    #[serde(default)]
+    pub successful_attempts: u8,
+    /// `icmp` when echo replies were received, `tcp` when ICMP was blocked but a TCP
+    /// connection proved reachability, and `icmp+tcp` when both were attempted.
+    #[serde(default)]
+    pub method: String,
+}
+
+fn one() -> u8 {
+    1
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
