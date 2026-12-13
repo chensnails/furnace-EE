@@ -275,6 +275,23 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         PRIMARY KEY(origin_client_id, observed_at, target)
     );
     CREATE INDEX IF NOT EXISTS idx_agnet_connectivity_origin_time ON agnet_connectivity(origin_client_id, observed_at);")?;
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS device_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, occurred_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_device_events_client_time ON device_events(client_id, occurred_at DESC);
+    CREATE TABLE IF NOT EXISTS device_monitor_state (
+        client_id TEXT PRIMARY KEY REFERENCES clients(client_id) ON DELETE CASCADE,
+        online INTEGER NOT NULL CHECK(online IN (0,1))
+    );")?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS device_alerts (
+        client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, active INTEGER NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(client_id,kind)
+    );",
+    )?;
     recompute_changes(connection)?;
     Ok(())
 }

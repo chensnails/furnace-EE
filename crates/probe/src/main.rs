@@ -65,6 +65,24 @@ fn log(message: &str) {
     }
 }
 
+fn recent_errors() -> Vec<String> {
+    let Ok(dir) = config_dir() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("probe.log")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .rev()
+        .filter(|line| line.contains("失败") || line.contains("不可用") || line.contains("错误"))
+        .take(10)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(str::to_owned)
+        .collect()
+}
+
 fn entry() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -218,6 +236,7 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
         if now >= telemetry_due {
             #[allow(unused_mut)]
             if let Some(mut payload) = sampler.collect(&id) {
+                payload.recent_errors = recent_errors();
                 #[cfg(windows)]
                 {
                     pending_connectivity.extend(connectivity::collect(&settings.server_url));

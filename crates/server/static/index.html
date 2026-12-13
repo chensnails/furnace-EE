@@ -43,6 +43,7 @@
         <span id="update-status" class="muted small">版本 —</span>
         <button id="server-update-button" class="ghost" type="button" title="从 GitHub Releases 检查并更新收集端">检查更新</button>
         <button id="identity-review-button" class="ghost" type="button">疑似重复</button>
+        <button id="event-center-button" class="ghost" type="button">事件中心</button>
         <button id="probe-management-button" class="ghost" type="button">agnet管理</button>
         <button id="theme-button" class="ghost" type="button" title="当前玻璃效果，点击切换主题">主题：玻璃效果</button>
         <button id="logout-button" class="ghost" type="button">退出</button>
@@ -138,6 +139,7 @@
               <button id="detail-tab-serials" type="button" role="tab" aria-selected="false" aria-controls="detail-page-serials" tabindex="-1">序列号</button>
               <button id="detail-tab-parts" type="button" role="tab" aria-selected="false" aria-controls="detail-page-parts" tabindex="-1">零部件更换</button>
               <button id="detail-tab-network" type="button" role="tab" aria-selected="false" aria-controls="detail-page-network" tabindex="-1">网络统计</button>
+              <button id="detail-tab-events" type="button" role="tab" aria-selected="false" aria-controls="detail-page-events" tabindex="-1">事件</button>
               <button id="detail-tab-history" type="button" role="tab" aria-selected="false" aria-controls="detail-page-history" tabindex="-1">历史快照</button>
             </div>
             <section id="detail-page-live" class="telemetry-section" role="tabpanel" aria-labelledby="detail-tab-live">
@@ -210,6 +212,13 @@
               <p id="network-stats-message" class="muted small" role="status">正在读取…</p>
               <div id="network-stats-content"></div>
             </section>
+            <section id="detail-page-events" class="hardware-section" role="tabpanel" aria-labelledby="detail-tab-events" hidden>
+              <div class="section-title"><h3>设备事件</h3></div>
+              <p class="muted small">显示启用事件记录后检测到的在线状态变化。</p>
+              <label>事件类型 <select id="device-event-filter"><option value="all">全部</option><option value="online">恢复在线</option><option value="offline">离线</option></select></label>
+              <div id="device-events-content" aria-live="polite"></div>
+              <h3>agnet 最近错误</h3><div id="agent-errors-content" aria-live="polite"></div>
+            </section>
             <section id="detail-page-history" role="tabpanel" aria-labelledby="detail-tab-history" hidden>
             <div class="timeline-heading"><h3>版本时间线</h3><button id="compare-button" class="primary compact" type="button" disabled>比较所选版本</button></div>
             <p class="muted small">点击两个版本进行比较；点击“查看 JSON”查看含序列号的完整快照。</p>
@@ -256,6 +265,12 @@
     <label for="agnet-proxy-url">加速站地址（HTTPS）</label>
     <input id="agnet-proxy-url" type="url" placeholder="https://proxy.9610000.xyz">
     <div class="dialog-actions"><button id="save-agnet-proxy" class="ghost compact" type="button">保存下载设置</button></div>
+    <h3>告警设置</h3>
+    <p class="muted small">连续 Ping 失败才触发网络告警；离线和磁盘告警由服务端每分钟检查。</p>
+    <label for="alert-offline-minutes">离线分钟数</label><input id="alert-offline-minutes" type="number" min="2" max="10080" value="5">
+    <label for="alert-disk-percent">磁盘剩余百分比</label><input id="alert-disk-percent" type="number" min="1" max="99" value="10">
+    <label for="alert-ping-failures">连续 Ping 失败次数</label><input id="alert-ping-failures" type="number" min="1" max="100" value="3">
+    <div class="dialog-actions"><button id="save-alert-rules" class="ghost compact" type="button">保存告警设置</button></div>
     <p class="muted small">下载设置对所有密钥生效；服务端从 GitHub 获取版本和校验值，agnet 通过加速站下载程序。</p>
     <label for="probe-server-url">agnet访问的服务器地址</label>
     <input id="probe-server-url" type="url" placeholder="http://服务器地址:8787">
@@ -268,6 +283,11 @@
     <div id="probe-created" hidden><p id="probe-detail-title" class="small"></p><p class="muted small">安装命令包含密钥，请妥善保管；两条命令均需在管理员 PowerShell 中运行。重复执行安装命令可更新已有agnet；卸载保留配置和设备编号。</p><input id="probe-token" readonly aria-label="agnet密钥"><label for="probe-command-windows">Windows 安装 / 更新命令</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制安装 / 更新命令</button><label for="probe-command-uninstall">Windows 卸载命令</label><textarea id="probe-command-uninstall" rows="2" readonly></textarea><button id="copy-probe-uninstall" class="ghost compact" type="button">复制卸载命令</button></div>
     <div id="probe-recover" hidden><p id="probe-recover-title" class="small"></p><p class="muted small">此旧密钥仅保存了摘要，agnet下次上报后可自动恢复。若设备尚未上报，也可输入原密钥恢复。</p><input id="probe-recover-token" type="password" autocomplete="off" placeholder="输入原密钥"><div class="dialog-actions"><button id="confirm-probe-recover" class="ghost compact" type="button">恢复密钥</button></div></div>
     <h3>已创建的密钥</h3><div id="probe-keys" class="live-list"></div>
+  </dialog>
+  <dialog id="event-center-dialog" class="json-dialog">
+    <div class="dialog-heading"><div><p class="eyebrow">EVENT CENTER</p><h2>事件与告警</h2></div><button id="close-event-center" class="icon-button" type="button" aria-label="关闭">×</button></div>
+    <section><h3>当前告警</h3><div id="active-alerts" class="identity-candidates"></div></section>
+    <section><h3>最近事件</h3><label>类型 <select id="event-center-filter"><option value="all">全部</option><option value="online">恢复在线</option><option value="offline">离线</option><option value="alert">告警状态</option></select></label><div id="all-events" class="identity-candidates"></div></section>
   </dialog>
   <dialog id="note-dialog" class="json-dialog note-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">DEVICE ALIAS</p><h2>设备备注命名</h2></div><button id="close-note" class="icon-button" type="button" aria-label="关闭">×</button></div>

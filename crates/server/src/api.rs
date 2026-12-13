@@ -234,6 +234,11 @@ pub fn router(state: AppState) -> Router {
             get(network_statistics_samples),
         )
         .route("/clients/{id}/changes", get(client_changes))
+        .route("/clients/{id}/events", get(client_events))
+        .route("/clients/{id}/agent-errors", get(agent_errors))
+        .route("/events", get(all_events))
+        .route("/alerts", get(active_alerts))
+        .route("/clients/{id}/agnet-status", get(agnet_status))
         .route("/snapshots/{id}", get(snapshot))
         .route("/compare", get(compare))
         .route("/telemetry", post(ingest_telemetry))
@@ -260,6 +265,7 @@ pub fn router(state: AppState) -> Router {
         .route("/identity/merges/{id}/undo", post(undo_identity_merge))
         .route("/agnet-proxy", get(get_agnet_proxy).put(set_agnet_proxy))
         .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
+        .route("/alert-rules", get(alert_rules).put(save_alert_rules))
         .route(
             "/probe-keys/{id}",
             get(probe_key_detail)
@@ -951,6 +957,114 @@ async fn identity_merges(State(state): State<AppState>) -> Result<Json<Value>, A
     let merges = state.with_database(|db| db::manual_merges(db)).await?;
     Ok(Json(json!({ "merges": merges })))
 }
+
+async fn client_events(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let events = state.with_database(move |db| {
+        let mut statement = db.prepare("SELECT id, kind, occurred_at FROM device_events WHERE client_id=?1 ORDER BY id DESC LIMIT 500")?;
+        let events = statement.query_map(params![id], |row| {
+            Ok(json!({"id":row.get::<_, i64>(0)?,"kind":row.get::<_, String>(1)?,"occurred_at":row.get::<_, String>(2)?}))
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(events)
+    }).await?;
+    Ok(Json(json!({"events":events})))
+}
+
+async fn agent_errors(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let errors = state
+        .with_database(move |db| {
+            let payload: Option<String> = db
+                .query_row(
+                    "SELECT payload_json FROM telemetry_latest WHERE client_id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let errors = payload
+                .and_then(|text| serde_json::from_str::<TelemetryPayload>(&text).ok())
+                .map(|p| p.recent_errors)
+                .unwrap_or_default();
+            Ok(errors)
+        })
+        .await?;
+    Ok(Json(json!({"errors":errors})))
+}
+
+async fn all_events(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let events = state.with_database(|db| {
+        let mut s = db.prepare("SELECT e.id,e.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),e.kind,e.occurred_at FROM device_events e JOIN clients c ON c.client_id=e.client_id WHERE c.deleted_at IS NULL ORDER BY e.id DESC LIMIT 500")?;
+        Ok(s.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"client_id":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"occurred_at":r.get::<_,String>(4)?})))?.collect::<Result<Vec<_>,_>>()?)
+    }).await?;
+    Ok(Json(json!({"events":events})))
+}
+
+async fn active_alerts(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let alerts = state.with_database(|db| {
+        let mut s = db.prepare("SELECT a.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),a.kind,a.updated_at FROM device_alerts a JOIN clients c ON c.client_id=a.client_id WHERE a.active=1 AND c.deleted_at IS NULL ORDER BY a.updated_at DESC")?;
+        Ok(s.query_map([], |r| Ok(json!({"client_id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"updated_at":r.get::<_,String>(3)?})))?.collect::<Result<Vec<_>,_>>()?)
+    }).await?;
+    Ok(Json(json!({"alerts":alerts})))
+}
+
+const DEFAULT_ALERT_RULES: &str =
+    r#"{"offline_minutes":5,"disk_free_percent":10,"ping_failures":3}"#;
+
+async fn alert_rules(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let rules = state
+        .with_database(|db| {
+            let text: Option<String> = db
+                .query_row(
+                    "SELECT value FROM meta WHERE key='alert_rules'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            serde_json::from_str::<Value>(text.as_deref().unwrap_or(DEFAULT_ALERT_RULES))
+                .map_err(ApiError::internal)
+        })
+        .await?;
+    Ok(Json(rules))
+}
+
+async fn save_alert_rules(
+    State(state): State<AppState>,
+    Json(rules): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let valid = |key: &str, min: u64, max: u64| {
+        rules
+            .get(key)
+            .and_then(Value::as_u64)
+            .is_some_and(|value| (min..=max).contains(&value))
+    };
+    if !valid("offline_minutes", 2, 10080)
+        || !valid("disk_free_percent", 1, 99)
+        || !valid("ping_failures", 1, 100)
+    {
+        return Err(ApiError::bad_request("告警阈值无效"));
+    }
+    let text = rules.to_string();
+    state.with_database(move |db| { db.execute("INSERT INTO meta(key,value) VALUES('alert_rules',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![text])?; Ok(()) }).await?;
+    Ok(Json(rules))
+}
+
+async fn agnet_status(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let enabled = state.with_database(move |db| {
+        let value: Option<bool> = db.query_row(
+            "SELECT k.auto_update FROM probe_keys k JOIN probe_key_clients p ON p.key_id=k.id WHERE p.client_id=?1 LIMIT 1",
+            params![id], |row| row.get(0),
+        ).optional()?;
+        Ok(value)
+    }).await?;
+    Ok(Json(json!({"auto_update":enabled})))
+}
 async fn create_identity_merge(
     State(state): State<AppState>,
     Json(request): Json<IdentityMergeRequest>,
@@ -1208,6 +1322,7 @@ mod tests {
             }],
             network: Vec::new(),
             connectivity: Vec::new(),
+            recent_errors: Vec::new(),
             ip_addresses: vec!["192.168.1.10".into()],
             mac_addresses: vec!["AA:BB:CC:DD:EE:FF".into()],
         }

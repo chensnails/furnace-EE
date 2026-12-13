@@ -73,11 +73,29 @@
   let latestSnapshotMatches = new Set();
   let detailTab = "live";
 
+  const alertNames = { offline: "设备离线", disk_low: "磁盘空间不足", ping_server: "无法连接服务器", ping_gateway: "无法连接默认网关", ping_internet: "无法连接 news.qq.com" };
+  function eventLabel(kind) { if (kind === "online") return "设备恢复在线"; if (kind === "offline") return "设备离线"; if (kind.startsWith("alert_")) { const cleared=kind.endsWith("_cleared"); const name=kind.slice(6, cleared ? -8 : undefined); return `${alertNames[name] || name}告警${cleared ? "恢复" : "触发"}`; } return alertNames[kind] || kind; }
+  async function loadEventCenter() {
+    const alerts = byId("active-alerts"), events = byId("all-events"); clear(alerts); clear(events);
+    alerts.append(element("p", "muted small", "正在读取…")); events.append(element("p", "muted small", "正在读取…"));
+    try {
+      const [alertData, eventData] = await Promise.all([api("/api/alerts"), api("/api/events")]);
+      clear(alerts); clear(events);
+      if (!alertData.alerts.length) alerts.append(element("p", "muted small", "当前没有告警"));
+      for (const alert of alertData.alerts) { const row=element("div", "network-stat-chart"); row.append(element("strong", "", alertNames[alert.kind] || alert.kind), element("p", "muted small", `${alert.name} · ${formatTime(alert.updated_at)}`)); alerts.append(row); }
+      const filter=byId("event-center-filter").value;
+      const list=eventData.events.filter((event) => filter === "all" || (filter === "alert" ? event.kind.startsWith("alert_") : event.kind === filter));
+      if (!list.length) events.append(element("p", "muted small", "暂无符合条件的事件"));
+      for (const event of list) { const row=element("div", "network-stat-chart"); row.append(element("strong", "", eventLabel(event.kind)), element("p", "muted small", `${event.name} · ${formatTime(event.occurred_at)}`)); row.addEventListener("click",()=>{byId("event-center-dialog").close();selectClient(event.client_id);}); events.append(row); }
+    } catch (error) { clear(alerts); clear(events); alerts.append(element("p", "error-text", error.message)); }
+  }
+
   function selectDetailTab(name, focus = false) {
-    if (!["live", "hardware", "serials", "parts", "network", "history"].includes(name)) return;
+    if (!["live", "hardware", "serials", "parts", "network", "events", "history"].includes(name)) return;
     detailTab = name;
     if (name === "network" && currentClientId) loadNetworkStats(currentClientId);
-    for (const tab of ["live", "hardware", "serials", "parts", "network", "history"]) {
+    if (name === "events" && currentClientId) void loadDeviceEvents(currentClientId);
+    for (const tab of ["live", "hardware", "serials", "parts", "network", "events", "history"]) {
       const selected = tab === name;
       const button = byId(`detail-tab-${tab}`);
       button.setAttribute("aria-selected", String(selected));
@@ -86,6 +104,38 @@
       if (selected && focus) button.focus();
     }
   }
+
+  async function loadDeviceEvents(id) {
+    const container = byId("device-events-content");
+    const errorsContainer = byId("agent-errors-content");
+    clear(container);
+    clear(errorsContainer);
+    container.append(element("p", "muted small", "正在读取事件…"));
+    try {
+      const data = await api(`/api/clients/${encodeURIComponent(id)}/events`);
+      if (id !== currentClientId || detailTab !== "events") return;
+      clear(container);
+      const filter = byId("device-event-filter").value;
+      const events = (data.events || []).filter((event) => filter === "all" || event.kind === filter);
+      if (!events.length) { container.append(element("p", "muted small", "暂无符合条件的事件")); return; }
+      for (const event of events) {
+        const row=element("div", "network-stat-chart");
+        row.append(element("strong", "", eventLabel(event.kind)), element("p", "muted small", formatTime(event.occurred_at)));
+        container.append(row);
+      }
+      const errors = await api(`/api/clients/${encodeURIComponent(id)}/agent-errors`);
+      if (id !== currentClientId || detailTab !== "events") return;
+      if (!errors.errors.length) errorsContainer.append(element("p", "muted small", "暂无 agnet 上报的错误"));
+      for (const message of errors.errors) errorsContainer.append(element("p", "error-text small", message));
+    } catch (error) { if (id === currentClientId && detailTab === "events") { clear(container); container.append(element("p", "error-text", error.message)); } }
+  }
+
+  byId("device-event-filter").addEventListener("change", () => {
+    if (currentClientId && detailTab === "events") void loadDeviceEvents(currentClientId);
+  });
+  byId("event-center-button").addEventListener("click", () => { byId("event-center-dialog").showModal(); void loadEventCenter(); });
+  byId("close-event-center").addEventListener("click", () => byId("event-center-dialog").close());
+  byId("event-center-filter").addEventListener("change", () => void loadEventCenter());
 
   class AuthError extends Error {}
 
@@ -600,6 +650,7 @@
       const data = await api(`/api/clients/${encodeURIComponent(id)}`);
       if (requestId !== detailsRequest || currentClientId !== id) return;
       renderDetails(data);
+      if (data.client.client_kind === "probe") void loadAgnetStatus(id);
       loadNetworkStats(id);
       await Promise.all([loadTelemetry(id), loadHardware(id)]);
     } catch (error) {
@@ -631,6 +682,16 @@
     renderSnapshots();
   }
 
+  async function loadAgnetStatus(id) {
+    try {
+      const result = await api(`/api/clients/${encodeURIComponent(id)}/agnet-status`);
+      if (id !== currentClientId) return;
+      const wrapper = element("div");
+      wrapper.append(element("dt", "", "自动更新"), element("dd", "", result.auto_update == null ? "未知" : result.auto_update ? "已开启" : "已关闭"));
+      byId("device-meta").append(wrapper);
+    } catch (_) { /* The rest of the device detail remains usable. */ }
+  }
+
   function renderDeviceSummary(client) {
     const online = isOnline(client);
     const status = byId("detail-status");
@@ -639,6 +700,8 @@
     const meta = byId("device-meta");
     clear(meta);
     const ip = (client.ip_addresses || []).find((value) => value.includes(".")) || (client.ip_addresses || [])[0];
+    const telemetryAge = client.telemetry_at ? Date.now() - Date.parse(client.telemetry_at) : NaN;
+    const agnetState = !client.telemetry_at ? "尚无遥测上报" : !Number.isFinite(telemetryAge) ? "上报时间无效" : telemetryAge <= 120000 ? "上报正常" : "遥测已中断";
     const rows = [
       ["操作系统", client.os_name || "未知"],
       [client.client_kind === "probe" ? "agnet 版本" : "客户端版本", client.app_version || "未知"],
@@ -649,6 +712,7 @@
       ["部件更换", Number(client.part_change_versions) > 0 ? `${client.part_change_versions} 个版本有变更` : "未检测到"],
       ["设备标识", client.client_id],
     ];
+    if (client.client_kind === "probe") rows.splice(2, 0, ["agnet 状态", agnetState]);
     for (const [label, value] of rows) {
       const wrapper = element("div");
       wrapper.append(element("dt", "", label), element("dd", "", value));
@@ -2393,7 +2457,9 @@
         const success = visibleBins.reduce((n, bin) => n + bin[key].success, 0);
         const measured = visibleBins.reduce((n, bin) => n + bin[key].measured, 0);
         const latency = visibleBins.reduce((n, bin) => n + bin[key].latency, 0);
-        pingSeries.push({key,title,color, rate:total ? 100*success/total : null, latency:measured ? latency/measured : null});
+        const latest=(data.pings || []).filter((entry)=>entry.target===key).sort((a,b)=>Date.parse(b.observed_at)-Date.parse(a.observed_at))[0];
+        const current=latest && Date.now()-Date.parse(latest.observed_at)<=120000 ? latest : null;
+        pingSeries.push({key,title,color, rate:total ? 100*success/total : null, latency:measured ? latency/measured : null,current});
       }
       const pingSection=element("div", "network-stat-chart");
       const pingHeading=element("div", "network-stat-heading");
@@ -2410,7 +2476,9 @@
       for (const series of pingSeries) {
         const item=element("div", "ping-chart-legend-item");
         const dot=element("span", "ping-chart-dot"); dot.style.backgroundColor=series.color;
-        item.append(dot, element("strong", "", series.title), element("span", "", `连通率 ${series.rate == null ? "—" : percentage(series.rate)} · 平均延迟 ${series.latency == null ? "—" : series.latency.toFixed(1) + " ms"}`));
+        const status=series.current ? (series.current.success ? "正常" : "检测失败") : "无近期数据";
+        const recent=series.current?.latency_ms != null ? ` · 最新 ${series.current.latency_ms.toFixed(1)} ms` : "";
+        item.append(dot, element("strong", "", series.title), element("span", "", `${status}${recent} · 时段连通率 ${series.rate == null ? "—" : percentage(series.rate)} · 平均延迟 ${series.latency == null ? "—" : series.latency.toFixed(1) + " ms"}`));
         legend.append(item);
       }
       pingSection.append(legend);
@@ -2508,7 +2576,11 @@
   byId("probe-management-button").addEventListener("click", async () => {
     byId("probe-server-url").value = window.location.origin;
     probeDialog.showModal();
-    try { const proxy = await api("/api/admin/agnet-proxy"); byId("agnet-proxy-enabled").checked = proxy.enabled; byId("agnet-proxy-url").value = proxy.url; await loadProbeKeys(); } catch (error) { showToast(error.message); }
+    try { const [proxy, rules] = await Promise.all([api("/api/admin/agnet-proxy"), api("/api/admin/alert-rules")]); byId("agnet-proxy-enabled").checked = proxy.enabled; byId("agnet-proxy-url").value = proxy.url; byId("alert-offline-minutes").value=rules.offline_minutes; byId("alert-disk-percent").value=rules.disk_free_percent; byId("alert-ping-failures").value=rules.ping_failures; await loadProbeKeys(); } catch (error) { showToast(error.message); }
+  });
+  byId("save-alert-rules").addEventListener("click", async () => {
+    const button=byId("save-alert-rules"); button.disabled=true;
+    try { await api("/api/admin/alert-rules", {method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({offline_minutes:Number(byId("alert-offline-minutes").value),disk_free_percent:Number(byId("alert-disk-percent").value),ping_failures:Number(byId("alert-ping-failures").value)})}); showToast("告警设置已保存"); } catch(error) { showToast(error.message); } finally { button.disabled=false; }
   });
   byId("save-agnet-proxy").addEventListener("click", async () => {
     const button = byId("save-agnet-proxy"); button.disabled = true;
@@ -2561,13 +2633,13 @@
   }
   byId("attention-offline").addEventListener("click", () => applyAttentionFilter("offline", "all"));
   byId("attention-changed").addEventListener("click", () => applyAttentionFilter("all", "changed"));
-  for (const [index, tab] of ["live", "hardware", "serials", "parts", "network", "history"].entries()) {
+  for (const [index, tab] of ["live", "hardware", "serials", "parts", "network", "events", "history"].entries()) {
     const button = byId(`detail-tab-${tab}`);
     button.addEventListener("click", () => selectDetailTab(tab));
     button.addEventListener("keydown", (event) => {
       if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
       event.preventDefault();
-      const tabs = ["live", "hardware", "serials", "parts", "network", "history"];
+      const tabs = ["live", "hardware", "serials", "parts", "network", "events", "history"];
       selectDetailTab(tabs[(index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length], true);
     });
   }

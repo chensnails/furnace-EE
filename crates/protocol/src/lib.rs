@@ -102,6 +102,9 @@ pub struct TelemetryPayload {
     /// ICMP observations collected by the agnet, including buffered observations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectivity: Vec<ConnectivityObservation>,
+    /// 最近的 agnet 运行错误；只保留本机日志末尾的少量非敏感行。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_errors: Vec<String>,
     /// 本次采样时活动网卡的地址，仅用于 Dashboard 检索。
     /// IP 可能被 DHCP 回收后分给别的机器，MAC 也可能随机化，不能当作设备身份。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
