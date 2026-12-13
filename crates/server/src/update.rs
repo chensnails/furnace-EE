@@ -45,12 +45,15 @@ pub async fn cached_agnet() -> Option<(String, String)> {
 /// Download only the exact published asset and retain it only after SHA-256 verification.
 pub async fn refresh_agnet_cache(proxy: Option<&str>) -> Result<(), ApiError> {
     let (version, expected) = agnet_release_metadata().await?;
-    if cached_agnet()
-        .await
-        .as_ref()
-        .is_some_and(|entry| entry.0 == version && entry.1 == expected)
-    {
-        return Ok(());
+    if let Some((cached_version, cached_hash)) = cached_agnet().await {
+        // A manually staged local release can be newer than GitHub's latest
+        // release. Never replace it with an older GitHub asset.
+        if !version_newer(&version, &cached_version) {
+            if cached_version == version && cached_hash != expected {
+                eprintln!("agnet 本地缓存与 GitHub 同版本校验和不同，保留本地缓存");
+            }
+            return Ok(());
+        }
     }
     let name = format!("furnace-agnet_{version}_x86_64-pc-windows-msvc.exe");
     let source =
