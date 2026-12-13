@@ -42,17 +42,24 @@
         <span id="connection-status" class="status"><i></i>已连接</span>
         <span id="update-status" class="muted small">版本 —</span>
         <button id="server-update-button" class="ghost" type="button" title="从 GitHub Releases 检查并更新收集端">检查更新</button>
-        <button id="identity-review-button" class="ghost" type="button">疑似重复</button>
-        <button id="event-center-button" class="ghost" type="button">事件中心</button>
-        <button id="operations-button" class="ghost" type="button">运维中心</button>
-        <button id="probe-management-button" class="ghost" type="button">agnet管理</button>
-        <a class="ghost api-link" href="/api-docs" target="_blank" rel="noopener">API</a>
         <button id="theme-button" class="ghost" type="button" title="当前玻璃效果，点击切换主题">主题：玻璃效果</button>
         <button id="logout-button" class="ghost" type="button">退出</button>
       </div>
     </header>
-
-    <main class="workspace">
+    <div class="console-layout">
+      <aside class="side-nav" aria-label="主菜单">
+        <p class="eyebrow">NAVIGATION</p>
+        <nav>
+          <button class="side-nav-item active" id="dashboard-nav-button" type="button"><span>▦</span>设备中心</button>
+          <button class="side-nav-item" id="event-center-button" type="button"><span>◉</span>事件中心</button>
+          <button class="side-nav-item" id="operations-button" type="button"><span>⌘</span>运维中心</button>
+          <button class="side-nav-item" id="probe-management-button" type="button"><span>◌</span>agnet管理</button>
+          <button class="side-nav-item" id="identity-review-button" type="button"><span>⌁</span>疑似重复</button>
+          <a class="side-nav-item api-link" href="/api-docs" target="_blank" rel="noopener"><span>↗</span>开放 API</a>
+        </nav>
+        <div class="side-nav-footer"><span class="muted small">Furnace EE</span><span class="muted small">内网资产控制台</span></div>
+      </aside>
+      <main class="workspace">
       <section class="overview" aria-label="收集概览">
         <div><p class="eyebrow">LOCAL INVENTORY</p><h1>内网设备资产</h1><p id="overview-copy" class="muted">正在读取设备列表…</p></div>
         <div class="metrics">
@@ -234,7 +241,8 @@
           </div>
         </section>
       </div>
-    </main>
+      </main>
+    </div>
   </div>
 
   <dialog id="identity-dialog" class="json-dialog">
