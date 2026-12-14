@@ -345,7 +345,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/tags", get(list_tags).post(create_tag))
         .route("/tags/{id}", delete(delete_tag))
-        .route("/tags/{id}/members", post(add_tag_member).delete(remove_tag_member))
+        .route(
+            "/tags/{id}/members",
+            post(add_tag_member).delete(remove_tag_member),
+        )
         .route("/tasks", get(list_tasks).post(create_task))
         .route(
             "/software-baselines",
@@ -1292,15 +1295,78 @@ async fn list_tags(State(state): State<AppState>) -> Result<Json<Value>, ApiErro
     }).await?;
     Ok(Json(json!({"tags":tags})))
 }
-async fn create_tag(State(state): State<AppState>, Json(request): Json<TagRequest>) -> Result<Json<Value>, ApiError> {
-    let name=request.name.trim().to_owned(); let color=if request.color.trim().is_empty(){"#b88a5b".to_owned()}else{request.color.trim().to_owned()};
-    if name.is_empty() || name.chars().count()>40 || !color.starts_with('#') || color.len()!=7 { return Err(ApiError::bad_request("标签名称或颜色无效")) }
-    let id=state.with_database(move|db| { db.execute("INSERT INTO device_tags(name,color,created_at) VALUES(?1,?2,?3)",params![name,color,chrono::Utc::now().to_rfc3339()])?; let id=db.last_insert_rowid(); audit(db,"tag_create",&id.to_string(),"")?; Ok(id) }).await?;
+async fn create_tag(
+    State(state): State<AppState>,
+    Json(request): Json<TagRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let name = request.name.trim().to_owned();
+    let color = if request.color.trim().is_empty() {
+        "#b88a5b".to_owned()
+    } else {
+        request.color.trim().to_owned()
+    };
+    if name.is_empty() || name.chars().count() > 40 || !color.starts_with('#') || color.len() != 7 {
+        return Err(ApiError::bad_request("标签名称或颜色无效"));
+    }
+    let id = state
+        .with_database(move |db| {
+            db.execute(
+                "INSERT INTO device_tags(name,color,created_at) VALUES(?1,?2,?3)",
+                params![name, color, chrono::Utc::now().to_rfc3339()],
+            )?;
+            let id = db.last_insert_rowid();
+            audit(db, "tag_create", &id.to_string(), "")?;
+            Ok(id)
+        })
+        .await?;
     Ok(Json(json!({"id":id})))
 }
-async fn delete_tag(State(state): State<AppState>, JsonPath(id): JsonPath<i64>) -> Result<Json<Value>, ApiError> { state.with_database(move|db| { db.execute("DELETE FROM device_tags WHERE id=?1",params![id])?; audit(db,"tag_delete",&id.to_string(),"") }).await?; Ok(Json(json!({"deleted":true}))) }
-async fn add_tag_member(State(state): State<AppState>, JsonPath(id): JsonPath<i64>, Json(request): Json<GroupMemberRequest>) -> Result<Json<Value>, ApiError> { let client=request.client_id; state.with_database(move|db| { db.execute("INSERT OR IGNORE INTO device_tag_members(tag_id,client_id) VALUES(?1,?2)",params![id,client])?; audit(db,"tag_add_device",&id.to_string(),&client) }).await?; Ok(Json(json!({"saved":true}))) }
-async fn remove_tag_member(State(state): State<AppState>, JsonPath(id): JsonPath<i64>, Json(request): Json<GroupMemberRequest>) -> Result<Json<Value>, ApiError> { let client=request.client_id; state.with_database(move|db| { db.execute("DELETE FROM device_tag_members WHERE tag_id=?1 AND client_id=?2",params![id,client])?; audit(db,"tag_remove_device",&id.to_string(),&client) }).await?; Ok(Json(json!({"saved":true}))) }
+async fn delete_tag(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |db| {
+            db.execute("DELETE FROM device_tags WHERE id=?1", params![id])?;
+            audit(db, "tag_delete", &id.to_string(), "")
+        })
+        .await?;
+    Ok(Json(json!({"deleted":true})))
+}
+async fn add_tag_member(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+    Json(request): Json<GroupMemberRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let client = request.client_id;
+    state
+        .with_database(move |db| {
+            db.execute(
+                "INSERT OR IGNORE INTO device_tag_members(tag_id,client_id) VALUES(?1,?2)",
+                params![id, client],
+            )?;
+            audit(db, "tag_add_device", &id.to_string(), &client)
+        })
+        .await?;
+    Ok(Json(json!({"saved":true})))
+}
+async fn remove_tag_member(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+    Json(request): Json<GroupMemberRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let client = request.client_id;
+    state
+        .with_database(move |db| {
+            db.execute(
+                "DELETE FROM device_tag_members WHERE tag_id=?1 AND client_id=?2",
+                params![id, client],
+            )?;
+            audit(db, "tag_remove_device", &id.to_string(), &client)
+        })
+        .await?;
+    Ok(Json(json!({"saved":true})))
+}
 
 async fn list_tasks(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let tasks=state.with_database(|db|{let mut s=db.prepare("SELECT t.id,t.kind,t.requested_at,t.status,t.detail,COUNT(x.client_id),SUM(x.status='done') FROM probe_tasks t LEFT JOIN probe_task_targets x ON x.task_id=t.id GROUP BY t.id ORDER BY t.id DESC LIMIT 200")?;Ok(s.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"requested_at":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"detail":r.get::<_,String>(4)?,"targets":r.get::<_,i64>(5)?,"done":r.get::<_,Option<i64>>(6)?.unwrap_or(0)})))?.collect::<Result<Vec<_>,_>>()?)}).await?;
@@ -1466,7 +1532,9 @@ async fn agnet_status(
         let errors = payload.and_then(|v| serde_json::from_str::<TelemetryPayload>(&v).ok()).map(|v| v.recent_errors.len()).unwrap_or(0);
         Ok((value, errors))
     }).await?;
-    Ok(Json(json!({"auto_update":enabled,"recent_error_count":recent_errors,"service":"FurnaceEEAgnet","task_interval_seconds":30,"update_interval_seconds":300})))
+    Ok(Json(
+        json!({"auto_update":enabled,"recent_error_count":recent_errors,"service":"FurnaceEEAgnet","task_interval_seconds":30,"update_interval_seconds":300}),
+    ))
 }
 async fn create_identity_merge(
     State(state): State<AppState>,

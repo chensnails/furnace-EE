@@ -1606,8 +1606,12 @@ pub fn validate_telemetry(payload: &TelemetryPayload) -> Result<(), ApiError> {
     }
     if payload.wifi.as_ref().is_some_and(|wifi| {
         wifi.signal_percent.is_some_and(|value| value > 100)
-            || wifi.receive_mbps.is_some_and(|value| !value.is_finite() || !(0.0..=100_000.0).contains(&value))
-            || wifi.transmit_mbps.is_some_and(|value| !value.is_finite() || !(0.0..=100_000.0).contains(&value))
+            || wifi
+                .receive_mbps
+                .is_some_and(|value| !value.is_finite() || !(0.0..=100_000.0).contains(&value))
+            || wifi
+                .transmit_mbps
+                .is_some_and(|value| !value.is_finite() || !(0.0..=100_000.0).contains(&value))
     }) {
         return Err(ApiError::bad_request("Wi-Fi 信号或链路速率超出有效范围"));
     }
