@@ -193,6 +193,12 @@ dialog.workspace-page[hidden] { display: none; }
 .attention-item span { color: var(--ink-soft); font-size: 12px; }
 .attention-item strong { grid-column: 2; grid-row: 1 / 3; font-size: 23px; font-variant-numeric: tabular-nums; }
 .attention-item small { color: var(--muted); font-size: 11px; }
+.dashboard-workbench { margin:0 0 20px; padding:18px 20px; }
+.dashboard-workbench-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+.dashboard-workbench-grid > div { min-width:0; }
+.dashboard-workbench h3 { margin:4px 0 10px; font-size:13px; color:var(--ink-soft); }
+.event-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.event-toolbar h3 { margin:0; }
 
 .content-grid { display: grid; grid-template-columns: minmax(294px, 350px) minmax(0, 1fr); gap: 20px; align-items: start; }
 .device-panel { position: sticky; top: 82px; padding: 18px 12px 12px; min-width: 0; box-shadow: 0 12px 34px rgba(0,0,0,.16); }
@@ -219,6 +225,12 @@ dialog.workspace-page[hidden] { display: none; }
 .sort-row .ghost.compact { flex: none; min-height: 32px; padding: 0 9px; font-size: 11px; }
 #list-message { padding: 0 6px; min-height: 18px; margin: 0 0 8px; font-size: 11.5px; }
 .device-list { position: relative; display: block; max-height: calc(100vh - 252px); padding-right: 3px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #55453c transparent; }
+.device-view-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.device-view-actions p { margin:8px 0; }
+.compact-devices .device-card { height:66px; min-height:0; padding:8px 10px; }
+.compact-devices .device-card > p { display:none; }
+.compact-devices .device-card > p:nth-of-type(2) { display:block; margin:4px 0 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.health-summary { margin:0 0 14px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--inset); color:var(--ink-soft); font-size:12px; line-height:1.6; }
 .device-virtual-spacer { width: 1px; pointer-events: none; }
 .device-virtual-window { position: absolute; inset: 0 3px auto 0; will-change: transform; }
 .device-list::-webkit-scrollbar, .hw-table-wrap::-webkit-scrollbar, .chg-scroll::-webkit-scrollbar { width: 7px; height: 7px; }

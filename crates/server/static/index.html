@@ -80,6 +80,10 @@
           <button id="attention-changed" class="attention-item" type="button"><span>有部件更换记录</span><strong id="attention-changed-count">—</strong><small>查看设备 →</small></button>
         </div>
       </section>
+      <section class="dashboard-workbench panel" aria-label="运维驾驶舱">
+        <div class="panel-heading"><div><p class="eyebrow">OPERATIONS NOW</p><h2>待处理事项</h2></div><button id="open-alerts-from-dashboard" class="ghost compact" type="button">查看全部告警</button></div>
+        <div class="dashboard-workbench-grid"><div><h3>当前风险</h3><div id="dashboard-alerts" class="compact-list"></div></div><div><h3>最近动态</h3><div id="dashboard-events" class="compact-list"></div></div></div>
+      </section>
 
       <div class="content-grid">
         <aside class="device-panel panel" aria-label="设备列表">
@@ -123,7 +127,7 @@
               <button id="device-filter-reset" class="ghost compact" type="button" title="清除筛选并恢复默认排序">重置</button>
             </div>
           </div>
-          <p id="list-message" class="muted small" role="status">加载中</p>
+          <div class="device-view-actions"><p id="list-message" class="muted small" role="status">加载中</p><button id="device-view-toggle" class="ghost compact" type="button">紧凑视图</button></div>
           <div id="device-list" class="device-list"></div>
         </aside>
 
@@ -140,10 +144,11 @@
                 <span id="detail-status" class="detail-status" aria-live="polite">—</span>
                 <span id="detail-count" class="badge"></span>
                 <button id="note-button" class="ghost compact" type="button" hidden>备注命名</button>
+                <button id="favorite-button" class="ghost compact" type="button" hidden>收藏</button>
                 <button id="delete-button" class="danger compact" type="button" hidden>删除设备</button>
               </div>
             </div>
-            <dl id="device-meta" class="device-meta"></dl>
+            <div id="device-health-summary" class="health-summary" aria-live="polite"></div><dl id="device-meta" class="device-meta"></dl>
             <p id="device-uptime-rate" class="muted small">总在线率：统计中…</p>
             <div class="detail-tabs" role="tablist" aria-label="设备详情分类">
               <button id="detail-tab-live" type="button" role="tab" aria-selected="true" aria-controls="detail-page-live" tabindex="0">实时状态</button>
@@ -281,8 +286,8 @@
   </dialog>
   <dialog id="event-center-dialog" class="json-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">RISK & ALERTS</p><h2>风险与告警</h2><p class="muted small">集中查看资产离线、存储空间、网络连通性和恢复事件。</p></div><button id="close-event-center" class="ghost compact" type="button">← 资产总览</button></div>
-    <section><h3>当前告警</h3><div id="active-alerts" class="identity-candidates"></div></section>
-    <section><h3>最近事件</h3><label>类型 <select id="event-center-filter"><option value="all">全部</option><option value="online">恢复在线</option><option value="offline">离线</option><option value="alert">告警状态</option></select></label><div id="all-events" class="identity-candidates"></div></section>
+    <section><h3>待处理</h3><div id="active-alerts" class="identity-candidates"></div></section>
+    <section><div class="event-toolbar"><h3>事件时间线</h3><label>类型 <select id="event-center-filter"><option value="all">全部</option><option value="online">已恢复</option><option value="offline">离线</option><option value="alert">告警</option></select></label></div><div id="all-events" class="identity-candidates"></div></section>
   </dialog>
   <dialog id="operations-dialog" class="json-dialog">
     <div class="workspace-hero"><div><p class="eyebrow">OPERATIONS CENTER</p><h2>终端运维</h2><p class="muted">执行安全任务、管理软件基线并保留完整操作审计。</p></div><div class="workspace-hero-actions"><span id="operations-summary" class="workspace-status">正在读取状态…</span><button id="close-operations" class="ghost compact" type="button">← 概览</button></div></div>

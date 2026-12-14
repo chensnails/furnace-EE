@@ -7,7 +7,8 @@
   const DEVICE_VIEW_DEFAULTS = { status: "all", os: "all", change: "all", sort: "recent", dir: "desc" };
   const ONLINE_WINDOW_MS = 120000;
   // Device list virtualization. Keep in sync with --device-row in styles.css.
-  const DEVICE_ROW = 138;
+  let DEVICE_ROW = 138;
+  let compactDevices = false;
   const DEVICE_OVERSCAN = 4;
   const byId = (id) => document.getElementById(id);
   const loginView = byId("login-view");
@@ -92,6 +93,17 @@
   let snapshotMatches = new Set();
   let latestSnapshotMatches = new Set();
   let detailTab = "live";
+  const FAVORITES_KEY = "furnace-server.favorites";
+  const RECENT_KEY = "furnace-server.recent";
+  const savedIds = (key) => { try { return JSON.parse(localStorage.getItem(key) || "[]").filter(v => typeof v === "string"); } catch { return []; } };
+  let favorites = new Set(savedIds(FAVORITES_KEY));
+  let recents = savedIds(RECENT_KEY);
+  const saveIds = (key, values) => { try { localStorage.setItem(key, JSON.stringify(values)); } catch {} };
+  function rememberClient(id) { recents=[id,...recents.filter(v=>v!==id)].slice(0,8); saveIds(RECENT_KEY,recents); }
+  async function loadDashboardWorkbench() {
+    const alerts=byId("dashboard-alerts"), events=byId("dashboard-events"); if(!alerts||!events)return;
+    try { const [a,e]=await Promise.all([api("/api/alerts"),api("/api/events")]); clear(alerts);clear(events); for(const item of (a.alerts||[]).slice(0,4)) alerts.append(compactEventRow(item.kind,alertNames[item.kind]||item.kind,item.name,item.updated_at,item.client_id)); if(!(a.alerts||[]).length)alerts.append(element("p","muted small","当前没有待处理风险")); for(const item of (e.events||[]).slice(0,4))events.append(compactEventRow(item.kind,eventLabel(item.kind),item.name,item.occurred_at,item.client_id)); if(!(e.events||[]).length)events.append(element("p","muted small","暂无最近动态")); } catch { alerts.textContent="暂时无法读取风险信息"; }
+  }
 
   const alertNames = { offline: "设备离线", disk_low: "磁盘空间不足", ping_server: "无法连接服务器", ping_gateway: "无法连接默认网关", ping_internet: "无法连接 news.qq.com" };
   function eventLabel(kind) { if (kind === "online") return "设备恢复在线"; if (kind === "offline") return "设备离线"; if (kind.startsWith("alert_")) { const cleared=kind.endsWith("_cleared"); const name=kind.slice(6, cleared ? -8 : undefined); return `${alertNames[name] || name}告警${cleared ? "恢复" : "触发"}`; } return alertNames[kind] || kind; }
@@ -156,6 +168,7 @@
     if (currentClientId && detailTab === "events") void loadDeviceEvents(currentClientId);
   });
   byId("event-center-button").addEventListener("click", () => { showPage("event-center-dialog", "event-center-button"); void loadEventCenter(); });
+  byId("open-alerts-from-dashboard").addEventListener("click", () => { showPage("event-center-dialog", "event-center-button"); void loadEventCenter(); });
   byId("close-event-center").addEventListener("click", showDashboardPage);
   byId("event-center-filter").addEventListener("change", () => void loadEventCenter());
 
@@ -421,6 +434,7 @@
       if (deviceSearch.value.trim()) scheduleSnapshotSearch();
       setConnection(true);
       renderClients();
+      void loadDashboardWorkbench();
       if (preferredId && clients.some((client) => client.client_id === preferredId)) {
         currentClientId = preferredId;
         renderClients();
@@ -552,6 +566,8 @@
       return true;
     });
     filtered.sort((a, b) => {
+      const pinRank = (client) => favorites.has(client.client_id) ? 0 : recents.includes(client.client_id) ? 1 : 2;
+      const pins = pinRank(a) - pinRank(b); if (!query && pins) return pins;
       if (query) {
         const rank = (client) => currentMatches.has(client.client_id) || latestSnapshotMatches.has(client.client_id) ? 0 : 1;
         const difference = rank(a) - rank(b);
@@ -652,6 +668,7 @@
   async function selectClient(id) {
     if (id === currentClientId) return;
     currentClientId = id;
+    rememberClient(id);
     renderClients();
     await loadDetails(id);
   }
@@ -704,6 +721,7 @@
     deleteButton.title = "删除设备及其全部历史记录";
     noteButton.hidden = !currentClient;
     noteButton.title = "为设备设置备注名，不改变原始主机名";
+    const favoriteButton=byId("favorite-button"); favoriteButton.hidden=!currentClient; favoriteButton.textContent=favorites.has(client.client_id)?"已收藏":"收藏";
     selectDetailTab(detailTab);
     renderSnapshots();
   }
@@ -720,6 +738,7 @@
 
   function renderDeviceSummary(client) {
     const online = isOnline(client);
+    byId("device-health-summary").textContent = `${online ? "● 在线" : "● 离线"}  ·  ${client.client_kind === "probe" ? "agnet" : "客户端"} ${client.app_version || "版本未知"}  ·  ${client.telemetry_at ? `最后遥测 ${relativeTime(client.telemetry_at)}` : "暂无遥测"}  ·  ${Number(client.part_change_versions) ? "存在部件变更" : "未发现部件变更"}`;
     const status = byId("detail-status");
     status.textContent = online ? "● 在线" : "● 离线";
     status.classList.toggle("is-online", online);
@@ -2660,6 +2679,8 @@
     } catch (error) { showToast(error.message); }
   });
   byId("refresh-button").addEventListener("click", () => loadClients());
+  byId("favorite-button").addEventListener("click", () => { if(!currentClientId)return; if(favorites.has(currentClientId)) favorites.delete(currentClientId); else favorites.add(currentClientId); saveIds(FAVORITES_KEY,[...favorites]); renderDetails({client:currentClient,snapshots}); renderClients(); });
+  byId("device-view-toggle").addEventListener("click", () => { compactDevices = !compactDevices; DEVICE_ROW = compactDevices ? 72 : 138; deviceList.classList.toggle("compact-devices", compactDevices); byId("device-view-toggle").textContent = compactDevices ? "舒展视图" : "紧凑视图"; renderClients({resetScroll:true}); });
   byId("dashboard-nav-button").addEventListener("click", showDashboardPage);
   const operationsDialog = byId("operations-dialog");
   async function loadOperations() {
