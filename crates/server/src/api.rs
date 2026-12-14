@@ -1185,7 +1185,7 @@ async fn operations_summary(State(state): State<AppState>) -> Result<Json<Value>
     let summary = state.with_database(|db| {
         let total: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL", [], |r| r.get(0))?;
         let probes: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL AND client_kind='probe'", [], |r| r.get(0))?;
-        let online: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL AND last_seen_at >= datetime('now','-90 seconds')", [], |r| r.get(0))?;
+        let online: i64 = db.query_row("SELECT COUNT(*) FROM clients c JOIN telemetry_latest t ON t.client_id=c.client_id WHERE c.deleted_at IS NULL AND c.client_kind='probe' AND julianday(t.received_at) >= julianday('now','-90 seconds')", [], |r| r.get(0))?;
         let alerts: i64 = db.query_row("SELECT COUNT(*) FROM device_alerts a JOIN clients c ON c.client_id=a.client_id WHERE a.active=1 AND c.deleted_at IS NULL", [], |r| r.get(0))?;
         let queued: i64 = db.query_row("SELECT COUNT(*) FROM probe_task_targets WHERE status IN ('queued','issued')", [], |r| r.get(0))?;
         let failed: i64 = db.query_row("SELECT COUNT(*) FROM probe_tasks WHERE status='failed' AND requested_at >= datetime('now','-7 days')", [], |r| r.get(0))?;
