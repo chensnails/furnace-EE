@@ -95,6 +95,8 @@
 
   const alertNames = { offline: "设备离线", disk_low: "磁盘空间不足", ping_server: "无法连接服务器", ping_gateway: "无法连接默认网关", ping_internet: "无法连接 news.qq.com" };
   function eventLabel(kind) { if (kind === "online") return "设备恢复在线"; if (kind === "offline") return "设备离线"; if (kind.startsWith("alert_")) { const cleared=kind.endsWith("_cleared"); const name=kind.slice(6, cleared ? -8 : undefined); return `${alertNames[name] || name}告警${cleared ? "恢复" : "触发"}`; } return alertNames[kind] || kind; }
+  function eventType(kind) { if (kind === "online" || kind.endsWith("_cleared")) return ["恢复","recovered"]; if (kind === "offline" || kind === "alert_offline") return ["离线","offline"]; if (kind.includes("disk")) return ["磁盘","disk"]; if (kind.includes("ping")) return ["网络","network"]; return ["告警","alert"]; }
+  function compactEventRow(kind, title, name, at, clientId) { const [type,tone]=eventType(kind); const row=element("button",`compact-event-row ${tone}`,""); row.type="button"; row.append(element("span",`event-type-tag ${tone}`,type),element("strong","compact-event-title",title),element("span","compact-event-device",name),element("time","compact-event-time",formatTime(at))); if(clientId) row.addEventListener("click",()=>{showDashboardPage();selectClient(clientId);}); return row; }
   async function loadEventCenter() {
     const alerts = byId("active-alerts"), events = byId("all-events"); clear(alerts); clear(events);
     alerts.append(element("p", "muted small", "正在读取…")); events.append(element("p", "muted small", "正在读取…"));
@@ -102,11 +104,11 @@
       const [alertData, eventData] = await Promise.all([api("/api/alerts"), api("/api/events")]);
       clear(alerts); clear(events);
       if (!alertData.alerts.length) alerts.append(element("p", "muted small", "当前没有告警"));
-      for (const alert of alertData.alerts) { const row=element("div", "network-stat-chart"); row.append(element("strong", "", alertNames[alert.kind] || alert.kind), element("p", "muted small", `${alert.name} · ${formatTime(alert.updated_at)}`)); alerts.append(row); }
+      for (const alert of alertData.alerts) alerts.append(compactEventRow(alert.kind,alertNames[alert.kind] || alert.kind,alert.name,alert.updated_at,alert.client_id));
       const filter=byId("event-center-filter").value;
       const list=eventData.events.filter((event) => filter === "all" || (filter === "alert" ? event.kind.startsWith("alert_") : event.kind === filter));
       if (!list.length) events.append(element("p", "muted small", "暂无符合条件的事件"));
-      for (const event of list) { const row=element("div", "network-stat-chart"); row.append(element("strong", "", eventLabel(event.kind)), element("p", "muted small", `${event.name} · ${formatTime(event.occurred_at)}`)); row.addEventListener("click",()=>{showDashboardPage();selectClient(event.client_id);}); events.append(row); }
+      for (const event of list) events.append(compactEventRow(event.kind,eventLabel(event.kind),event.name,event.occurred_at,event.client_id));
     } catch (error) { clear(alerts); clear(events); alerts.append(element("p", "error-text", error.message)); }
   }
 
