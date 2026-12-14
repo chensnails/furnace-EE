@@ -111,6 +111,24 @@ export interface Display {
   primary: boolean;
   /** EDID 生产日期,如 `2023 年第 12 周`;旧快照可能没有该字段 */
   manufactured?: string | null;
+  /** EDID 序列号;旧快照可能没有 */
+  serial?: string | null;
+  /** 产品代码,如 `B7F1` */
+  product_code?: string | null;
+  /** 完整 PnP 标识,如 `GSMB7F1` */
+  pnp_id?: string | null;
+  /** EDID 版本,如 `1.4` */
+  edid_version?: string | null;
+  /** 面板物理尺寸(毫米) */
+  width_mm?: number | null;
+  height_mm?: number | null;
+  /** 首选(原生)分辨率 */
+  native_width?: number | null;
+  native_height?: number | null;
+  /** 输入接口与色深,如 `DisplayPort · 8 bit` */
+  input_type?: string | null;
+  /** 伽马值 */
+  gamma?: number | null;
 }
 
 export interface Os {
