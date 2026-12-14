@@ -15,13 +15,6 @@ const { Header, Sider, Content } = Layout;
 const { Title, Text } = Typography;
 const SESSION_KEY = 'furnace-server.credentials';
 const ONLINE_MS = 120_000;
-// 设备详情页按使用频率分组:先看实时/历史趋势,再看静态资产,最后查变更。
-// 二级标签保持原有数据页,不改变任何接口和数据结构。
-const DETAIL_GROUPS = [
-  { itemKey: 'runtime', tab: '运行监控', tabs: [['telemetry', '实时状态'], ['network', '网络统计'], ['events', '事件']] },
-  { itemKey: 'asset', tab: '资产信息', tabs: [['overview', '概况'], ['hardware', '硬件配置'], ['serials', '序列号'], ['software', '软件更新']] },
-  { itemKey: 'change', tab: '变更记录', tabs: [['parts', '部件更换'], ['history', '快照历史']] },
-];
 
 function credentialsRead() { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch { return ''; } }
 function encodeCredentials(user, password) {
@@ -331,8 +324,6 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
     ['telemetry', '实时状态'], ['overview', '概况'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
     ['network', '网络统计'], ['software', '软件更新'], ['events', '事件'], ['history', '快照历史'],
   ];
-  // 一级分组由当前二级页推导,避免两组状态不同步;切组时落到该组第一页。
-  const activeGroup = DETAIL_GROUPS.find((group) => group.tabs.some(([itemKey]) => itemKey === tab))?.itemKey || 'runtime';
   async function saveNote(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}/note`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({note})});Toast.success('设备备注已保存');await onRefresh();}catch(error){Toast.error(errorText(error));}}
   async function removeDevice(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}`,{method:'DELETE'});Toast.success('设备及历史记录已删除');onDeleted();await onRefresh();}catch(error){Toast.error(errorText(error));}}
   async function exportSnapshot(){const latest=details?.snapshots?.[0];if(!latest){Toast.warning('该设备暂无快照');return;}try{const data=await api(`/api/snapshots/${latest.id}`);const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`${current.note||current.hostname||current.client_id}-${latest.id}.json`;a.click();URL.revokeObjectURL(url);}catch(error){Toast.error(errorText(error));}}
@@ -342,7 +333,6 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
       <ButtonGroup className="device-command-actions"><Button icon={<IconHistory />} onClick={exportSnapshot}>导出快照</Button><Button type="danger" onClick={()=>confirmDanger({title:'删除设备及历史',content:`确定删除“${current.note||current.hostname||current.client_id}”及其全部快照和遥测吗？`,onOk:removeDevice})}>删除设备</Button></ButtonGroup>
     </div>
     <div className="detail-navigation">
-      <Tabs className="detail-group-tabs" type="line" size="small" activeKey={activeGroup} onChange={(itemKey) => setTab(DETAIL_GROUPS.find((group) => group.itemKey === itemKey).tabs[0][0])} tabList={DETAIL_GROUPS.map(({ itemKey, tab: label }) => ({ itemKey, tab: label }))} />
       <Tabs className="detail-tabs" type="button" size="small" activeKey={tab} onChange={setTab} tabList={nav.map(([itemKey, label]) => ({ itemKey, tab: label }))} />
     <Spin spinning={requesting}>
       {tab === 'overview' && <OverviewView current={current} snapshots={snapshots} agnetStatus={agnetStatus} telemetry={telemetry.at(-1)?.payload} />}
