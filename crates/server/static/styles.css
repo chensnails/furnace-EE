@@ -594,35 +594,36 @@ dialog.workspace-page[hidden] { display: none; }
 
 #identity-dialog .dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 
-/* Glass theme: neutral slate glass with restrained cool highlights. */
+/* Warm graphite glass: layered, low-saturation translucency inspired by modern desktop glass. */
 :root[data-theme="glass"] {
-  --bg: #111821;
-  --surface-1: rgba(34, 45, 57, .84); --surface-2: rgba(42, 54, 66, .94);
-  --surface-3: rgba(54, 67, 79, .86); --inset: rgba(21, 30, 39, .72);
-  --line: rgba(201, 215, 225, .14); --line-strong: rgba(201, 215, 225, .25); --line-soft: rgba(201, 215, 225, .09);
-  --ink: #e8edf0; --ink-soft: #ced9df; --muted: #a8bac4; --faint: #95a8b3;
-  --ember: #8dc5d2; --ember-soft: #b4dce2; --amber: #b5cdd1; --mint: #a3d4bb; --sky: #91c2d2; --red: #eaa9a4;
+  --bg: #1c1a19;
+  --surface-1: rgba(45, 41, 38, .78); --surface-2: rgba(55, 50, 46, .88);
+  --surface-3: rgba(69, 62, 57, .84); --inset: rgba(27, 25, 23, .68);
+  --line: rgba(242, 232, 219, .14); --line-strong: rgba(242, 232, 219, .27); --line-soft: rgba(242, 232, 219, .09);
+  --ink: #f2ede7; --ink-soft: #d8cfc5; --muted: #b9afa5; --faint: #968c83;
+  --ember: #d2a77f; --ember-soft: #ead0ad; --amber: #e0b88a; --mint: #a8cdb6; --sky: #a8c5d2; --red: #e0a29a;
 }
 :root[data-theme="glass"] .ambient {
-  background: radial-gradient(ellipse 60% 48% at 10% 0%, rgba(83, 142, 153, .15), transparent 72%),
-    radial-gradient(ellipse 48% 44% at 94% 15%, rgba(103, 122, 145, .12), transparent 72%),
-    linear-gradient(145deg, #17242b, #111821 72%);
+  background: radial-gradient(ellipse 62% 50% at 8% -8%, rgba(163, 119, 83, .19), transparent 72%),
+    radial-gradient(ellipse 50% 48% at 100% 8%, rgba(132, 110, 141, .14), transparent 72%),
+    radial-gradient(ellipse 55% 60% at 48% 110%, rgba(94, 111, 95, .10), transparent 75%),
+    linear-gradient(145deg, #2a2522, #1c1a19 68%);
 }
 :root[data-theme="glass"] .panel, :root[data-theme="glass"] .metric, :root[data-theme="glass"] .json-dialog {
-  background: var(--surface-1); border-color: var(--line); backdrop-filter: blur(20px) saturate(115%);
-  box-shadow: 0 18px 48px rgba(0,0,0,.2), inset 0 1px rgba(255,255,255,.06);
+  background: linear-gradient(135deg, rgba(67,60,54,.76), rgba(39,36,33,.72)); border-color: var(--line); backdrop-filter: blur(26px) saturate(125%);
+  box-shadow: 0 20px 52px rgba(0,0,0,.26), inset 0 1px rgba(255,247,237,.09);
 }
-:root[data-theme="glass"] .topbar { background: rgba(22, 31, 39, .86); backdrop-filter: blur(22px); }
-:root[data-theme="glass"] .primary { background: linear-gradient(135deg,#568f99,#6a92a1); border-color: rgba(185,221,222,.34); color: #fff; box-shadow: 0 5px 18px rgba(20,53,61,.2); }
+:root[data-theme="glass"] .topbar { background: rgba(38, 34, 31, .78); backdrop-filter: blur(28px) saturate(130%); }
+:root[data-theme="glass"] .primary { background: linear-gradient(135deg,#b57b52,#d1a278); border-color: rgba(250,219,185,.42); color: #fffaf5; box-shadow: 0 7px 20px rgba(87,49,28,.28); }
 :root[data-theme="glass"] .primary:hover:not(:disabled) { filter: brightness(1.1); }
-:root[data-theme="glass"] .device-card.active { background: rgba(114,173,181,.14); border-color: rgba(157,207,213,.44); }
-:root[data-theme="glass"] .device-card .live-mini, :root[data-theme="glass"] .live-row span:last-child { color: #c4d8da; }
-:root[data-theme="glass"] .device-meta > div { background: rgba(48, 62, 72, .38); }
-:root[data-theme="glass"] .telemetry-section, :root[data-theme="glass"] .parts-section, :root[data-theme="glass"] .hardware-section { background: rgba(35, 47, 57, .35); }
-:root[data-theme="glass"] .detail-tabs button[aria-selected="true"] { color: #eef4f2; }
+:root[data-theme="glass"] .device-card.active { background: rgba(193,144,103,.15); border-color: rgba(227,184,141,.48); }
+:root[data-theme="glass"] .device-card .live-mini, :root[data-theme="glass"] .live-row span:last-child { color: #ded2c4; }
+:root[data-theme="glass"] .device-meta > div { background: rgba(73, 65, 58, .40); }
+:root[data-theme="glass"] .telemetry-section, :root[data-theme="glass"] .parts-section, :root[data-theme="glass"] .hardware-section { background: rgba(54, 48, 43, .34); }
+:root[data-theme="glass"] .detail-tabs button[aria-selected="true"] { color: #fff8f0; }
 @media (prefers-reduced-transparency: reduce) {
-  :root[data-theme="glass"] .panel, :root[data-theme="glass"] .metric, :root[data-theme="glass"] .json-dialog { background: #26343c; backdrop-filter: none; }
-  :root[data-theme="glass"] .topbar { background: #1a252d; backdrop-filter: none; }
+  :root[data-theme="glass"] .panel, :root[data-theme="glass"] .metric, :root[data-theme="glass"] .json-dialog { background: #3b3531; backdrop-filter: none; }
+  :root[data-theme="glass"] .topbar { background: #292522; backdrop-filter: none; }
 }
 
 .network-stat-chart { margin-top: 20px; padding: 16px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--inset); }
