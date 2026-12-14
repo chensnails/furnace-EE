@@ -98,6 +98,7 @@
   const savedIds = (key) => { try { return JSON.parse(localStorage.getItem(key) || "[]").filter(v => typeof v === "string"); } catch { return []; } };
   let favorites = new Set(savedIds(FAVORITES_KEY));
   let recents = savedIds(RECENT_KEY);
+  let clientsRefreshRequest = 0;
   const saveIds = (key, values) => { try { localStorage.setItem(key, JSON.stringify(values)); } catch {} };
   function rememberClient(id) { recents=[id,...recents.filter(v=>v!==id)].slice(0,8); saveIds(RECENT_KEY,recents); }
   async function loadDashboardWorkbench() {
@@ -422,10 +423,13 @@
   }
 
   async function loadClients(preferredId = currentClientId, { silent = false } = {}) {
+    const requestId = ++clientsRefreshRequest;
+    const previousOrder = filteredClients.map((client) => client.client_id);
     if (!silent) listMessage.textContent = "正在读取设备…";
     byId("refresh-button").disabled = !silent;
     try {
       const data = await api("/api/clients");
+      if (requestId !== clientsRefreshRequest) return;
       clients = Array.isArray(data.clients) ? data.clients : [];
       void api("/api/admin/operations/summary").then(summary => {
         const copy=byId("overview-copy");
@@ -433,11 +437,10 @@
       }).catch(() => {});
       if (deviceSearch.value.trim()) scheduleSnapshotSearch();
       setConnection(true);
-      renderClients();
+      renderClients({ preserveOrder: silent, previousOrder });
       void loadDashboardWorkbench();
       if (preferredId && clients.some((client) => client.client_id === preferredId)) {
         currentClientId = preferredId;
-        renderClients();
         if (silent && currentClient && currentClient.client_id === preferredId) {
           const refreshed = clients.find((client) => client.client_id === preferredId);
           if (refreshed) { currentClient = refreshed; renderDeviceSummary(refreshed); }
@@ -533,7 +536,7 @@
     return String(a.client_id).localeCompare(String(b.client_id), "zh-CN");
   }
 
-  function renderClients({ resetScroll = false } = {}) {
+  function renderClients({ resetScroll = false, preserveOrder = false, previousOrder = [] } = {}) {
     syncOsOptions();
     const query = deviceSearch.value.trim().toLocaleLowerCase();
     const compactQuery = query.replace(/[\s:-]/g, "");
@@ -565,9 +568,15 @@
       if (deviceView.change === "unchanged" && changes > 0) return false;
       return true;
     });
+    const priorOrder = preserveOrder ? new Map(previousOrder.map((id, index) => [id, index])) : null;
     filtered.sort((a, b) => {
-      const pinRank = (client) => favorites.has(client.client_id) ? 0 : recents.includes(client.client_id) ? 1 : 2;
-      const pins = pinRank(a) - pinRank(b); if (!query && pins) return pins;
+      if (preserveOrder) {
+        const first = priorOrder.get(a.client_id) ?? Number.MAX_SAFE_INTEGER;
+        const second = priorOrder.get(b.client_id) ?? Number.MAX_SAFE_INTEGER;
+        if (first !== second) return first - second;
+      }
+      const favoriteOrder = Number(favorites.has(b.client_id)) - Number(favorites.has(a.client_id));
+      if (!preserveOrder && !query && favoriteOrder) return favoriteOrder;
       if (query) {
         const rank = (client) => currentMatches.has(client.client_id) || latestSnapshotMatches.has(client.client_id) ? 0 : 1;
         const difference = rank(a) - rank(b);
