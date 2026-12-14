@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Button, Card, Checkbox, Collapse, ConfigProvider, Empty, Input,
+  Button, ButtonGroup, Card, Checkbox, Collapse, ConfigProvider, Empty, Input,
   Layout, Modal, Nav, Select, SideSheet, Space, Spin, Switch, Table, Tabs, Tag, Toast, Typography,
 } from '@douyinfe/semi-ui';
 import {
@@ -269,6 +269,7 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
   const [payload, setPayload] = useState(null);
   const [changes, setChanges] = useState([]);
   const [telemetry, setTelemetry] = useState([]);
+  const [telemetryRange, setTelemetryRange] = useState('recent');
   const [network, setNetwork] = useState(null);
   const [events, setEvents] = useState([]);
   const [agnetStatus, setAgnetStatus] = useState(null);
@@ -293,7 +294,8 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
           ]);
           if (!cancelled) { setPayload(snapshot.payload); setChanges(history.changes || []); }
         } else if (tab === 'telemetry') {
-          const result = await api(`/api/clients/${encodeURIComponent(current.client_id)}/telemetry?limit=200`);
+          const limits = { recent: 120, hours6: 720, retained: 2000 };
+          const result = await api(`/api/clients/${encodeURIComponent(current.client_id)}/telemetry?limit=${limits[telemetryRange]}`);
           if (!cancelled) setTelemetry(result.samples || []);
         } else if (tab === 'network') {
           const result = await api(`/api/clients/${encodeURIComponent(current.client_id)}/network-statistics/samples?period=${period}`);
@@ -312,7 +314,7 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
     };
     void load();
     return () => { cancelled = true; };
-  }, [api, current.client_id, current.client_kind, period, snapshots, tab]);
+  }, [api, current.client_id, current.client_kind, period, snapshots, tab, telemetryRange]);
 
   const nav = [
     ['telemetry', '实时状态'], ['overview', '概况'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
@@ -329,7 +331,7 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
       {tab === 'hardware' && <HardwareView hardware={payload?.hardware} />}
       {tab === 'serials' && <SerialTable serials={payload?.serials} />}
       {tab === 'parts' && <RecordsTable title="部件更换记录" columns={[{ title: '路径', dataIndex: 'path' }, { title: '类型', dataIndex: 'kind', render: (v) => <Tag>{v}</Tag> }, { title: '变更前', dataIndex: 'before', render: displayJson }, { title: '变更后', dataIndex: 'after', render: displayJson }, { title: '版本', dataIndex: 'snapshot_id' }, { title: '时间', dataIndex: 'uploaded_at', render: humanTime }]} records={changes.filter((item) => item.path.startsWith('serials.'))} empty="暂无序列号变更记录" />}
-      {tab === 'telemetry' && <TelemetryView samples={telemetry} />}
+      {tab === 'telemetry' && <TelemetryView samples={telemetry} range={telemetryRange} setRange={setTelemetryRange} />}
       {tab === 'network' && <NetworkView data={network} period={period} setPeriod={setPeriod} />}
       {tab === 'software' && <SoftwareView hardware={payload?.hardware} />}
       {tab === 'events' && <RecordsTable title="设备事件" columns={[{ title: '类型', dataIndex: 'kind', render: (v) => <Tag color={String(v).includes('offline') || String(v).includes('alert') ? 'orange' : 'blue'}>{eventName(v)}</Tag> }, { title: '发生时间', dataIndex: 'occurred_at', render: humanTime }]} records={events} empty="暂无设备事件" />}
@@ -352,8 +354,8 @@ function eventName(value) { return ({ online:'恢复在线', offline:'设备离�
 function OverviewView({ current, snapshots, agnetStatus, telemetry }) {
   const items = [
     ['操作系统', current.os_name || '—'], ['客户端版本', current.app_version || '—'], ['最近上报', humanTime(current.last_seen)],
-    ['硬件快照', `${snapshots.length} 个版本`], ['部件变更', `${current.part_change_versions || 0} 个版本`], ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'],
-    ['网络地址', current.ip_addresses?.join(' · ') || '—', 'wide'], ['MAC 地址', current.mac_addresses?.join(' · ') || '—', 'wide'], ['设备标识', current.client_id, 'wide'],
+    ['整机厂商 / 型号', [current.manufacturer,current.model].filter(Boolean).join(' ') || '—'], ['硬件快照', `${snapshots.length} 个版本`], ['部件变更', `${current.part_change_versions || 0} 个版本`],
+    ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'], ['设备标识', current.client_id, 'wide'],
   ];
   if (agnetStatus) items.push(['agnet 服务', `${agnetStatus.service || '—'} · 自动更新${agnetStatus.auto_update ? '已开启' : '已关闭'}`]);
   return <><Card className="inner-card overview-card" bordered><div className="overview-status"><Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '当前在线' : '当前离线'}</Tag><Text type="tertiary">设备信息与服务状态</Text></div><div className="overview-grid">{items.map(([label,value,style])=><div className={`overview-item ${style||''}`} key={label}><Text type="tertiary">{label}</Text><b title={value}>{value}</b></div>)}</div></Card>{telemetry&&<Card className="inner-card overview-telemetry" bordered><Title heading={5}>最近遥测</Title><div className="overview-grid">{[['CPU 使用率',formatPercent(telemetry.cpu?.usage_percent)],['内存使用率',`${formatPercent(telemetry.memory?.usage_percent)} · ${formatBytes(telemetry.memory?.used_bytes)} / ${formatBytes(telemetry.memory?.total_bytes)}`],['Wi-Fi',telemetry.wifi?.ssid||'未连接'],['电池',telemetry.battery?.charge_percent==null?'未检测到':`${formatPercent(telemetry.battery.charge_percent)} · ${telemetry.battery.state||'—'}`]].map(([label,value])=><div className="overview-item" key={label}><Text type="tertiary">{label}</Text><b>{value}</b></div>)}</div></Card>}</>;
@@ -455,16 +457,20 @@ function IdentityPage({api,devices,refresh}) {
   </>;
 }
 
-function TelemetryView({ samples }) {
+function TelemetryView({ samples, range, setRange }) {
   const latest = samples.at(-1)?.payload;
-  const rows = latest ? [
-    { name: 'CPU 使用率', value: formatPercent(latest.cpu?.usage_percent) }, { name: '内存使用率', value: formatPercent(latest.memory?.usage_percent) },
-    ...((latest.gpus || []).map((gpu, index) => ({ name: `显卡 ${index + 1}`, value: `${formatPercent(gpu.usage_percent)}${gpu.temperature_celsius == null ? '' : ` · ${gpu.temperature_celsius}°C`}` }))),
-    ...((latest.disks || []).map((disk) => ({ name: `磁盘 ${disk.mount}`, value: `${formatPercent(disk.usage_percent)} · 剩余 ${formatBytes(disk.free_bytes)}` }))),
-    { name: 'Wi-Fi', value: latest.wifi?.ssid || '未连接' }, { name: '电池', value: latest.battery?.charge_percent == null ? '未检测到' : `${formatPercent(latest.battery.charge_percent)} · ${latest.battery.state || '—'}` },
+  const rangeOptions=[{value:'recent',label:'近 1 小时'},{value:'hours6',label:'近 6 小时'},{value:'retained',label:'已保留数据'}];
+  const gpuRows=(latest?.gpus||[]).map((gpu,index)=>({id:index,name:gpu.name||`显卡 ${index+1}`,usage:formatPercent(gpu.usage_percent),temperature:gpu.temperature_celsius==null?'—':`${gpu.temperature_celsius} °C`}));
+  const diskRows=(latest?.disks||[]).map((disk,index)=>({id:index,mount:disk.mount||`磁盘 ${index+1}`,usage:formatPercent(disk.usage_percent),free:formatBytes(disk.free_bytes),total:formatBytes(disk.total_bytes)}));
+  const batteryState=({charging:'充电中',discharging:'放电中',idle:'未充放电'})[latest?.battery?.state]||'未检测到';
+  const summary = latest ? [
+    { name: 'CPU 使用率', value: formatPercent(latest.cpu?.usage_percent), hint: `${latest.cpu?.logical_cores || '—'} 个逻辑核心` },
+    { name: '内存使用率', value: formatPercent(latest.memory?.usage_percent), hint: `${formatBytes(latest.memory?.used_bytes)} / ${formatBytes(latest.memory?.total_bytes)}` },
+    { name: '当前网络', value: latest.wifi?.ssid || '有线或未识别', hint: latest.wifi?.signal_percent == null ? '网络详情请查看硬件配置' : `Wi‑Fi 信号 ${latest.wifi.signal_percent}%` },
+    { name: '电源状态', value: latest.battery?.charge_percent == null ? batteryState : formatPercent(latest.battery.charge_percent), hint: latest.battery?.charge_percent == null ? '台式机通常不提供电池数据' : batteryState },
   ] : [];
   const points=(field)=>thinPoints(samples.map((row)=>({time:row.received_at,value:field(row.payload)})).filter((v)=>v.value!=null));
-  return <>{latest ? <div className="stat-grid telemetry-grid">{rows.map((row) => <Stat key={row.name} label={row.name} value={row.value} />)}</div> : <Empty title="暂无实时状态" description="设备上报遥测后会在这里显示。" />}<LineChart title="CPU 与内存使用率" series={[{name:'CPU',color:'#6bbcff',values:points((p)=>p.cpu?.usage_percent)},{name:'内存',color:'#a78bfa',values:points((p)=>p.memory?.usage_percent)}]} unit="%" max={100} empty="暂无使用率历史" /><RecordsTable title={`遥测历史 · ${samples.length} 个采样`} columns={[{ title: '采样时间', dataIndex: 'received_at', render: humanTime }, { title: 'CPU', render: (_, row) => formatPercent(row.payload.cpu?.usage_percent) }, { title: '内存', render: (_, row) => formatPercent(row.payload.memory?.usage_percent) }, { title: 'Wi-Fi', render: (_, row) => row.payload.wifi?.ssid || '—' }]} records={samples.slice().reverse()} empty="暂无遥测数据" /></>;
+  return <><div className="card-toolbar telemetry-toolbar"><div><Title heading={5}>实时状态</Title><Text type="tertiary">最近一次采集的资源状态；历史范围仅影响下方趋势和明细。</Text></div><Select value={range} onChange={setRange} optionList={rangeOptions}/></div>{latest ? <div className="telemetry-summary">{summary.map((row) => <Card className="telemetry-stat" key={row.name} bordered><Text type="tertiary">{row.name}</Text><Title heading={3}>{row.value}</Title><Text type="tertiary" size="small">{row.hint}</Text></Card>)}</div> : <Empty title="暂无实时状态" description="设备上报遥测后会在这里显示。" />}<LineChart title="CPU 与内存使用率" series={[{name:'CPU',color:'#6bbcff',values:points((p)=>p.cpu?.usage_percent)},{name:'内存',color:'#a78bfa',values:points((p)=>p.memory?.usage_percent)}]} unit="%" max={100} empty="当前范围暂无使用率历史" /><div className="hardware-two-col"><RecordsTable title={`显卡状态 · ${gpuRows.length} 块`} columns={[{title:'显卡',dataIndex:'name'},{title:'使用率',dataIndex:'usage'},{title:'温度',dataIndex:'temperature'}]} records={gpuRows} empty="暂无显卡实时数据"/><RecordsTable title={`磁盘空间 · ${diskRows.length} 个分区`} columns={[{title:'分区',dataIndex:'mount'},{title:'已用',dataIndex:'usage'},{title:'剩余空间',dataIndex:'free'},{title:'总容量',dataIndex:'total'}]} records={diskRows} empty="暂无磁盘实时数据"/></div><RecordsTable title={`遥测明细 · ${samples.length} 个采样`} columns={[{ title: '采样时间', dataIndex: 'received_at', render: humanTime }, { title: 'CPU', render: (_, row) => formatPercent(row.payload.cpu?.usage_percent) }, { title: '内存', render: (_, row) => formatPercent(row.payload.memory?.usage_percent) }, { title: 'Wi‑Fi', render: (_, row) => row.payload.wifi?.ssid || '—' }]} records={samples.slice().reverse()} empty="当前范围暂无遥测数据" /></>;
 }
 function formatBytes(value = 0) { const units = ['B', 'KB', 'MB', 'GB', 'TB']; let n = Number(value) || 0; let i = 0; while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; } return `${n.toFixed(i ? 1 : 0)} ${units[i]}`; }
 function NetworkView({ data, period, setPeriod }) {
@@ -480,7 +486,7 @@ function NetworkView({ data, period, setPeriod }) {
   const trafficLines = [{name:'下载',color:'#6bbcff',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.receive/(1024*1024)})))},{name:'上传',color:'#a78bfa',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.send/(1024*1024)})))}];
   const onlinePoints = ticks.map((time)=>({time,value:(data?.samples||[]).some((sample)=>Math.abs(Date.parse(time)-Date.parse(sample.observed_at))<=120000)?100:0}));
   const totalReceived=traffic.reduce((sum,v)=>sum+v.receive,0); const totalSent=traffic.reduce((sum,v)=>sum+v.send,0); const currentWifi=wifi.at(-1);
-  return <><div className="card-toolbar"><Space><Text strong>历史网络统计</Text><Text type="tertiary">{data?.started_at ? `开始采集 ${humanTime(data.started_at)}` : '暂无起始采样'}</Text></Space><Select value={period} onChange={setPeriod} optionList={options} /></div>
+  return <><div className="card-toolbar"><div><Title heading={5}>历史网络统计</Title><Text type="tertiary">{data?.started_at ? `开始采集 ${humanTime(data.started_at)}` : '暂无起始采样'} · 图表按选择的时间范围汇总</Text></div><ButtonGroup theme="outline" size="small" aria-label="网络统计时间范围">{options.map((item)=><Button key={item.value} type={period===item.value?'primary':'tertiary'} theme={period===item.value?'solid':'outline'} onClick={()=>setPeriod(item.value)}>{item.label}</Button>)}</ButtonGroup></div>
     <div className="network-summary-grid"><Stat label="在线率" value={data?.total_ticks ? `${(data.online_ticks * 100 / data.total_ticks).toFixed(1)}%` : '—'} /><Stat label="下载流量" value={formatBytes(totalReceived)} tone="blue" /><Stat label="上传流量" value={formatBytes(totalSent)} tone="green" /><Stat label="当前 Wi-Fi" value={currentWifi?.ssid || '未连接'} tone="orange" /></div>
     <LineChart title="设备在线率" points={thinPoints(onlinePoints)} unit="%" color="#51d0a3" max={100} empty="当前时段没有在线监测记录" />
     <LineChart title="每个采样间隔的流量" series={trafficLines} unit=" MB" empty="当前时段暂无网络流量采样" />

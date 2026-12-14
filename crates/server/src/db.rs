@@ -1542,7 +1542,9 @@ pub fn telemetry_history(
     client_id: &str,
     limit: i64,
 ) -> Result<TelemetryHistory, ApiError> {
-    let limit = limit.clamp(1, 500);
+    // The agent retains up to 2,000 recent samples per source. Keep the API cap aligned so
+    // the console's six-hour and retained-history ranges are not silently truncated to 500.
+    let limit = limit.clamp(1, TELEMETRY_HISTORY_LIMIT);
     let mut statement = connection.prepare(
         "SELECT received_at, payload_json FROM telemetry
          WHERE client_id = ?1 ORDER BY id DESC LIMIT ?2",
