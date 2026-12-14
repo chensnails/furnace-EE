@@ -314,6 +314,16 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             PRIMARY KEY(group_id,client_id)
         );
         CREATE INDEX IF NOT EXISTS idx_group_members_client ON device_group_members(client_id);
+        CREATE TABLE IF NOT EXISTS device_tags (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+            color TEXT NOT NULL DEFAULT '#b88a5b', created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS device_tag_members (
+            tag_id INTEGER NOT NULL REFERENCES device_tags(id) ON DELETE CASCADE,
+            client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+            PRIMARY KEY(tag_id,client_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_tag_members_client ON device_tag_members(client_id);
         CREATE TABLE IF NOT EXISTS admin_audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, subject TEXT NOT NULL,
             detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL

@@ -463,6 +463,7 @@ dialog.workspace-page[hidden] { display: none; }
 #probe-dialog .dialog-actions { display: flex; }
 .node-intro { grid-column:1 / -1; display:flex; gap:10px; align-items:flex-start; padding:12px 14px; border:1px solid color-mix(in srgb,var(--sky) 25%,var(--line)); border-radius:10px; background:color-mix(in srgb,var(--sky) 6%,transparent); color:var(--ink-soft); font-size:12px; line-height:1.55; }.node-intro p{margin:0}.node-intro-icon{color:var(--sky);font-size:18px}
 .node-card { min-width:0; padding:18px; border:1px solid var(--line); border-radius:14px; background:linear-gradient(145deg,color-mix(in srgb,var(--surface-1) 92%,transparent),var(--inset)); }.node-card.node-key-create,.node-card.node-key-list{grid-column:1 / -1}.node-card .panel-title{margin-bottom:8px}.node-card .muted{margin:0 0 14px}.node-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.node-form-triple{grid-template-columns:repeat(3,minmax(0,1fr))}.node-field{display:grid!important;gap:6px}.node-field-wide{grid-column:1 / -1}.node-field span{color:var(--muted);font-size:11.5px}.node-form .probe-update-option{align-self:end;min-height:42px}.node-actions{display:flex;justify-content:flex-end;margin-top:14px}.node-key-create .probe-update-option{margin-top:14px!important}.node-key-list{min-height:120px}
+.node-card.node-policy{grid-column:1 / -1;padding-block:14px}.policy-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.policy-summary span{padding:10px 12px;border:1px solid var(--line-soft);border-radius:9px;background:var(--inset);color:var(--muted);font-size:11.5px;line-height:1.5}.policy-summary b{display:block;margin-bottom:2px;color:var(--ink-soft);font-size:12px}
 #event-center-dialog.workspace-page, #identity-dialog.workspace-page { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
 #event-center-dialog.workspace-page .dialog-heading { grid-column:1 / -1; }
 #event-center-dialog.workspace-page > section { min-width:0; margin:0; padding:18px; border:1px solid var(--line); border-radius:var(--r-md); background:color-mix(in srgb,var(--surface-1) 82%,transparent); }
@@ -546,6 +547,7 @@ dialog.workspace-page[hidden] { display: none; }
   .live-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .live-columns { grid-template-columns: 1fr; }
 }
+@media (max-width: 680px) { .policy-summary{grid-template-columns:1fr} }
 
 @media (max-width: 600px) {
   .topbar { height: 58px; padding: 0 14px; }
