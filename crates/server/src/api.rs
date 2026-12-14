@@ -1212,7 +1212,17 @@ fn audit(
 }
 
 async fn list_groups(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let groups=state.with_database(|db| { let mut s=db.prepare("SELECT g.id,g.name,g.color,g.created_at,COUNT(m.client_id) FROM device_groups g LEFT JOIN device_group_members m ON m.group_id=g.id GROUP BY g.id ORDER BY g.name")?; Ok(s.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"color":r.get::<_,String>(2)?,"created_at":r.get::<_,String>(3)?,"device_count":r.get::<_,i64>(4)?})))?.collect::<Result<Vec<_>,_>>()?) }).await?;
+    let groups = state.with_database(|db| {
+        let mut statement = db.prepare("SELECT id,name,color,created_at FROM device_groups ORDER BY name")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let mut groups = Vec::new();
+        for (id, name, color, created_at) in rows {
+            let mut members = db.prepare("SELECT client_id FROM device_group_members WHERE group_id=?1 ORDER BY client_id")?;
+            let client_ids = members.query_map(params![id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            groups.push(json!({"id":id,"name":name,"color":color,"created_at":created_at,"device_count":client_ids.len(),"client_ids":client_ids}));
+        }
+        Ok(groups)
+    }).await?;
     Ok(Json(json!({"groups":groups})))
 }
 async fn create_group(
@@ -1290,8 +1300,15 @@ async fn remove_group_member(
 
 async fn list_tags(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let tags = state.with_database(|db| {
-        let mut s = db.prepare("SELECT t.id,t.name,t.color,COUNT(m.client_id) FROM device_tags t LEFT JOIN device_tag_members m ON m.tag_id=t.id GROUP BY t.id ORDER BY t.name")?;
-        Ok(s.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"color":r.get::<_,String>(2)?,"device_count":r.get::<_,i64>(3)?})))?.collect::<Result<Vec<_>,_>>()?)
+        let mut statement = db.prepare("SELECT id,name,color FROM device_tags ORDER BY name")?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let mut tags = Vec::new();
+        for (id, name, color) in rows {
+            let mut members = db.prepare("SELECT client_id FROM device_tag_members WHERE tag_id=?1 ORDER BY client_id")?;
+            let client_ids = members.query_map(params![id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            tags.push(json!({"id":id,"name":name,"color":color,"device_count":client_ids.len(),"client_ids":client_ids}));
+        }
+        Ok(tags)
     }).await?;
     Ok(Json(json!({"tags":tags})))
 }

@@ -76,3 +76,4 @@ body[theme-mode=dark]{
 /* Semi 导航默认固定 240px，折叠侧栏时会盖住内容；跟随侧栏宽度收缩 */
 .main-nav{width:100%!important}
 @media(max-width:640px){.main-nav .semi-navigation-item{padding:0!important;justify-content:center!important}.main-nav .semi-navigation-item-icon{margin:0!important}}
+.monitoring-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:18px}.device-memberships{display:inline-flex;align-items:center;gap:4px;max-width:240px;overflow:hidden}.device-memberships .semi-tag{flex:0 0 auto;margin:0}@media(max-width:700px){.monitoring-summary{grid-template-columns:1fr}.device-memberships{max-width:120px}}

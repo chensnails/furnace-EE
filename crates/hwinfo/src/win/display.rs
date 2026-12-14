@@ -3,6 +3,7 @@
 
 use super::{SectionResult, util};
 use crate::{DeviceSerial, Display, parse};
+use serde::Deserialize;
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
     ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
@@ -12,26 +13,90 @@ use windows::core::{HSTRING, PCWSTR};
 /// `EnumDisplayDevicesW` 的标志:返回设备接口路径(里面带注册表位置)
 const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 1;
 
+/// WMI 的物理显示器枚举可在 Windows 服务的 Session 0 中工作；GDI 桌面枚举通常不可见。
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WmiMonitorId {
+    instance_name: Option<String>,
+    user_friendly_name: Option<Vec<u16>>,
+    manufacturer_name: Option<Vec<u16>>,
+    product_code_id: Option<Vec<u16>>,
+    serial_number_id: Option<Vec<u16>>,
+    active: Option<bool>,
+}
+
 struct DisplayReading {
     display: Display,
     serial: Option<String>,
 }
 
 pub fn collect() -> SectionResult<Vec<Display>> {
-    Ok(read_attached()
+    let displays = read_attached();
+    let displays = if displays.is_empty() {
+        read_wmi()?
+    } else {
+        displays
+    };
+    if displays.is_empty() {
+        return Err("GDI 和 ROOT\\WMI 均未枚举到物理显示器".to_string());
+    }
+    Ok(displays
         .into_iter()
         .map(|reading| reading.display)
         .collect())
 }
 
 pub fn collect_serials() -> SectionResult<Vec<DeviceSerial>> {
-    Ok(read_attached()
+    let mut displays = read_attached();
+    if displays.is_empty() {
+        displays = read_wmi()?;
+    }
+    Ok(displays
         .into_iter()
         .map(|reading| DeviceSerial {
             name: reading.display.name.or(reading.display.manufacturer),
             serial: reading.serial,
         })
         .collect())
+}
+
+fn read_wmi() -> SectionResult<Vec<DisplayReading>> {
+    let connection = util::wmi("ROOT\\WMI")?;
+    let monitors = util::query::<WmiMonitorId>(
+        &connection,
+        "SELECT InstanceName, UserFriendlyName, ManufacturerName, ProductCodeID, SerialNumberID, Active FROM WmiMonitorID",
+    )?;
+    let mut displays = Vec::new();
+    for monitor in monitors {
+        if monitor.active == Some(false) {
+            continue;
+        }
+        let decode = |value: Option<Vec<u16>>| {
+            value.and_then(|units| {
+                let text = String::from_utf16_lossy(&units);
+                parse::clean(text.trim_matches('\0'))
+            })
+        };
+        let name = decode(monitor.user_friendly_name);
+        let manufacturer = decode(monitor.manufacturer_name);
+        let product_code = decode(monitor.product_code_id);
+        let serial = decode(monitor.serial_number_id).and_then(|value| parse::clean_serial(&value));
+        if name.is_none() && manufacturer.is_none() && serial.is_none() {
+            continue;
+        }
+        displays.push(DisplayReading {
+            display: Display {
+                name,
+                manufacturer,
+                serial: serial.clone(),
+                product_code,
+                pnp_id: monitor.instance_name,
+                ..Default::default()
+            },
+            serial,
+        });
+    }
+    Ok(displays)
 }
 
 fn read_attached() -> Vec<DisplayReading> {

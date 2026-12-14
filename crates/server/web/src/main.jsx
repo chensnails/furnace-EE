@@ -46,14 +46,18 @@ function App() {
   const [credentials, setCredentials] = useState(credentialsRead);
   const [loginError, setLoginError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [active, setActive] = useState(location.hash.slice(1) || 'devices');
+  const [active, setActive] = useState((location.hash.slice(1) || 'devices') === 'events' ? 'alerts' : location.hash.slice(1) || 'devices');
   const [devices, setDevices] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [events, setEvents] = useState([]);
+  const [groups, setGroups] = useState([]);
+  const [tags, setTags] = useState([]);
   const [selectedId, setSelectedId] = useState('');
   const [details, setDetails] = useState(null);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [groupFilter, setGroupFilter] = useState('all');
+  const [tagFilter, setTagFilter] = useState('all');
   const [snapshotMatches, setSnapshotMatches] = useState(new Set());
   const [searchingSnapshots, setSearchingSnapshots] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -79,10 +83,17 @@ function App() {
     if (!credentials) return;
     setLoading(true);
     try {
-      const [clientData, alertData, eventData] = await Promise.all([
-        api('/api/clients'), api('/api/alerts'), api('/api/events'),
+      const [clientData, alertData, eventData, groupData, tagData] = await Promise.all([
+        api('/api/clients'), api('/api/alerts'), api('/api/events'), api('/api/admin/groups'), api('/api/admin/tags'),
       ]);
-      const incoming = Array.isArray(clientData.clients) ? clientData.clients : [];
+      const nextGroups = Array.isArray(groupData.groups) ? groupData.groups : [];
+      const nextTags = Array.isArray(tagData.tags) ? tagData.tags : [];
+      setGroups(nextGroups); setTags(nextTags);
+      const incoming = (Array.isArray(clientData.clients) ? clientData.clients : []).map((device) => ({
+        ...device,
+        groups: nextGroups.filter((item) => (item.client_ids || []).includes(device.client_id)),
+        tags: nextTags.filter((item) => (item.client_ids || []).includes(device.client_id)),
+      }));
       setDevices((previous) => {
         if (!previous.length) return incoming;
         const byId = new Map(incoming.map((device) => [device.client_id, device]));
@@ -119,7 +130,7 @@ function App() {
   }, [credentials, refresh]);
   useEffect(() => {
     // 浏览器前进/后退时在控制台内切换页面，而不是直接退出应用。
-    const sync = () => { setActive(location.hash.slice(1) || 'devices'); setSelectedId(''); };
+    const sync = () => { const page = location.hash.slice(1) || 'devices'; setActive(page === 'events' ? 'alerts' : page); setSelectedId(''); };
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
   }, []);
@@ -135,8 +146,10 @@ function App() {
   const filteredDevices = useMemo(() => devices.filter((device) => {
     const text = `${device.note} ${device.hostname} ${device.manufacturer} ${device.model} ${device.client_id} ${device.os_name} ${device.ip_addresses?.join(' ')} ${device.mac_addresses?.join(' ')}`.toLowerCase();
     if (query && !text.includes(query.toLowerCase()) && !snapshotMatches.has(device.client_id)) return false;
+    if (groupFilter !== 'all' && !device.groups?.some((group) => String(group.id) === groupFilter)) return false;
+    if (tagFilter !== 'all' && !device.tags?.some((tag) => String(tag.id) === tagFilter)) return false;
     return statusFilter === 'all' || (statusFilter === 'online' ? isOnline(device) : !isOnline(device));
-  }), [devices, query, statusFilter, snapshotMatches]);
+  }), [devices, query, statusFilter, snapshotMatches, groupFilter, tagFilter]);
   const onlineCount = devices.filter(isOnline).length;
   const current = devices.find((device) => device.client_id === selectedId);
 
@@ -167,8 +180,7 @@ function App() {
 
   const menu = [
     { itemKey: 'devices', label: '设备', text: '设备', icon: <IconDesktop /> },
-    { itemKey: 'alerts', label: '告警', text: <span className="nav-label">告警{alerts.length > 0 && <Badge className="nav-badge" count={alerts.length} />}</span>, icon: <IconBell /> },
-    { itemKey: 'events', label: '事件', text: '事件', icon: <IconHistory /> },
+    { itemKey: 'alerts', label: '告警与事件', text: <span className="nav-label">告警与事件{alerts.length > 0 && <Badge className="nav-badge" count={alerts.length} />}</span>, icon: <IconBell /> },
     { itemKey: 'operations', label: '运维', text: '运维', icon: <IconCommand /> },
     { itemKey: 'agents', label: '节点', text: '节点', icon: <IconCloud /> },
     { itemKey: 'identity', label: '身份', text: '身份', icon: <IconIdentity /> },
@@ -193,9 +205,8 @@ function App() {
           </Space>
         </Header>
         <Content className="page-content">
-          {active === 'devices' && <DevicesPage api={api} onRefresh={refresh} devices={filteredDevices} total={devices.length} online={onlineCount} alerts={alerts.length} query={query} setQuery={setQuery} searching={searchingSnapshots} status={statusFilter} setStatus={setStatusFilter} selected={selectedId} setSelected={setSelectedId} current={current} details={details} />}
-          {active === 'alerts' && <RecordsPage key="alerts" api={api} onRefresh={refresh} onOpenDevice={openDevice} title="当前告警" description="需要跟进的终端风险" records={alerts} empty="当前没有待处理告警" />}
-          {active === 'events' && <RecordsPage key="events" api={api} onRefresh={refresh} onOpenDevice={openDevice} title="事件时间线" description="查看近期终端状态变化与告警恢复记录" records={events} empty="暂无事件记录" />}
+          {active === 'devices' && <DevicesPage api={api} onRefresh={refresh} devices={filteredDevices} total={devices.length} online={onlineCount} alerts={alerts.length} groups={groups} tags={tags} groupFilter={groupFilter} setGroupFilter={setGroupFilter} tagFilter={tagFilter} setTagFilter={setTagFilter} query={query} setQuery={setQuery} searching={searchingSnapshots} status={statusFilter} setStatus={setStatusFilter} selected={selectedId} setSelected={setSelectedId} current={current} details={details} />}
+          {active === 'alerts' && <MonitoringPage api={api} onRefresh={refresh} onOpenDevice={openDevice} alerts={alerts} events={events} />}
           {active === 'operations' && <OperationsPage api={api} devices={devices} />}
           {active === 'agents' && <AgentsPage api={api} />}
           {active === 'identity' && <IdentityPage api={api} devices={devices} refresh={refresh} />}
@@ -221,7 +232,7 @@ function Login({ onSubmit, error, busy }) {
   </Card></main>;
 }
 
-function DevicesPage({ api, onRefresh, devices, total, online, alerts, query, setQuery, searching, status, setStatus, selected, setSelected, current, details }) {
+function DevicesPage({ api, onRefresh, devices, total, online, alerts, groups, tags, groupFilter, setGroupFilter, tagFilter, setTagFilter, query, setQuery, searching, status, setStatus, selected, setSelected, current, details }) {
   const [osFilter,setOsFilter]=useState('all'); const [changeFilter,setChangeFilter]=useState('all'); const [sort,setSort]=useState('recent');
   const [favorites,setFavorites]=useState(()=>{try{return new Set(JSON.parse(localStorage.getItem('furnace-semi.favorites')||'[]'));}catch{return new Set();}});
   const osOptions=[...new Set(devices.map((v)=>v.os_name).filter(Boolean))].sort();
@@ -236,6 +247,7 @@ function DevicesPage({ api, onRefresh, devices, total, online, alerts, query, se
   const columns = [
     { title: '设备', dataIndex: 'hostname', render: (_, row) => <div className="device-row">
       <button className="device-cell" onClick={() => setSelected(row.client_id)}><span className={`state-dot ${isOnline(row) ? 'online' : ''}`} /><span><b>{row.note || row.hostname || '未命名设备'}</b><small>{row.manufacturer} {row.model}</small></span></button>
+      <span className="device-memberships">{(row.groups||[]).map((group)=><Tag key={`g-${group.id}`} size="small" style={{background:group.color,color:'#10151b'}}>组 · {group.name}</Tag>)}{(row.tags||[]).map((tag)=><Tag key={`t-${tag.id}`} size="small" style={{background:tag.color,color:'#10151b'}}>{tag.name}</Tag>)}</span>
       <Button className="device-favorite" theme="borderless" size="small" aria-label={favorites.has(row.client_id)?'取消收藏':'收藏'} title={favorites.has(row.client_id)?'取消收藏':'收藏'} icon={favorites.has(row.client_id)?<IconStar />:<IconStarStroked />} onClick={(event)=>{event.stopPropagation?.();toggleFavorite(row.client_id);}} />
     </div> },
     { title: '系统', dataIndex: 'os_name', render: (value) => value || '—' },
@@ -256,6 +268,8 @@ function DevicesPage({ api, onRefresh, devices, total, online, alerts, query, se
       <div className="card-toolbar"><div><Title heading={5}>终端列表</Title><Text type="tertiary">共 {total} 台 · 当前显示 {devices.length} 台</Text></div><Space>
         <Input prefix={<IconSearch />} value={query} onChange={setQuery} placeholder="搜索设备、软件、序列号或编号" showClear />
         <Select value={status} onChange={setStatus} optionList={[{ label: '全部状态', value: 'all' }, { label: '在线', value: 'online' }, { label: '离线', value: 'offline' }]} />
+        <Select value={groupFilter} onChange={setGroupFilter} optionList={[{label:'全部分组',value:'all'},...groups.map((item)=>({label:item.name,value:String(item.id)}))]} />
+        <Select value={tagFilter} onChange={setTagFilter} optionList={[{label:'全部标签',value:'all'},...tags.map((item)=>({label:item.name,value:String(item.id)}))]} />
         <Select value={osFilter} onChange={setOsFilter} optionList={[{label:'全部系统',value:'all'},...osOptions.map((v)=>({label:v,value:v}))]}/>
         <Select value={changeFilter} onChange={setChangeFilter} optionList={[{label:'全部变更',value:'all'},{label:'有部件更换',value:'changed'},{label:'无部件更换',value:'unchanged'}]}/>
         <Select value={sort} onChange={setSort} optionList={[{label:'最近上报',value:'recent'},{label:'名称',value:'name'},{label:'在线优先',value:'online'},{label:'快照数',value:'snapshots'},{label:'CPU 使用率',value:'cpu'},{label:'内存使用率',value:'memory'},{label:'收藏优先',value:'favorite'}]}/>
@@ -527,7 +541,7 @@ function RecordsTable({ title, columns, records, empty }) {
 function OperationsPage({ api, devices }) {
   const [tab,setTab]=useState('tasks');
   const [data,setData]=useState({groups:[],tags:[],tasks:[],software:[],baselines:[],audit:[],retention:{},rules:{},summary:{}});
-  const [selected,setSelected]=useState([]); const [values,setValues]=useState({group:'',tag:'',device:'',baseline:'',program:'',version:'',mode:'required'}); const [saving,setSaving]=useState(false);
+  const [selected,setSelected]=useState([]); const [values,setValues]=useState({group:'',tag:'',device:'',tagDevice:'',baseline:'',program:'',version:'',mode:'required'}); const [saving,setSaving]=useState(false);
   const val=(key,value)=>setValues((old)=>({...old,[key]:value}));
   const load=useCallback(async()=>{const [summary,groups,tags,tasks,software,baselines,retention,rules,audit]=await Promise.all([api('/api/admin/operations/summary'),api('/api/admin/groups'),api('/api/admin/tags'),api('/api/admin/tasks'),api('/api/software'),api('/api/admin/software-baselines'),api('/api/admin/retention'),api('/api/admin/alert-rules'),api('/api/admin/audit')]);setData({summary,groups:groups.groups||[],tags:tags.tags||[],tasks:tasks.tasks||[],software:software.items||[],baselines:baselines.items||[],retention,rules,audit:audit.entries||[]});},[api]);
   useEffect(()=>{void load().catch((e)=>Toast.error(errorText(e)));},[load]);
@@ -544,14 +558,40 @@ function OperationsPage({ api, devices }) {
   return <><div className="page-heading"><div><Text className="overline">OPERATIONS</Text><Title heading={2}>运维工作台</Title><Text type="tertiary">批量执行 agnet 任务，维护分组、标签、软件基线和服务策略。</Text></div><Tag color="blue">健康分 {data.summary.health_score??'—'}</Tag></div>
     <Tabs className="ops-tabs" type="line" size="small" activeKey={tab} onChange={setTab} tabList={tabs.map(([key,label])=>({itemKey:key,tab:label}))} />
     {tab==='tasks'&&<><Card className="inner-card" bordered><Title heading={5}>创建批量任务</Title><Text type="tertiary">任务在 agnet 下次轮询时执行，可稍后查看结果。</Text><div className="picker-actions"><Text strong>已选 {selected.length} / {probes.length} 台探针</Text><Space><Button size="small" onClick={()=>setSelected(probes.map((d)=>d.client_id))}>全选</Button><Button size="small" onClick={()=>setSelected(probes.filter(isOnline).map((d)=>d.client_id))}>仅在线</Button><Button size="small" onClick={()=>setSelected([])}>清空</Button></Space></div><div className="ops-device-grid">{probes.map((d)=><Checkbox key={d.client_id} checked={selected.includes(d.client_id)} onChange={(checked)=>setSelected((old)=>checked?[...new Set([...old,d.client_id])]:old.filter((id)=>id!==d.client_id))}>{d.note||d.hostname||d.client_id} · {isOnline(d)?'在线':'离线'}</Checkbox>)}</div><div className="task-actions">{[['collect','立即采集'],['network_test','网络检测'],['diagnostics','诊断信息'],['service_status','服务状态'],['update','检查更新'],['restart','重启服务']].map(([kind,label])=><Button key={kind} theme={kind==='collect'?'solid':'light'} type={kind==='collect'?'primary':'tertiary'} loading={saving} disabled={!selected.length} onClick={()=>mutate('/api/admin/tasks','POST',{kind,client_ids:selected})}>{label}</Button>)}</div></Card><RecordsTable title="最近任务" columns={[{title:'任务',render:(_,r)=>`#${r.id} · ${taskKindLabel(r.kind)}`},{title:'状态',dataIndex:'status',render:(v)=><Tag color={statusTone(v)}>{taskStatusLabel(v)}</Tag>},{title:'完成情况',render:(_,r)=>`${r.done||0} / ${r.targets||0}`},{title:'时间',dataIndex:'requested_at',render:humanTime},{title:'详情',dataIndex:'detail',render:(v)=>v||'—'}]} records={data.tasks} empty="暂无任务记录"/></>}
-    {tab==='groups'&&<div className="ops-two-col"><Card className="inner-card" bordered><Title heading={5}>设备分组</Title><Space><Input value={values.group} onChange={(v)=>val('group',v)} placeholder="分组名称"/><Button loading={saving} onClick={()=>values.group.trim()&&mutate('/api/admin/groups','POST',{name:values.group})}>新建</Button></Space><Select value={values.device} onChange={(v)=>val('device',v)} placeholder="选择待分配设备" optionList={devices.map((d)=>({value:d.client_id,label:d.note||d.hostname||d.client_id}))}/>{data.groups.map((g)=><div className="entity-row" key={g.id}><i style={{background:g.color}}/><b>{g.name}</b><Text type="tertiary">{g.device_count} 台</Text><Button size="small" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'POST',{client_id:values.device})}>加入</Button><Button size="small" type="tertiary" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'DELETE',{client_id:values.device})}>移除</Button><Button size="small" type="danger" onClick={()=>confirmDanger({title:'删除分组',content:`确定删除“${g.name}”吗？`,onOk:()=>mutate(`/api/admin/groups/${g.id}`,'DELETE')})}>删除</Button></div>)}</Card>
-      <Card className="inner-card" bordered><Title heading={5}>设备标签</Title><Space><Input value={values.tag} onChange={(v)=>val('tag',v)} placeholder="标签名称"/><Button loading={saving} onClick={()=>values.tag.trim()&&mutate('/api/admin/tags','POST',{name:values.tag})}>新建</Button></Space>{data.tags.map((t)=><div className="entity-row" key={t.id}><i style={{background:t.color}}/><b>{t.name}</b><Text type="tertiary">{t.device_count} 台</Text><Button size="small" disabled={!values.device} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'POST',{client_id:values.device})}>添加到所选设备</Button><Button size="small" type="tertiary" disabled={!values.device} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'DELETE',{client_id:values.device})}>从所选设备移除</Button><Button size="small" type="danger" onClick={()=>confirmDanger({title:'删除标签',content:`确定删除“${t.name}”吗？`,onOk:()=>mutate(`/api/admin/tags/${t.id}`,'DELETE')})}>删除</Button></div>)}</Card></div>}
+    {tab==='groups'&&<div className="ops-two-col"><Card className="inner-card" bordered><Title heading={5}>设备分组</Title><Text type="tertiary">按部门、地点或用途归类；成员可在设备中心用“分组”筛选，方便按批次巡检。</Text><Space><Input value={values.group} onChange={(v)=>val('group',v)} placeholder="分组名称"/><Button loading={saving} onClick={()=>values.group.trim()&&mutate('/api/admin/groups','POST',{name:values.group})}>新建</Button></Space><Select value={values.device} onChange={(v)=>val('device',v)} placeholder="选择待分配设备" optionList={devices.map((d)=>({value:d.client_id,label:d.note||d.hostname||d.client_id}))}/>{data.groups.map((g)=><div className="entity-row" key={g.id}><i style={{background:g.color}}/><b>{g.name}</b><Text type="tertiary">{g.device_count} 台</Text><Button size="small" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'POST',{client_id:values.device})}>加入</Button><Button size="small" type="tertiary" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'DELETE',{client_id:values.device})}>移除</Button><Button size="small" type="danger" onClick={()=>confirmDanger({title:'删除分组',content:`确定删除“${g.name}”吗？`,onOk:()=>mutate(`/api/admin/groups/${g.id}`,'DELETE')})}>删除</Button></div>)}</Card>
+      <Card className="inner-card" bordered><Title heading={5}>设备标签</Title><Text type="tertiary">标记负责人、用途或处理状态，可跨分组给设备打标，并在设备中心按标签筛选。</Text><Space><Input value={values.tag} onChange={(v)=>val('tag',v)} placeholder="标签名称"/><Button loading={saving} onClick={()=>values.tag.trim()&&mutate('/api/admin/tags','POST',{name:values.tag})}>新建</Button></Space><Select value={values.tagDevice} onChange={(v)=>val('tagDevice',v)} placeholder="选择要添加标签的设备" optionList={devices.map((d)=>({value:d.client_id,label:d.note||d.hostname||d.client_id}))}/>{data.tags.map((t)=><div className="entity-row" key={t.id}><i style={{background:t.color}}/><b>{t.name}</b><Text type="tertiary">{t.device_count} 台</Text><Button size="small" disabled={!values.tagDevice} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'POST',{client_id:values.tagDevice})}>添加到所选设备</Button><Button size="small" type="tertiary" disabled={!values.tagDevice} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'DELETE',{client_id:values.tagDevice})}>从所选设备移除</Button><Button size="small" type="danger" onClick={()=>confirmDanger({title:'删除标签',content:`确定删除“${t.name}”吗？`,onOk:()=>mutate(`/api/admin/tags/${t.id}`,'DELETE')})}>删除</Button></div>)}</Card></div>}
     {tab==='software'&&<div className="ops-two-col"><RecordsTable title="软件安装情况" columns={[{title:'软件',dataIndex:'name'},{title:'版本',dataIndex:'version'},{title:'厂商',dataIndex:'publisher'},{title:'设备数',dataIndex:'devices'}]} records={data.software.slice().sort((a,b)=>b.devices-a.devices)} empty="暂无软件数据"/><Card className="inner-card" bordered><Title heading={5}>软件基线</Title><Space vertical align="start"><Input value={values.baseline} onChange={(v)=>val('baseline',v)} placeholder="基线名称"/><Input value={values.program} onChange={(v)=>val('program',v)} placeholder="软件名称"/><Input value={values.version} onChange={(v)=>val('version',v)} placeholder="指定版本（可选）"/><Select value={values.mode} onChange={(v)=>val('mode',v)} optionList={[{value:'required',label:'必须安装'},{value:'blocked',label:'禁止安装'}]}/><Button loading={saving} onClick={()=>values.baseline.trim()&&values.program.trim()&&mutate('/api/admin/software-baselines','POST',{name:values.baseline,program_name:values.program,required_version:values.version,mode:values.mode})}>添加基线</Button></Space>{data.baselines.map((b)=><div className="entity-row" key={b.id}><b>{b.name}</b><Text type="tertiary">{b.mode==='required'?'必须安装':'禁止安装'} · {b.program_name} {b.required_version}</Text><Button size="small" type="danger" onClick={()=>confirmDanger({title:'删除软件基线',content:`确定删除“${b.name}”吗？`,onOk:()=>mutate(`/api/admin/software-baselines/${b.id}`,'DELETE')})}>删除</Button></div>)}</Card></div>}
     {tab==='settings'&&<div className="ops-two-col"><Card className="inner-card" bordered><Title heading={5}>告警阈值</Title><NumberField id="rule-offline" label="离线分钟数" value={data.rules.offline_minutes??5} min={2} max={10080}/><NumberField id="rule-disk" label="磁盘剩余百分比" value={data.rules.disk_free_percent??10} min={1} max={99}/><NumberField id="rule-ping" label="连续 Ping 失败次数" value={data.rules.ping_failures??3} min={1} max={100}/><Button loading={saving} onClick={()=>saveNumbers('/api/admin/alert-rules',['rule-offline','rule-disk','rule-ping'],['offline_minutes','disk_free_percent','ping_failures'])}>保存阈值</Button></Card><Card className="inner-card" bordered><Title heading={5}>数据保留</Title><NumberField id="retention-telemetry" label="遥测天数" value={data.retention.telemetry_days??90} min={7} max={3650}/><NumberField id="retention-events" label="事件天数" value={data.retention.events_days??365} min={30} max={3650}/><NumberField id="retention-snapshots" label="每设备快照上限" value={data.retention.snapshots_per_device??100} min={10} max={1000}/><Button loading={saving} onClick={()=>saveNumbers('/api/admin/retention',['retention-telemetry','retention-events','retention-snapshots'],['telemetry_days','events_days','snapshots_per_device'])}>保存保留策略</Button></Card></div>}
     {tab==='audit'&&<RecordsTable title="管理审计" columns={[{title:'时间',dataIndex:'created_at',render:humanTime},{title:'操作',dataIndex:'action',render:(v)=>auditLabel(v)},{title:'对象',dataIndex:'subject',render:(v)=>/^\d+$/.test(v||'')?`#${v}`:(v||'—')},{title:'详情',dataIndex:'detail',render:auditDetail}]} records={data.audit} empty="暂无审计记录"/>}
   </>;
 }
 function NumberField({id,label,value,min,max}) { return <label className="number-field">{label}<Input key={`${id}-${value}`} id={id} type="number" defaultValue={value} min={min} max={max}/></label>; }
+
+function MonitoringPage({ api, onRefresh, onOpenDevice, alerts, events }) {
+  const [view, setView] = useState('all');
+  const rows = [
+    ...(view !== 'events' ? alerts.map((row) => ({ ...row, monitorType: 'alert' })) : []),
+    ...(view !== 'alerts' ? events.map((row) => ({ ...row, monitorType: 'event' })) : []),
+  ].sort((a, b) => new Date(b.occurred_at || b.updated_at || 0) - new Date(a.occurred_at || a.updated_at || 0));
+  const columns = [
+    { title: '类别', dataIndex: 'monitorType', render: (value) => <Tag color={value === 'alert' ? 'orange' : 'blue'}>{value === 'alert' ? '待处理告警' : '事件'}</Tag> },
+    { title: '动态', dataIndex: 'kind', render: (value) => eventName(value) },
+    { title: '设备', dataIndex: 'name', render: (value) => <b>{value || '—'}</b> },
+    { title: '说明', dataIndex: 'message', render: (value, row) => value || row.description || ALERT_HINTS[row.kind] || '—' },
+    { title: '时间', render: (_, row) => humanTime(row.occurred_at || row.updated_at) },
+    { title: '操作', render: (_, row) => <Space>
+      {row.monitorType === 'alert' && <Button size="small" onClick={async () => { try { await api(`/api/admin/alerts/${encodeURIComponent(row.client_id)}/${encodeURIComponent(row.kind)}/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: '' }) }); Toast.success('告警已确认'); await onRefresh(); } catch (error) { Toast.error(errorText(error)); } }}>确认</Button>}
+      {onOpenDevice && <Button size="small" theme="borderless" disabled={!row.client_id} onClick={() => onOpenDevice(row.client_id)}>查看设备</Button>}
+    </Space> },
+  ];
+  return <>
+    <div className="page-heading"><div><Text className="overline">MONITORING</Text><Title heading={2}>告警与事件</Title><Text type="tertiary">在同一时间线上查看待处理风险、状态变化和恢复记录。</Text></div></div>
+    <div className="monitoring-summary"><Stat label="待处理告警" value={alerts.length} tone={alerts.length ? 'orange' : 'green'} icon={<IconAlertTriangle />} /><Stat label="近期事件" value={events.length} tone="blue" icon={<IconHistory />} /></div>
+    <Card className="data-card" bordered><div className="card-toolbar"><Tabs type="button" size="small" activeKey={view} onChange={setView} tabList={[{itemKey:'all',tab:`全部动态 · ${alerts.length+events.length}`},{itemKey:'alerts',tab:`待处理告警 · ${alerts.length}`},{itemKey:'events',tab:`事件记录 · ${events.length}`}]} /></div>
+      <Table columns={columns} dataSource={rows} rowKey={(row,index)=>`${row.monitorType}-${row.client_id||''}-${row.kind||''}-${row.occurred_at||row.updated_at||index}`} pagination={{pageSize:15,showTotal:true}} empty={<Empty title={view==='alerts'?'当前没有待处理告警':view==='events'?'暂无事件记录':'暂无告警或事件'} />} />
+    </Card>
+  </>;
+}
 
 function AgentsPage({api}) {
   const [keys,setKeys]=useState([]);const [proxy,setProxy]=useState({enabled:false,url:'https://proxy.9610000.xyz'});const [name,setName]=useState('');const [scope,setScope]=useState('single');const [autoUpdate,setAutoUpdate]=useState(false);const [created,setCreated]=useState(null);const [saving,setSaving]=useState(false);const origin=window.location.origin;
