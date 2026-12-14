@@ -129,8 +129,8 @@ input:focus { border-color: var(--ember); box-shadow: 0 0 0 3px rgba(255,122,47,
 .api-link { display: inline-flex; align-items: center; text-decoration: none; }
 
 /* ---------- Primary side navigation ---------- */
-.console-layout { display: grid; grid-template-columns: 196px minmax(0, 1fr); max-width: 1920px; min-height: calc(100vh - 64px); margin: 0 auto; }
-.side-nav { position: sticky; top: 64px; display: flex; flex-direction: column; height: calc(100vh - 64px); padding: 26px 14px 18px; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--surface-1) 72%, transparent); backdrop-filter: blur(16px); }
+.console-layout { display: grid; grid-template-columns: 160px minmax(0, 1fr); max-width: 1920px; min-height: calc(100vh - 64px); margin: 0 auto; }
+.side-nav { position: sticky; top: 64px; display: flex; flex-direction: column; height: calc(100vh - 64px); padding: 24px 10px 16px; border-right: 1px solid var(--line); background: color-mix(in srgb, var(--surface-1) 72%, transparent); backdrop-filter: blur(16px); }
 .side-nav > .eyebrow { padding: 0 11px; }
 .side-nav nav { display: grid; gap: 5px; margin-top: 7px; }
 .side-nav-label { margin: 12px 10px 2px; color: var(--faint); font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
@@ -516,7 +516,7 @@ dialog.workspace-page[hidden] { display: none; }
   .attention-item { flex: 1; min-width: 0; }
   .workspace { padding: 24px 20px 40px; }
   .content-grid { grid-template-columns: minmax(250px, 300px) minmax(0, 1fr); gap: 14px; }
-  .console-layout { grid-template-columns: 174px minmax(0, 1fr); }
+  .console-layout { grid-template-columns: 150px minmax(0, 1fr); }
   .side-nav { padding-inline: 10px; }
   .detail-panel { padding: 20px; }
   .device-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
