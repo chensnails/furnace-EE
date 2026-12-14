@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Button, ButtonGroup, Card, Checkbox, Collapse, ConfigProvider, Empty, Input,
+  Button, ButtonGroup, Card, Checkbox, Collapse, ConfigProvider, Descriptions, Empty, Input,
   Layout, Modal, Nav, Select, SideSheet, Space, Spin, Switch, Table, Tabs, Tag, Toast, Typography,
 } from '@douyinfe/semi-ui';
 import {
@@ -15,6 +15,13 @@ const { Header, Sider, Content } = Layout;
 const { Title, Text } = Typography;
 const SESSION_KEY = 'furnace-server.credentials';
 const ONLINE_MS = 120_000;
+// 设备详情页按使用频率分组:先看实时/历史趋势,再看静态资产,最后查变更。
+// 二级标签保持原有数据页,不改变任何接口和数据结构。
+const DETAIL_GROUPS = [
+  { itemKey: 'runtime', tab: '运行监控', tabs: [['telemetry', '实时状态'], ['network', '网络统计'], ['events', '事件']] },
+  { itemKey: 'asset', tab: '资产信息', tabs: [['overview', '概况'], ['hardware', '硬件配置'], ['serials', '序列号'], ['software', '软件更新']] },
+  { itemKey: 'change', tab: '变更记录', tabs: [['parts', '部件更换'], ['history', '快照历史']] },
+];
 
 function credentialsRead() { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch { return ''; } }
 function encodeCredentials(user, password) {
@@ -256,7 +263,7 @@ function DevicesPage({ api, onRefresh, devices, total, online, alerts, query, se
       onCancel={() => setSelected('')}
       width="min(1040px, calc(100vw - 72px))"
       className="device-side-sheet"
-      title={current && <div className="side-sheet-title"><span className={`state-dot ${isOnline(current) ? 'online' : ''}`} /><div><b>{current.note || current.hostname || '未命名设备'}</b><small>{current.manufacturer} {current.model} · {current.client_id}</small></div></div>}
+      title={current && <div className="side-sheet-title"><span className={`state-dot ${isOnline(current) ? 'online' : ''}`} /><div><b>{current.note || current.hostname || '未命名设备'}</b><small>{current.manufacturer} {current.model} · {current.client_id}</small></div><Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '在线' : '离线'}</Tag></div>}
     >
       {current && <DeviceDetail api={api} onRefresh={onRefresh} onDeleted={() => setSelected('')} current={current} details={details} />}
     </SideSheet>
@@ -320,12 +327,19 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
     ['telemetry', '实时状态'], ['overview', '概况'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
     ['network', '网络统计'], ['software', '软件更新'], ['events', '事件'], ['history', '快照历史'],
   ];
+  // 一级分组由当前二级页推导,避免两组状态不同步;切组时落到该组第一页。
+  const activeGroup = DETAIL_GROUPS.find((group) => group.tabs.some(([itemKey]) => itemKey === tab))?.itemKey || 'runtime';
   async function saveNote(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}/note`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({note})});Toast.success('设备备注已保存');await onRefresh();}catch(error){Toast.error(errorText(error));}}
   async function removeDevice(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}`,{method:'DELETE'});Toast.success('设备及历史记录已删除');onDeleted();await onRefresh();}catch(error){Toast.error(errorText(error));}}
   async function exportSnapshot(){const latest=details?.snapshots?.[0];if(!latest){Toast.warning('该设备暂无快照');return;}try{const data=await api(`/api/snapshots/${latest.id}`);const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`${current.note||current.hostname||current.client_id}-${latest.id}.json`;a.click();URL.revokeObjectURL(url);}catch(error){Toast.error(errorText(error));}}
   return <section className="device-detail-workspace">
-    <div className="device-actions"><Input value={note} onChange={setNote} placeholder="备注名（可选）"/><Button onClick={saveNote} disabled={note===(current.note||'')}>保存备注</Button><Button onClick={exportSnapshot}>导出最新快照</Button><Button type="danger" onClick={()=>Modal.confirm({title:'删除设备及历史',content:`确定删除“${current.note||current.hostname||current.client_id}”及其全部快照和遥测吗？`,onOk:removeDevice})}>删除设备</Button></div>
-    <Tabs className="detail-tabs" type="button" size="small" activeKey={tab} onChange={setTab} tabList={nav.map(([itemKey, label]) => ({ itemKey, tab: label }))} />
+    <div className="device-command-bar">
+      <div className="device-command-input"><Text type="tertiary" size="small">设备备注</Text><Space><Input value={note} onChange={setNote} placeholder="备注名（可选）" /><Button theme="solid" type="primary" onClick={saveNote} disabled={note===(current.note||'')}>保存备注</Button></Space></div>
+      <ButtonGroup className="device-command-actions"><Button icon={<IconHistory />} onClick={exportSnapshot}>导出快照</Button><Button type="danger" onClick={()=>Modal.confirm({title:'删除设备及历史',content:`确定删除“${current.note||current.hostname||current.client_id}”及其全部快照和遥测吗？`,onOk:removeDevice})}>删除设备</Button></ButtonGroup>
+    </div>
+    <div className="detail-navigation">
+      <Tabs className="detail-group-tabs" type="line" size="small" activeKey={activeGroup} onChange={(itemKey) => setTab(DETAIL_GROUPS.find((group) => group.itemKey === itemKey).tabs[0][0])} tabList={DETAIL_GROUPS.map(({ itemKey, tab: label }) => ({ itemKey, tab: label }))} />
+      <Tabs className="detail-tabs" type="button" size="small" activeKey={tab} onChange={setTab} tabList={nav.map(([itemKey, label]) => ({ itemKey, tab: label }))} />
     <Spin spinning={requesting}>
       {tab === 'overview' && <OverviewView current={current} snapshots={snapshots} agnetStatus={agnetStatus} telemetry={telemetry.at(-1)?.payload} />}
       {tab === 'hardware' && <HardwareView hardware={payload?.hardware} />}
@@ -345,20 +359,49 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
         {comparison && <RecordsTable title="版本差异" columns={[{ title: '路径', dataIndex: 'path' }, { title: '变更', dataIndex: 'kind' }, { title: '之前', dataIndex: 'before', render: displayJson }, { title: '之后', dataIndex: 'after', render: displayJson }]} records={comparison.changes || []} empty="两个版本没有差异" />}
       </Card>}
     </Spin>
+    </div>
   </section>;
 }
 
 function displayJson(value) { if (value == null) return '—'; return typeof value === 'string' ? value : JSON.stringify(value); }
 function formatPercent(value) { return value == null || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(1)}%`; }
 function eventName(value) { return ({ online:'恢复在线', offline:'设备离线', alert_offline:'离线告警', alert_offline_cleared:'离线告警恢复', alert_ping_server:'服务器连通异常', alert_ping_server_cleared:'服务器连通恢复', alert_ping_gateway:'网关连通异常', alert_ping_gateway_cleared:'网关连通恢复', alert_ping_internet:'互联网连通异常', alert_ping_internet_cleared:'互联网连通恢复' })[value] || String(value || '事件').replaceAll('_', ' '); }
+function InfoCard({ title, description, items, column = 3, className = '' }) {
+  const data = items.filter(Boolean).map(([key, value, span]) => ({ key, value: value ?? '—', ...(span ? { span } : {}) }));
+  return <Card className={`inner-card info-card ${className}`} bordered><div className="card-toolbar"><div><Title heading={5}>{title}</Title>{description && <Text type="tertiary" size="small">{description}</Text>}</div></div><Descriptions className="info-descriptions" size="small" align="left" column={column} data={data} /></Card>;
+}
+function SectionHeading({ title, description, extra }) {
+  return <div className="section-heading"><div><Title heading={5}>{title}</Title>{description && <Text type="tertiary" size="small">{description}</Text>}</div>{extra}</div>;
+}
 function OverviewView({ current, snapshots, agnetStatus, telemetry }) {
-  const items = [
-    ['操作系统', current.os_name || '—'], ['客户端版本', current.app_version || '—'], ['最近上报', humanTime(current.last_seen)],
-    ['整机厂商 / 型号', [current.manufacturer,current.model].filter(Boolean).join(' ') || '—'], ['硬件快照', `${snapshots.length} 个版本`], ['部件变更', `${current.part_change_versions || 0} 个版本`],
-    ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'], ['设备标识', current.client_id, 'wide'],
+  const identity = [
+    ['设备名称', current.note || current.hostname || '未命名设备'],
+    ['主机名', current.hostname || '—'],
+    ['设备标识', current.client_id, 3],
+    ['厂商 / 型号', [current.manufacturer,current.model].filter(Boolean).join(' ') || '—'],
+    ['操作系统', current.os_name || '—'],
+    ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'],
   ];
-  if (agnetStatus) items.push(['agnet 服务', `${agnetStatus.service || '—'} · 自动更新${agnetStatus.auto_update ? '已开启' : '已关闭'}`]);
-  return <><Card className="inner-card overview-card" bordered><div className="overview-status"><Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '当前在线' : '当前离线'}</Tag><Text type="tertiary">设备信息与服务状态</Text></div><div className="overview-grid">{items.map(([label,value,style])=><div className={`overview-item ${style||''}`} key={label}><Text type="tertiary">{label}</Text><b title={value}>{value}</b></div>)}</div></Card>{telemetry&&<Card className="inner-card overview-telemetry" bordered><Title heading={5}>最近遥测</Title><div className="overview-grid">{[['CPU 使用率',formatPercent(telemetry.cpu?.usage_percent)],['内存使用率',`${formatPercent(telemetry.memory?.usage_percent)} · ${formatBytes(telemetry.memory?.used_bytes)} / ${formatBytes(telemetry.memory?.total_bytes)}`],['Wi-Fi',telemetry.wifi?.ssid||'未连接'],['电池',telemetry.battery?.charge_percent==null?'未检测到':`${formatPercent(telemetry.battery.charge_percent)} · ${telemetry.battery.state||'—'}`]].map(([label,value])=><div className="overview-item" key={label}><Text type="tertiary">{label}</Text><b>{value}</b></div>)}</div></Card>}</>;
+  const runtime = [
+    ['当前状态', <Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '在线' : '离线'}</Tag>],
+    ['最近上报', humanTime(current.last_seen)],
+    ['客户端版本', current.app_version || '—'],
+    ['硬件快照', `${snapshots.length} 个版本`],
+    ['部件变更', `${current.part_change_versions || 0} 个版本`],
+    ...(agnetStatus ? [['agnet 服务', `${agnetStatus.service || '—'} · 自动更新${agnetStatus.auto_update ? '已开启' : '已关闭'}`]] : []),
+  ];
+  const telemetryItems = telemetry ? [
+    ['CPU 使用率', formatPercent(telemetry.cpu?.usage_percent)],
+    ['内存使用率', `${formatPercent(telemetry.memory?.usage_percent)} · ${formatBytes(telemetry.memory?.used_bytes)} / ${formatBytes(telemetry.memory?.total_bytes)}`, 2],
+    ['Wi-Fi', telemetry.wifi?.ssid || '未连接'],
+    ['电池', telemetry.battery?.charge_percent==null ? '未检测到' : `${formatPercent(telemetry.battery.charge_percent)} · ${telemetry.battery.state || '—'}`],
+  ] : [];
+  return <>
+    <SectionHeading title="设备概况" description="身份、连接状态与采集覆盖，一屏内完成核对" />
+    <InfoCard title="设备身份" description="用于识别这台终端的固定信息" items={identity} />
+    <InfoCard title="运行状态" description="最近一次连接与客户端版本" items={runtime} />
+    {telemetry && <InfoCard title="最近遥测" description="最后一次采集到的资源状态" items={telemetryItems} column={3} />}
+  </>;
 }
 function HardwareView({ hardware }) {
   if (!hardware) return <Card className="inner-card" bordered><Empty title="暂无硬件快照" description="等待设备完成一次硬件信息采集。" /></Card>;
@@ -370,13 +413,15 @@ function HardwareView({ hardware }) {
   const networkRows=(hardware.network||[]).map((item,index)=>({id:index,name:item.name||`网卡 ${index+1}`,state:item.connected?'已连接':'未连接',speed:item.speed_mbps?`${item.speed_mbps} Mbps`:'—',mac:item.mac_address||'—',address:item.ip_addresses?.join(' · ')||'—',wifi:item.wifi?.ssid||'—',wireless:item.wifi?[`信号 ${item.wifi.signal_percent ?? '—'}%`,`信道 ${item.wifi.channel ?? '—'}`,`${item.wifi.rx_mbps ?? '—'} / ${item.wifi.tx_mbps ?? '—'} Mbps`].join(' · '):'—'}));
   const displayRows=(hardware.displays||[]).map((item,index)=>({id:index,name:item.name||`显示器 ${index+1}`,manufacturer:item.manufacturer||'—',resolution:[item.width&&`${item.width} × ${item.height}`,item.refresh_hz&&`${item.refresh_hz} Hz`].filter(Boolean).join(' · ')||'—'}));
   const audioRows=(hardware.audio||[]).map((item,index)=>({id:index,name:item.name||`音频设备 ${index+1}`}));
-  return <><Card className="inner-card hardware-summary" bordered><Title heading={5}>硬件摘要</Title><div className="overview-grid">{overview.map(([label,value])=><div className="overview-item" key={label}><Text type="tertiary">{label}</Text><b title={value}>{value}</b></div>)}</div></Card>
-    <div className="hardware-two-col"><Card className="inner-card" bordered><Title heading={5}>处理器</Title><div className="spec-list"><span>型号<b>{cpu.name||'—'}</b></span><span>核心 / 线程<b>{cpu.cores||'—'} / {cpu.threads||'—'}</b></span><span>基础 / 最大频率<b>{cpu.base_mhz?`${cpu.base_mhz} MHz`:'—'} / {cpu.max_mhz?`${cpu.max_mhz} MHz`:'—'}</b></span><span>插槽<b>{cpu.socket||'—'}</b></span></div></Card><Card className="inner-card" bordered><Title heading={5}>主板与 BIOS</Title><div className="spec-list"><span>主板<b>{[board.manufacturer,board.product].filter(Boolean).join(' ')||'—'}</b></span><span>BIOS 厂商<b>{board.bios_vendor||'—'}</b></span><span>BIOS 版本<b>{board.bios_version||'—'}</b></span><span>BIOS 日期<b>{board.bios_date||'—'}</b></span></div></Card></div>
+  return <>
+    <SectionHeading title="硬件配置" description="摘要、计算平台、存储与外设按类别展开" />
+    <InfoCard title="硬件摘要" items={overview} className="hardware-summary" />
+    <div className="hardware-two-col"><InfoCard title="处理器" column={1} items={[['型号',cpu.name||'—'],['核心 / 线程',`${cpu.cores||'—'} / ${cpu.threads||'—'}`],['基础 / 最大频率',`${cpu.base_mhz?`${cpu.base_mhz} MHz`:'—'} / ${cpu.max_mhz?`${cpu.max_mhz} MHz`:'—'}`],['插槽',cpu.socket||'—']]} /><InfoCard title="主板与 BIOS" column={1} items={[['主板',[board.manufacturer,board.product].filter(Boolean).join(' ')||'—'],['BIOS 厂商',board.bios_vendor||'—'],['BIOS 版本',board.bios_version||'—'],['BIOS 日期',board.bios_date||'—']]} /></div>
     <RecordsTable title={`内存 · ${memoryRows.length} 条`} columns={[{title:'插槽',dataIndex:'slot'},{title:'规格',dataIndex:'spec'},{title:'厂商',dataIndex:'vendor'}]} records={memoryRows} empty="未采集到内存条明细" />
     <RecordsTable title={`磁盘 · ${diskRows.length} 块`} columns={[{title:'型号',dataIndex:'name'},{title:'类型 / 总线',dataIndex:'kind'},{title:'容量',dataIndex:'capacity'},{title:'健康',dataIndex:'health',render:(v)=><Tag color={v==='健康'?'green':v==='警告'?'orange':'grey'}>{v}</Tag>},{title:'分区使用量',dataIndex:'partitions'}]} records={diskRows} empty="未采集到磁盘信息" />
     <div className="hardware-two-col"><RecordsTable title={`显卡 · ${gpuRows.length} 块`} columns={[{title:'名称',dataIndex:'name'},{title:'厂商',dataIndex:'vendor'},{title:'显存',dataIndex:'vram'},{title:'驱动',dataIndex:'driver'}]} records={gpuRows} empty="未采集到显卡信息" /><RecordsTable title={`显示器 · ${displayRows.length} 台`} columns={[{title:'名称',dataIndex:'name'},{title:'厂商',dataIndex:'manufacturer'},{title:'分辨率 / 刷新率',dataIndex:'resolution'}]} records={displayRows} empty="未采集到显示器信息" /></div>
     <RecordsTable title={`网络适配器 · ${networkRows.length} 个`} columns={[{title:'名称',dataIndex:'name'},{title:'状态',dataIndex:'state',render:(v)=><Tag color={v==='已连接'?'green':'grey'}>{v}</Tag>},{title:'MAC',dataIndex:'mac'},{title:'IP 地址',dataIndex:'address'},{title:'Wi-Fi',dataIndex:'wifi'},{title:'无线详情',dataIndex:'wireless'},{title:'链路速率',dataIndex:'speed'}]} records={networkRows} empty="未采集到物理网卡" />
-    <div className="hardware-two-col"><RecordsTable title={`音频设备 · ${audioRows.length} 个`} columns={[{title:'名称',dataIndex:'name'}]} records={audioRows} empty="未采集到音频设备" /><Card className="inner-card" bordered><Title heading={5}>采集信息</Title><div className="spec-list"><span>采集时间<b>{hardware.collected_at||'—'}</b></span><span>采集耗时<b>{hardware.elapsed_ms ? `${hardware.elapsed_ms} ms` : '—'}</b></span><span>采集异常<b>{(hardware.errors||[]).length ? `${hardware.errors.length} 项` : '无'}</b></span></div>{(hardware.errors||[]).length>0&&<Collapse className="hardware-collapse"><Collapse.Panel itemKey="errors" header="查看采集异常">{hardware.errors.map((item,index)=><div className="collect-error" key={index}><b>{item.section||'未知项目'}</b><span>{item.message||'采集失败'}</span></div>)}</Collapse.Panel></Collapse>}</Card></div>
+    <div className="hardware-two-col"><RecordsTable title={`音频设备 · ${audioRows.length} 个`} columns={[{title:'名称',dataIndex:'name'}]} records={audioRows} empty="未采集到音频设备" /><Card className="inner-card" bordered><Title heading={5}>采集信息</Title><Descriptions className="info-descriptions" size="small" column={1} align="left" data={[['采集时间',hardware.collected_at||'—'],['采集耗时',hardware.elapsed_ms ? `${hardware.elapsed_ms} ms` : '—'],['采集异常',(hardware.errors||[]).length ? `${hardware.errors.length} 项` : '无']].map(([key,value])=>({key,value}))} />{(hardware.errors||[]).length>0&&<Collapse className="hardware-collapse"><Collapse.Panel itemKey="errors" header="查看采集异常">{hardware.errors.map((item,index)=><div className="collect-error" key={index}><b>{item.section||'未知项目'}</b><span>{item.message||'采集失败'}</span></div>)}</Collapse.Panel></Collapse>}</Card></div>
   </>;
 }
 function SoftwareView({ hardware }) {
