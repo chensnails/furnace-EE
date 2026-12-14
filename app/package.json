@@ -1,7 +1,7 @@
 {
   "name": "furnace-app",
   "private": true,
-  "version": "1.0.24",
+  "version": "2.0.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
