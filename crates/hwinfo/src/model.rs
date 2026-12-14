@@ -262,6 +262,34 @@ pub struct Display {
     /// 生产日期(EDID),如 `2023 年第 12 周`
     #[serde(default)]
     pub manufactured: Option<String>,
+    /// EDID 序列号(文本描述符优先,退回二进制序列号)
+    #[serde(default)]
+    pub serial: Option<String>,
+    /// 产品代码,如 `B7F1`
+    #[serde(default)]
+    pub product_code: Option<String>,
+    /// 完整 PnP 标识(厂商代码 + 产品代码),如 `GSMB7F1`
+    #[serde(default)]
+    pub pnp_id: Option<String>,
+    /// EDID 版本,如 `1.4`
+    #[serde(default)]
+    pub edid_version: Option<String>,
+    /// 面板物理尺寸(毫米)
+    #[serde(default)]
+    pub width_mm: Option<u32>,
+    #[serde(default)]
+    pub height_mm: Option<u32>,
+    /// 首选(原生)分辨率,来自第一个详细时序
+    #[serde(default)]
+    pub native_width: Option<u32>,
+    #[serde(default)]
+    pub native_height: Option<u32>,
+    /// 输入接口与色深,如 `DisplayPort · 8 bit`
+    #[serde(default)]
+    pub input_type: Option<String>,
+    /// 伽马值,如 `2.2`
+    #[serde(default)]
+    pub gamma: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

@@ -172,6 +172,37 @@ pub fn to_text(info: &HardwareInfo) -> String {
             or_unknown(d.refresh_hz.map(|r| format!("{r} Hz"))),
             or_unknown(d.diagonal_inch.map(|i| format!("{i:.1} 英寸"))),
         );
+        // 第二行:身份与面板参数(EDID)
+        let mut details: Vec<String> = Vec::new();
+        if let Some(pnp) = &d.pnp_id {
+            details.push(format!("PnP {pnp}"));
+        } else if let Some(code) = &d.manufacturer {
+            details.push(format!("厂商 {code}"));
+        }
+        if let Some(serial) = &d.serial {
+            details.push(format!("序列号 {serial}"));
+        }
+        if let Some(made) = &d.manufactured {
+            details.push(format!("生产 {made}"));
+        }
+        if let (Some(w), Some(h)) = (d.native_width, d.native_height) {
+            details.push(format!("原生 {w}×{h}"));
+        }
+        if let (Some(w), Some(h)) = (d.width_mm, d.height_mm) {
+            details.push(format!("面板 {w}×{h} mm"));
+        }
+        if let Some(input) = &d.input_type {
+            details.push(input.clone());
+        }
+        if let Some(version) = &d.edid_version {
+            details.push(format!("EDID {version}"));
+        }
+        if let Some(gamma) = d.gamma {
+            details.push(format!("γ {gamma:.1}"));
+        }
+        if !details.is_empty() {
+            let _ = writeln!(o, "    {}", details.join(" · "));
+        }
     }
 
     o.push_str("【网卡】\n");

@@ -498,6 +498,20 @@ pub struct EdidInfo {
     pub serial: Option<String>,
     /// 生产日期,如 `2023 年第 12 周`;只写了年份时是 `2023 年`
     pub manufactured: Option<String>,
+    /// 产品代码,如 `B7F1`
+    pub product_code: Option<String>,
+    /// 完整 PnP 标识,如 `GSMB7F1`
+    pub pnp_id: Option<String>,
+    /// EDID 版本,如 `1.4`
+    pub edid_version: Option<String>,
+    /// 面板物理尺寸(毫米)
+    pub size_mm: Option<(u32, u32)>,
+    /// 首选(原生)分辨率,来自第一个详细时序
+    pub native: Option<(u32, u32)>,
+    /// 输入接口与色深,如 `DisplayPort · 8 bit`
+    pub input_type: Option<String>,
+    /// 伽马值
+    pub gamma: Option<f32>,
 }
 
 /// 解析 EDID 基本块(前 128 字节)。头不对返回 `None`。
@@ -522,6 +536,7 @@ pub fn parse_edid(edid: &[u8]) -> Option<EdidInfo> {
     let mut fallback_name = None;
     let mut descriptor_serial = None;
     let mut size_mm: Option<(u32, u32)> = None;
+    let mut native: Option<(u32, u32)> = None;
     for i in 0..4 {
         let d = &edid[54 + i * 18..54 + (i + 1) * 18];
         if d[0] != 0 || d[1] != 0 {
@@ -530,6 +545,14 @@ pub fn parse_edid(edid: &[u8]) -> Option<EdidInfo> {
                 let h = u32::from(d[13]) | (u32::from(d[14] & 0x0F) << 8);
                 if w > 0 && h > 0 {
                     size_mm = Some((w, h));
+                }
+            }
+            // 首个详细时序就是显示器的首选分辨率(原生分辨率)
+            if native.is_none() {
+                let w = u32::from(d[2]) | (u32::from(d[4] & 0xF0) << 4);
+                let h = u32::from(d[5]) | (u32::from(d[7] & 0xF0) << 4);
+                if w > 0 && h > 0 {
+                    native = Some((w, h));
                 }
             }
         } else if d[3] == 0xFC {
@@ -566,12 +589,74 @@ pub fn parse_edid(edid: &[u8]) -> Option<EdidInfo> {
         _ => None,
     };
 
+    // 10~11 是产品代码(小端),拼在厂商代码后就是 Windows 里 `GSM5B7F` 这类 PnP 标识
+    let product_code = {
+        let raw = u16::from_le_bytes([edid[10], edid[11]]);
+        (raw != 0 && raw != u16::MAX).then(|| format!("{raw:04X}"))
+    };
+    let pnp_id = match (&letters, &product_code) {
+        (Some(vendor), Some(code)) => Some(format!("{vendor}{code}")),
+        _ => None,
+    };
+    // 18/19 是 EDID 主/次版本号,0 表示没写
+    let edid_version = (1..=2)
+        .contains(&edid[18])
+        .then(|| format!("{}.{}", edid[18], edid[19]));
+
+    // 20 是视频输入定义:最高位 0 为模拟;数字输入在 EDID 1.4 里还带色深与接口类型
+    let video_input = edid[20];
+    let input_type = if video_input & 0x80 == 0 {
+        Some("模拟 (VGA)".to_string())
+    } else if edid[18] > 1 || edid[19] >= 4 {
+        let depth = match (video_input >> 4) & 0x07 {
+            1 => Some(6u32),
+            2 => Some(8),
+            3 => Some(10),
+            4 => Some(12),
+            5 => Some(14),
+            6 => Some(16),
+            _ => None,
+        };
+        let interface = match video_input & 0x0F {
+            1 => Some("DVI"),
+            2 | 3 => Some("HDMI"),
+            4 => Some("MDDI"),
+            5 => Some("DisplayPort"),
+            _ => None,
+        };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(name) = interface {
+            parts.push(name.to_string());
+        }
+        if let Some(bits) = depth {
+            parts.push(format!("{bits} bit"));
+        }
+        Some(if parts.is_empty() {
+            "数字输入".to_string()
+        } else {
+            parts.join(" · ")
+        })
+    } else {
+        Some("数字输入".to_string())
+    };
+
+    // 23 是伽马:(值 + 100) / 100,0 表示未定义
+    let gamma =
+        (edid[23] != 0).then(|| (((f32::from(edid[23]) + 100.0) / 100.0) * 10.0).round() / 10.0);
+
     Some(EdidInfo {
         manufacturer: letters,
         name,
         diagonal_inch,
         serial: descriptor_serial.or(binary_serial),
         manufactured,
+        product_code,
+        pnp_id,
+        edid_version,
+        size_mm,
+        native,
+        input_type,
+        gamma,
     })
 }
 
@@ -1102,6 +1187,48 @@ mod tests {
         assert_eq!(info.manufacturer.as_deref(), Some("GSM"));
         assert_eq!(info.name.as_deref(), Some("LG ULTRAGEAR"));
         assert_eq!(info.diagonal_inch, Some(27.0));
+    }
+
+    #[test]
+    fn edid_型号与生产参数() {
+        let mut e = sample_edid();
+        // 产品代码 B7F1(小端),EDID 1.4,DP 8 bit,伽马 2.2
+        e[10] = 0xF1;
+        e[11] = 0xB7;
+        e[18] = 1;
+        e[19] = 4;
+        e[20] = 0xA5;
+        e[23] = 120;
+        // 第一个详细时序的原生分辨率 1920×1080
+        e[56] = 0x80;
+        e[58] = 0x70;
+        e[59] = 0x38;
+        e[61] = 0x40;
+        // 2023 年第 12 周
+        e[16] = 12;
+        e[17] = 33;
+
+        let info = parse_edid(&e).unwrap();
+        assert_eq!(info.product_code.as_deref(), Some("B7F1"));
+        assert_eq!(info.pnp_id.as_deref(), Some("GSMB7F1"));
+        assert_eq!(info.edid_version.as_deref(), Some("1.4"));
+        assert_eq!(info.input_type.as_deref(), Some("DisplayPort · 8 bit"));
+        assert_eq!(info.gamma, Some(2.2));
+        assert_eq!(info.native, Some((1920, 1080)));
+        assert_eq!(info.manufactured.as_deref(), Some("2023 年第 12 周"));
+        assert_eq!(info.size_mm, Some((597, 336)));
+    }
+
+    #[test]
+    fn edid_模拟输入与未写版本不冒充() {
+        let e = sample_edid();
+        let info = parse_edid(&e).unwrap();
+        // 版本号、产品代码、色深都没写时留空
+        assert_eq!(info.edid_version, None);
+        assert_eq!(info.product_code, None);
+        assert_eq!(info.pnp_id, None);
+        assert_eq!(info.gamma, None);
+        assert_eq!(info.input_type.as_deref(), Some("模拟 (VGA)"));
     }
 
     #[test]
