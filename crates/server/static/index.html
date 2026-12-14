@@ -271,29 +271,12 @@
   <dialog id="probe-dialog" class="json-dialog">
     <div class="workspace-hero"><div><p class="eyebrow">AGENT CONTROL</p><h2>节点管理</h2><p class="muted">集中配置 agnet 密钥、更新策略与告警阈值。</p></div><button id="close-probe" class="ghost compact" type="button">← 概览</button></div>
     <div class="node-intro"><span class="node-intro-icon">◌</span><p>通用密钥可批量装机；单台密钥会在首次上报后绑定设备。点击已有密钥可再次获取安装命令。</p></div>
-    <p class="muted small">自动更新默认关闭，勾选后对该密钥下所有 Windows agnet生效；新版约每五分钟检查一次。旧版agnet需先手动升级。</p>
-    <label class="probe-update-option"><input id="agnet-proxy-enabled" type="checkbox"><span>使用 GitHub 加速站下载 agnet</span></label>
-    <label for="agnet-proxy-url">加速站地址（HTTPS）</label>
-    <input id="agnet-proxy-url" type="url" placeholder="https://proxy.9610000.xyz">
-    <div class="dialog-actions"><button id="save-agnet-proxy" class="ghost compact" type="button">保存下载设置</button></div>
-    <h3 class="node-section-title">告警阈值</h3>
-    <p class="muted small">连续 Ping 失败才触发网络告警；离线和磁盘告警由服务端每分钟检查。</p>
-    <label for="alert-offline-minutes">离线分钟数</label><input id="alert-offline-minutes" type="number" min="2" max="10080" value="5">
-    <label for="alert-disk-percent">磁盘剩余百分比</label><input id="alert-disk-percent" type="number" min="1" max="99" value="10">
-    <label for="alert-ping-failures">连续 Ping 失败次数</label><input id="alert-ping-failures" type="number" min="1" max="100" value="3">
-    <div class="dialog-actions"><button id="save-alert-rules" class="ghost compact" type="button">保存告警设置</button></div>
-    <p class="muted small">下载设置对所有密钥生效；服务端从 GitHub 获取版本和校验值，agnet 通过加速站下载程序。</p>
-    <h3 class="node-section-title">创建密钥</h3><label for="probe-server-url">agnet访问的服务器地址</label>
-    <input id="probe-server-url" type="url" placeholder="http://服务器地址:8787">
-    <label for="probe-key-name">密钥名称</label>
-    <input id="probe-key-name" maxlength="80" placeholder="例如：财务部电脑">
-    <label for="probe-key-scope">密钥用途</label>
-    <select id="probe-key-scope"><option value="single">单台设备</option><option value="shared">通用密钥（批量装机）</option></select>
-    <label class="probe-update-option"><input id="probe-create-auto-update" type="checkbox"><span>自动更新agnet</span></label>
-    <div class="dialog-actions"><button id="create-probe-key" class="primary compact" type="button">生成密钥和安装命令</button></div>
+    <section class="node-card node-download"><div class="panel-title"><div><p class="eyebrow">DELIVERY</p><h3>下载与更新</h3></div><span class="badge">全局设置</span></div><p class="muted small">服务端优先提供本地缓存；可选 GitHub 加速站作为回退下载路径。</p><div class="node-form"><label class="probe-update-option"><input id="agnet-proxy-enabled" type="checkbox"><span>使用 GitHub 加速站</span></label><label class="node-field" for="agnet-proxy-url"><span>加速站地址（HTTPS）</span><input id="agnet-proxy-url" type="url" placeholder="https://proxy.example.com"></label></div><div class="node-actions"><button id="save-agnet-proxy" class="ghost compact" type="button">保存设置</button></div></section>
+    <section class="node-card node-alerts"><div class="panel-title"><div><p class="eyebrow">GUARDRAILS</p><h3>告警阈值</h3></div><span class="badge">每分钟评估</span></div><p class="muted small">连续 Ping 失败才触发网络告警；离线和磁盘阈值由服务端定期检查。</p><div class="node-form node-form-triple"><label class="node-field" for="alert-offline-minutes"><span>离线分钟数</span><input id="alert-offline-minutes" type="number" min="2" max="10080" value="5"></label><label class="node-field" for="alert-disk-percent"><span>磁盘剩余 %</span><input id="alert-disk-percent" type="number" min="1" max="99" value="10"></label><label class="node-field" for="alert-ping-failures"><span>Ping 失败次数</span><input id="alert-ping-failures" type="number" min="1" max="100" value="3"></label></div><div class="node-actions"><button id="save-alert-rules" class="ghost compact" type="button">保存阈值</button></div></section>
+    <section class="node-card node-key-create"><div class="panel-title"><div><p class="eyebrow">ENROLLMENT</p><h3>创建密钥</h3></div><span class="badge">Windows agnet</span></div><div class="node-form"><label class="node-field node-field-wide" for="probe-server-url"><span>服务器地址</span><input id="probe-server-url" type="url" placeholder="http://服务器地址:8787"></label><label class="node-field" for="probe-key-name"><span>密钥名称</span><input id="probe-key-name" maxlength="80" placeholder="例如：财务部电脑"></label><label class="node-field" for="probe-key-scope"><span>密钥用途</span><select id="probe-key-scope"><option value="single">单台设备</option><option value="shared">通用密钥（批量装机）</option></select></label></div><label class="probe-update-option"><input id="probe-create-auto-update" type="checkbox"><span>为此密钥启用自动更新</span></label><div class="node-actions"><button id="create-probe-key" class="primary compact" type="button">生成密钥和安装命令</button></div></section>
     <div id="probe-created" hidden><p id="probe-detail-title" class="small"></p><p class="muted small">安装命令包含密钥，请妥善保管；两条命令均需在管理员 PowerShell 中运行。重复执行安装命令可更新已有agnet；卸载保留配置和设备编号。</p><input id="probe-token" readonly aria-label="agnet密钥"><label for="probe-command-windows">Windows 安装 / 更新命令</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制安装 / 更新命令</button><label for="probe-command-uninstall">Windows 卸载命令</label><textarea id="probe-command-uninstall" rows="2" readonly></textarea><button id="copy-probe-uninstall" class="ghost compact" type="button">复制卸载命令</button></div>
     <div id="probe-recover" hidden><p id="probe-recover-title" class="small"></p><p class="muted small">此旧密钥仅保存了摘要，agnet下次上报后可自动恢复。若设备尚未上报，也可输入原密钥恢复。</p><input id="probe-recover-token" type="password" autocomplete="off" placeholder="输入原密钥"><div class="dialog-actions"><button id="confirm-probe-recover" class="ghost compact" type="button">恢复密钥</button></div></div>
-    <h3 class="node-section-title">已有密钥</h3><div id="probe-keys" class="live-list"></div>
+    <section class="node-card node-key-list"><div class="panel-title"><div><p class="eyebrow">EXISTING KEYS</p><h3>已有密钥</h3></div></div><div id="probe-keys" class="live-list"></div></section>
   </dialog>
   <dialog id="event-center-dialog" class="json-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">RISK & ALERTS</p><h2>风险与告警</h2><p class="muted small">集中查看资产离线、存储空间、网络连通性和恢复事件。</p></div><button id="close-event-center" class="ghost compact" type="button">← 资产总览</button></div>
