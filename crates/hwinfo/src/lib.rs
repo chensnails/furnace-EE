@@ -70,4 +70,11 @@ pub mod live {
             discharge_power_w: value.discharge.map(|v| v as f32),
         })
     }
+    /// Connected Wi-Fi only; does not scan nearby access points.
+    pub fn wifi() -> Option<crate::WifiInfo> {
+        crate::win::devices::collect_wifi_by_mac()
+            .ok()?
+            .into_values()
+            .next()
+    }
 }

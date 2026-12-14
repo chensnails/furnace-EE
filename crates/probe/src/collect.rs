@@ -1,6 +1,6 @@
 use furnace_protocol::{
     CpuTelemetry, DiskTelemetry, MemoryTelemetry, NetworkTelemetry, SCHEMA_VERSION,
-    TELEMETRY_SCHEMA_VERSION, TelemetryPayload, UploadPayload,
+    TELEMETRY_SCHEMA_VERSION, TelemetryPayload, UploadPayload, WifiTelemetry,
 };
 #[cfg(not(windows))]
 use hwinfo::{Cpu, HardwareInfo, Memory, Os, SerialInfo};
@@ -54,6 +54,8 @@ pub struct Sampler {
     temperatures: SensorWorker<(Option<u8>, Option<u8>)>,
     #[cfg(windows)]
     battery: SensorWorker<Option<hwinfo::live::BatteryReading>>,
+    #[cfg(windows)]
+    wifi: SensorWorker<Option<hwinfo::WifiInfo>>,
 }
 
 impl Sampler {
@@ -71,6 +73,7 @@ impl Sampler {
             temperatures: SensorWorker::new(hwinfo::live::temperatures),
             #[cfg(windows)]
             battery: SensorWorker::new(hwinfo::live::battery),
+            wifi: SensorWorker::new(hwinfo::live::wifi),
         }
     }
 
@@ -140,7 +143,7 @@ impl Sampler {
             }
         }
         #[cfg(windows)]
-        let (gpus, temperatures, battery) = {
+        let (gpus, temperatures, battery, wifi) = {
             let gpus = self
                 .gpu
                 .poll()
@@ -168,7 +171,15 @@ impl Sampler {
                         charge_power_w: b.charge_power_w,
                         discharge_power_w: b.discharge_power_w,
                     });
-            (gpus, temperatures, battery)
+            let wifi = self.wifi.poll().flatten().map(|item| WifiTelemetry {
+                ssid: item.ssid,
+                signal_percent: item.signal_percent,
+                channel: item.channel,
+                frequency_mhz: item.frequency_mhz,
+                receive_mbps: item.rx_mbps,
+                transmit_mbps: item.tx_mbps,
+            });
+            (gpus, temperatures, battery, wifi)
         };
         Some(TelemetryPayload {
             #[cfg(windows)]
@@ -177,12 +188,16 @@ impl Sampler {
             temperatures,
             #[cfg(windows)]
             battery,
+            #[cfg(windows)]
+            wifi,
             #[cfg(not(windows))]
             gpus: Vec::new(),
             #[cfg(not(windows))]
             temperatures: Default::default(),
             #[cfg(not(windows))]
             battery: None,
+            #[cfg(not(windows))]
+            wifi: None,
             schema_version: TELEMETRY_SCHEMA_VERSION,
             connectivity: Vec::new(),
             recent_errors: Vec::new(),

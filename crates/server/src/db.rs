@@ -258,6 +258,16 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
     CREATE INDEX IF NOT EXISTS idx_network_statistics_origin_time
         ON network_statistics_samples(origin_client_id, observed_at);",
     )?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS wifi_statistics_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            origin_client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+            observed_at TEXT NOT NULL, ssid TEXT, signal_percent INTEGER,
+            channel INTEGER, frequency_mhz INTEGER, receive_mbps REAL, transmit_mbps REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_wifi_statistics_origin_time
+            ON wifi_statistics_samples(origin_client_id, observed_at);",
+    )?;
     connection.execute_batch("CREATE TABLE IF NOT EXISTS statistics_monitor_ticks (
         observed_at TEXT PRIMARY KEY
     );
@@ -1382,6 +1392,12 @@ pub fn ingest_telemetry(
             (sum(true), sum(false))
         });
     transaction.execute("INSERT INTO network_statistics_samples(origin_client_id,observed_at,received_bytes,sent_bytes) VALUES(?1,?2,?3,?4)", params![origin,now,traffic.map(|v|v.0),traffic.map(|v|v.1)])?;
+    if let Some(wifi) = &payload.wifi {
+        transaction.execute(
+            "INSERT INTO wifi_statistics_samples(origin_client_id,observed_at,ssid,signal_percent,channel,frequency_mhz,receive_mbps,transmit_mbps) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![origin,now,wifi.ssid,wifi.signal_percent,wifi.channel,wifi.frequency_mhz,wifi.receive_mbps,wifi.transmit_mbps],
+        )?;
+    }
     for observation in &payload.connectivity {
         let observed_at = chrono::DateTime::parse_from_rfc3339(&observation.observed_at)
             .map_err(|_| ApiError::bad_request("连通性检测时间无效"))?
@@ -1461,12 +1477,23 @@ pub struct PingObservation {
     pub latency_ms: Option<f64>,
 }
 #[derive(Serialize)]
+pub struct WifiStatisticSample {
+    pub observed_at: String,
+    pub ssid: Option<String>,
+    pub signal_percent: Option<u32>,
+    pub channel: Option<u32>,
+    pub frequency_mhz: Option<u32>,
+    pub receive_mbps: Option<f64>,
+    pub transmit_mbps: Option<f64>,
+}
+#[derive(Serialize)]
 pub struct NetworkStatistics {
     pub total_ticks: i64,
     pub online_ticks: i64,
     pub samples: Vec<NetworkStatisticSample>,
     pub ticks: Vec<String>,
     pub pings: Vec<PingObservation>,
+    pub wifi: Vec<WifiStatisticSample>,
     pub started_at: Option<String>,
 }
 pub fn network_statistics(
@@ -1478,6 +1505,7 @@ pub fn network_statistics(
     let started_at:Option<String>=connection.query_row("SELECT MIN(observed_at) FROM network_statistics_samples s LEFT JOIN client_aliases a ON a.alias=s.origin_client_id WHERE COALESCE(a.client_id,s.origin_client_id)=?1",params![id],|r|r.get(0))?;
     let ticks=connection.prepare("SELECT observed_at FROM statistics_monitor_ticks WHERE observed_at>=?1 ORDER BY observed_at")?.query_map(params![since],|r|r.get(0))?.collect::<Result<Vec<_>,_>>()?;
     let pings=connection.prepare("SELECT p.observed_at,p.target,p.address,p.success,p.latency_ms FROM agnet_connectivity p LEFT JOIN client_aliases a ON a.alias=p.origin_client_id WHERE COALESCE(a.client_id,p.origin_client_id)=?1 AND p.observed_at>=?2 ORDER BY p.observed_at")?.query_map(params![id,since],|r|Ok(PingObservation{observed_at:r.get(0)?,target:r.get(1)?,address:r.get(2)?,success:r.get(3)?,latency_ms:r.get(4)?}))?.collect::<Result<Vec<_>,_>>()?;
+    let wifi=connection.prepare("SELECT w.observed_at,w.ssid,w.signal_percent,w.channel,w.frequency_mhz,w.receive_mbps,w.transmit_mbps FROM wifi_statistics_samples w LEFT JOIN client_aliases a ON a.alias=w.origin_client_id WHERE COALESCE(a.client_id,w.origin_client_id)=?1 AND w.observed_at>=?2 ORDER BY w.observed_at LIMIT 500001")?.query_map(params![id,since],|r|Ok(WifiStatisticSample{observed_at:r.get(0)?,ssid:r.get(1)?,signal_percent:r.get(2)?,channel:r.get(3)?,frequency_mhz:r.get(4)?,receive_mbps:r.get(5)?,transmit_mbps:r.get(6)?}))?.collect::<Result<Vec<_>,_>>()?;
     let (total_ticks,online_ticks):(i64,i64)=connection.query_row(
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN EXISTS (
             SELECT 1 FROM network_statistics_samples s
@@ -1494,6 +1522,7 @@ pub fn network_statistics(
         samples,
         ticks,
         pings,
+        wifi,
         started_at,
     })
 }

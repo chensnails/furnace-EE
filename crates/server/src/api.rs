@@ -1696,6 +1696,7 @@ mod tests {
                 usage_percent: 60.0,
             }],
             network: Vec::new(),
+            wifi: None,
             connectivity: Vec::new(),
             recent_errors: Vec::new(),
             ip_addresses: vec!["192.168.1.10".into()],

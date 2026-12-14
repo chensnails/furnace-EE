@@ -99,6 +99,9 @@ pub struct TelemetryPayload {
     pub sampling_interval_seconds: Option<u32>,
     pub disks: Vec<DiskTelemetry>,
     pub network: Vec<NetworkTelemetry>,
+    /// 当前已连接 Wi-Fi 的链路指标；仅采集当前关联网络，不扫描周边热点。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<WifiTelemetry>,
     /// ICMP observations collected by the agnet, including buffered observations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectivity: Vec<ConnectivityObservation>,
@@ -193,6 +196,16 @@ pub struct NetworkTelemetry {
     pub receive_bytes_per_second: u64,
     pub send_bytes_per_second: u64,
     pub link_speed_bps: u64,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct WifiTelemetry {
+    pub ssid: Option<String>,
+    pub signal_percent: Option<u32>,
+    pub channel: Option<u32>,
+    pub frequency_mhz: Option<u32>,
+    pub receive_mbps: Option<f64>,
+    pub transmit_mbps: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]

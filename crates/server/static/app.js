@@ -2402,13 +2402,14 @@
       const start = Math.floor(observedStart / width) * width;
       const count = Math.max(1, Math.ceil((end - start) / width));
       const pingBin = () => ({total:0,success:0,latency:0,measured:0});
-      const bins = Array.from({length:count}, () => ({ticks:0,online:0,rx:0,tx:0,traffic:0,server:pingBin(),gateway:pingBin(),internet:pingBin()}));
+      const bins = Array.from({length:count}, () => ({ticks:0,online:0,rx:0,tx:0,traffic:0,wifi:{count:0,signal:0,rx:0,tx:0,channel:null,frequency:null,ssid:null},server:pingBin(),gateway:pingBin(),internet:pingBin()}));
       const indexFor = (stamp) => Math.floor((Date.parse(stamp) - start) / width);
       const samples = (data.samples || []).map((s) => ({...s,time:Date.parse(s.observed_at)})).filter((s)=>Number.isFinite(s.time)).sort((a,b)=>a.time-b.time);
       for (const sample of samples) { const i=indexFor(sample.observed_at); if (i>=0 && i<count && sample.received_bytes != null && sample.sent_bytes != null) { bins[i].rx+=Number(sample.received_bytes); bins[i].tx+=Number(sample.sent_bytes); bins[i].traffic++; } }
       let cursor=0, last=-Infinity;
       for (const tick of data.ticks || []) { const time=Date.parse(tick); while(cursor<samples.length && samples[cursor].time<=time) last=samples[cursor++].time; const i=indexFor(tick); if(i>=0 && i<count && data.started_at && time>=Date.parse(data.started_at)) { bins[i].ticks++; if(time-last<=120000) bins[i].online++; } }
       for (const p of data.pings || []) { const i=indexFor(p.observed_at); if(i>=0 && i<count && ["server","gateway","internet"].includes(p.target)) { const item=bins[i][p.target]; item.total++; if(p.success) item.success++; if(p.success && p.latency_ms != null && Number.isFinite(p.latency_ms)) { item.latency += p.latency_ms; item.measured++; } } }
+      for (const sample of data.wifi || []) { const i=indexFor(sample.observed_at); if(i<0 || i>=count) continue; const wifi=bins[i].wifi; if(Number.isFinite(sample.signal_percent)){wifi.signal+=Number(sample.signal_percent);wifi.count++;} if(Number.isFinite(sample.receive_mbps))wifi.rx+=Number(sample.receive_mbps); if(Number.isFinite(sample.transmit_mbps))wifi.tx+=Number(sample.transmit_mbps); if(Number.isFinite(sample.channel))wifi.channel=Number(sample.channel); if(Number.isFinite(sample.frequency_mhz))wifi.frequency=Number(sample.frequency_mhz); if(sample.ssid)wifi.ssid=sample.ssid; }
       const container=byId("network-stats-content"); clear(container);
       const first = bins.findIndex((v) => v.ticks || v.traffic || v.server.total || v.gateway.total || v.internet.total);
       const visibleBins = first < 0 ? [] : bins.slice(first);
@@ -2421,6 +2422,7 @@
         ["时段在线率", sum("ticks") ? percentage(100*sum("online")/sum("ticks")) : "—", "按有效监测时段计算"],
         ["下载流量", sum("traffic") ? formatBytes(sum("rx")) : "—", "根据采样速率估算"],
         ["上传流量", sum("traffic") ? formatBytes(sum("tx")) : "—", "根据采样速率估算"],
+        ["Wi‑Fi 信号", visibleBins.some((v)=>v.wifi.count) ? `${(visibleBins.reduce((n,v)=>n+v.wifi.signal,0)/visibleBins.reduce((n,v)=>n+v.wifi.count,0)).toFixed(0)}%` : "—", "当前关联 Wi‑Fi 的历史均值"],
       ]) { const card=element("div","network-overview-card"); card.append(element("span","",label),element("strong","",value),element("small","",hint)); overview.append(card); }
       container.append(overview);
       const chart=(title,values,format,summary) => {
@@ -2475,6 +2477,15 @@
       chart("设备在线率",visibleBins.map((v)=>v.ticks ? 100*v.online/v.ticks : null),percentage,sum("ticks") ? 100*sum("online")/sum("ticks") : null);
       chart("下载流量（估算）",visibleBins.map((v)=>v.traffic ? v.rx : null),formatBytes,sum("traffic") ? sum("rx") : null);
       chart("上传流量（估算）",visibleBins.map((v)=>v.traffic ? v.tx : null),formatBytes,sum("traffic") ? sum("tx") : null);
+      const latestWifi=(data.wifi || []).slice().sort((a,b)=>Date.parse(b.observed_at)-Date.parse(a.observed_at))[0];
+      const wifiSection=element("div","network-stat-chart");
+      const wifiHead=element("div","network-stat-heading"); wifiHead.append(element("h4","","Wi‑Fi 历史"),element("strong","network-stat-summary",latestWifi?.ssid || "未连接 Wi‑Fi")); wifiSection.append(wifiHead);
+      if(!visibleBins.some((v)=>v.wifi.count || v.wifi.channel != null)) { wifiSection.append(element("p","muted small","暂无 Wi‑Fi 历史数据。仅 Windows agnet 2.0.0 及以上版本会采集当前已连接的 Wi‑Fi；不会扫描周边热点。")); }
+      else {
+        const wifiMeta=element("p","muted small",`最新：${latestWifi?.ssid || "SSID 未提供"}${latestWifi?.channel != null ? ` · 信道 ${latestWifi.channel}` : ""}${latestWifi?.frequency_mhz ? ` · ${latestWifi.frequency_mhz} MHz` : ""}${latestWifi?.receive_mbps ? ` · 下行 ${latestWifi.receive_mbps.toFixed(0)} Mbps` : ""}${latestWifi?.transmit_mbps ? ` · 上行 ${latestWifi.transmit_mbps.toFixed(0)} Mbps` : ""}`); wifiSection.append(wifiMeta); container.append(wifiSection);
+        chart("Wi‑Fi 信号强度",visibleBins.map((v)=>v.wifi.count?v.wifi.signal/v.wifi.count:null),(v)=>`${v.toFixed(0)}%`,visibleBins.some((v)=>v.wifi.count)?visibleBins.reduce((n,v)=>n+v.wifi.signal,0)/visibleBins.reduce((n,v)=>n+v.wifi.count,0):null);
+        chart("Wi‑Fi 链路速率",visibleBins.map((v)=>v.wifi.count?Math.max(v.wifi.rx,v.wifi.tx):null),(v)=>`${v.toFixed(0)} Mbps`,null);
+      }
       const pingSeries = [];
       for (const [key, title, color] of [["server", "服务器", "#72c8ff"], ["gateway", "默认网关", "#78dba9"], ["internet", "news.qq.com", "#ffbd70"]]) {
         const total = visibleBins.reduce((n, bin) => n + bin[key].total, 0);

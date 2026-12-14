@@ -5,7 +5,7 @@ mod ata;
 mod board;
 mod cpu;
 mod device;
-mod devices;
+pub(crate) mod devices;
 pub(crate) mod disk;
 mod display;
 mod gpu;
