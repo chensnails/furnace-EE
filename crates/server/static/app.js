@@ -62,7 +62,7 @@
     workspace.hidden=true; pageHost.hidden=false;
     for (const pageId of pageDialogs) byId(pageId).hidden=pageId!==id;
     document.querySelectorAll(".side-nav-item").forEach(node=>node.classList.toggle("active", node.id === navId));
-    const labels={"identity-dialog":"终端身份整理","event-center-dialog":"告警与事件","operations-dialog":"终端运维工作台","probe-dialog":"agnet 管理"};
+    const labels={"identity-dialog":"身份","event-center-dialog":"告警","operations-dialog":"运维","probe-dialog":"节点"};
     byId("nav-current").textContent = labels[id] || "企业资产";
     history.replaceState({page:id}, "", `#${id.replace("-dialog", "")}`);
     pageHost.scrollIntoView({block:"start"});

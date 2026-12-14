@@ -51,14 +51,14 @@
         <p class="eyebrow">DESKTOP OPERATIONS</p>
         <nav>
           <span class="side-nav-label">终端状态</span>
-          <button class="side-nav-item active" id="dashboard-nav-button" type="button"><span>▦</span>运维概览</button>
-          <button class="side-nav-item" id="event-center-button" type="button"><span>◉</span>告警与事件</button>
+          <button class="side-nav-item active" id="dashboard-nav-button" type="button"><span>▦</span>概览</button>
+          <button class="side-nav-item" id="event-center-button" type="button"><span>◉</span>告警</button>
           <span class="side-nav-label">运维工作台</span>
-          <button class="side-nav-item" id="operations-button" type="button"><span>⌘</span>任务、软件与审计</button>
-          <button class="side-nav-item" id="probe-management-button" type="button"><span>◌</span>agnet 管理</button>
-          <button class="side-nav-item" id="identity-review-button" type="button"><span>⌁</span>终端身份整理</button>
+          <button class="side-nav-item" id="operations-button" type="button"><span>⌘</span>运维</button>
+          <button class="side-nav-item" id="probe-management-button" type="button"><span>◌</span>节点</button>
+          <button class="side-nav-item" id="identity-review-button" type="button"><span>⌁</span>身份</button>
           <span class="side-nav-label">集成</span>
-          <a class="side-nav-item api-link" href="/api-docs" target="_blank" rel="noopener"><span>↗</span>开放 API</a>
+          <a class="side-nav-item api-link" href="/api-docs" target="_blank" rel="noopener"><span>↗</span>接口</a>
         </nav>
         <div class="side-nav-footer"><span class="muted small">Furnace EE</span><span class="muted small">桌面运维控制台</span></div>
       </aside>
@@ -250,13 +250,11 @@
   </div>
 
   <dialog id="identity-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">ASSET GOVERNANCE</p><h2>资产治理</h2><p class="muted small">处理重复资产、身份冲突与合并审计，确保一台设备只对应一份资产台账。</p></div><button id="close-identity" class="ghost compact" type="button">← 资产总览</button></div>
-    <p id="identity-status" class="muted small" role="status"></p>
-    <div id="identity-candidates" class="identity-candidates"></div>
-    <h3>已判定为不同设备</h3>
-    <div id="identity-distinct" class="identity-candidates"></div>
-    <h3>已确认的合并</h3>
-    <div id="identity-merges" class="identity-candidates"></div>
+    <div class="workspace-hero"><div><p class="eyebrow">IDENTITY CONTROL</p><h2>终端身份</h2><p class="muted">审查可能重复的终端，保留一台设备一份可信记录。</p></div><button id="close-identity" class="ghost compact" type="button">← 概览</button></div>
+    <div class="identity-summary"><span>自动识别以整机序列号、agnet 编号和有效网卡为依据</span><span id="identity-status" role="status"></span></div>
+    <section class="identity-panel identity-primary"><div class="panel-title"><div><p class="eyebrow">REVIEW QUEUE</p><h3>待审查</h3></div><span class="badge">需要确认</span></div><div id="identity-candidates" class="identity-candidates"></div></section>
+    <section class="identity-panel"><div class="panel-title"><div><p class="eyebrow">KEEP SEPARATE</p><h3>确认不同</h3></div></div><div id="identity-distinct" class="identity-candidates"></div></section>
+    <section class="identity-panel"><div class="panel-title"><div><p class="eyebrow">MERGE HISTORY</p><h3>合并记录</h3></div></div><div id="identity-merges" class="identity-candidates"></div></section>
   </dialog>
   <dialog id="json-dialog" class="json-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">SNAPSHOT</p><h2 id="json-title">完整快照</h2></div><button id="close-json" class="icon-button" type="button" aria-label="关闭">×</button></div>
@@ -271,21 +269,21 @@
     <div class="dialog-actions"><button id="cancel-delete" class="ghost" type="button">取消</button><button id="confirm-delete" class="danger" type="button">确认删除</button></div>
   </dialog>
   <dialog id="probe-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">COLLECTION NODES</p><h2>采集节点管理</h2><p class="muted small">管理 agnet 密钥、安装命令、自动更新策略与通信下载设置。</p></div><button id="close-probe" class="ghost compact" type="button">← 资产总览</button></div>
-    <p class="muted small">单台密钥首次上报后绑定一台设备；通用密钥可用于多台设备。点击密钥可再次查看安装命令。</p>
+    <div class="workspace-hero"><div><p class="eyebrow">AGENT CONTROL</p><h2>节点管理</h2><p class="muted">集中配置 agnet 密钥、更新策略与告警阈值。</p></div><button id="close-probe" class="ghost compact" type="button">← 概览</button></div>
+    <div class="node-intro"><span class="node-intro-icon">◌</span><p>通用密钥可批量装机；单台密钥会在首次上报后绑定设备。点击已有密钥可再次获取安装命令。</p></div>
     <p class="muted small">自动更新默认关闭，勾选后对该密钥下所有 Windows agnet生效；新版约每五分钟检查一次。旧版agnet需先手动升级。</p>
     <label class="probe-update-option"><input id="agnet-proxy-enabled" type="checkbox"><span>使用 GitHub 加速站下载 agnet</span></label>
     <label for="agnet-proxy-url">加速站地址（HTTPS）</label>
     <input id="agnet-proxy-url" type="url" placeholder="https://proxy.9610000.xyz">
     <div class="dialog-actions"><button id="save-agnet-proxy" class="ghost compact" type="button">保存下载设置</button></div>
-    <h3>告警设置</h3>
+    <h3 class="node-section-title">告警阈值</h3>
     <p class="muted small">连续 Ping 失败才触发网络告警；离线和磁盘告警由服务端每分钟检查。</p>
     <label for="alert-offline-minutes">离线分钟数</label><input id="alert-offline-minutes" type="number" min="2" max="10080" value="5">
     <label for="alert-disk-percent">磁盘剩余百分比</label><input id="alert-disk-percent" type="number" min="1" max="99" value="10">
     <label for="alert-ping-failures">连续 Ping 失败次数</label><input id="alert-ping-failures" type="number" min="1" max="100" value="3">
     <div class="dialog-actions"><button id="save-alert-rules" class="ghost compact" type="button">保存告警设置</button></div>
     <p class="muted small">下载设置对所有密钥生效；服务端从 GitHub 获取版本和校验值，agnet 通过加速站下载程序。</p>
-    <label for="probe-server-url">agnet访问的服务器地址</label>
+    <h3 class="node-section-title">创建密钥</h3><label for="probe-server-url">agnet访问的服务器地址</label>
     <input id="probe-server-url" type="url" placeholder="http://服务器地址:8787">
     <label for="probe-key-name">密钥名称</label>
     <input id="probe-key-name" maxlength="80" placeholder="例如：财务部电脑">
@@ -295,7 +293,7 @@
     <div class="dialog-actions"><button id="create-probe-key" class="primary compact" type="button">生成密钥和安装命令</button></div>
     <div id="probe-created" hidden><p id="probe-detail-title" class="small"></p><p class="muted small">安装命令包含密钥，请妥善保管；两条命令均需在管理员 PowerShell 中运行。重复执行安装命令可更新已有agnet；卸载保留配置和设备编号。</p><input id="probe-token" readonly aria-label="agnet密钥"><label for="probe-command-windows">Windows 安装 / 更新命令</label><textarea id="probe-command-windows" rows="3" readonly></textarea><button id="copy-probe-windows" class="ghost compact" type="button">复制安装 / 更新命令</button><label for="probe-command-uninstall">Windows 卸载命令</label><textarea id="probe-command-uninstall" rows="2" readonly></textarea><button id="copy-probe-uninstall" class="ghost compact" type="button">复制卸载命令</button></div>
     <div id="probe-recover" hidden><p id="probe-recover-title" class="small"></p><p class="muted small">此旧密钥仅保存了摘要，agnet下次上报后可自动恢复。若设备尚未上报，也可输入原密钥恢复。</p><input id="probe-recover-token" type="password" autocomplete="off" placeholder="输入原密钥"><div class="dialog-actions"><button id="confirm-probe-recover" class="ghost compact" type="button">恢复密钥</button></div></div>
-    <h3>已创建的密钥</h3><div id="probe-keys" class="live-list"></div>
+    <h3 class="node-section-title">已有密钥</h3><div id="probe-keys" class="live-list"></div>
   </dialog>
   <dialog id="event-center-dialog" class="json-dialog">
     <div class="dialog-heading"><div><p class="eyebrow">RISK & ALERTS</p><h2>风险与告警</h2><p class="muted small">集中查看资产离线、存储空间、网络连通性和恢复事件。</p></div><button id="close-event-center" class="ghost compact" type="button">← 资产总览</button></div>
@@ -303,7 +301,7 @@
     <section><h3>最近事件</h3><label>类型 <select id="event-center-filter"><option value="all">全部</option><option value="online">恢复在线</option><option value="offline">离线</option><option value="alert">告警状态</option></select></label><div id="all-events" class="identity-candidates"></div></section>
   </dialog>
   <dialog id="operations-dialog" class="json-dialog">
-    <div class="dialog-heading"><div><p class="eyebrow">OPERATIONS</p><h2>终端运维工作台</h2><p class="muted small">预定义、安全可审计的终端动作；不支持任意远程命令执行。</p></div><button id="close-operations" class="ghost compact" type="button">← 运维概览</button></div>
+    <div class="workspace-hero"><div><p class="eyebrow">OPERATIONS CENTER</p><h2>终端运维</h2><p class="muted">执行安全任务、管理软件基线并保留完整操作审计。</p></div><div class="workspace-hero-actions"><span id="operations-summary" class="workspace-status">正在读取状态…</span><button id="close-operations" class="ghost compact" type="button">← 概览</button></div></div>
     <div class="ops-layout">
       <section class="ops-card ops-task"><div class="ops-card-head"><div><p class="eyebrow">RUN TASK</p><h3>批量运维</h3></div><span class="badge">按 agnet 设备编号</span></div><p class="muted small">输入一个或多个设备编号，以逗号分隔；任务将在节点下次策略检查时执行。</p><input id="task-client-ids" placeholder="例如：a57cf443-…，b9fd…"><div class="task-actions"><button data-task="collect" class="primary compact task-button" type="button">立即采集</button><button data-task="network_test" class="ghost compact task-button" type="button">网络检测</button><button data-task="diagnostics" class="ghost compact task-button" type="button">诊断信息</button><button data-task="service_status" class="ghost compact task-button" type="button">服务状态</button><button data-task="update" class="ghost compact task-button" type="button">检查更新</button><button data-task="restart" class="ghost compact task-button" type="button">重启服务</button></div></section>
       <section class="ops-card"><div class="ops-card-head"><div><p class="eyebrow">ASSET GROUPS</p><h3>资产分组</h3></div></div><div class="inline-form"><input id="group-name" maxlength="80" placeholder="例如：财务部 / 三楼会议室"><input id="group-color" type="color" value="#75c8ff"><button id="create-group" class="ghost compact" type="button">新建</button></div><div id="group-list" class="live-list compact-list"></div></section>
