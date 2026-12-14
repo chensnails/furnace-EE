@@ -386,8 +386,8 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/v1", v1)
         .nest("/api/admin", admin)
         .route("/", get(index))
-        .route("/styles.css", get(styles))
-        .route("/app.js", get(script))
+        .route("/semi/app.js", get(semi_script))
+        .route("/semi/app.css", get(semi_styles))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .with_state(state)
@@ -1645,35 +1645,35 @@ async fn index() -> impl IntoResponse {
             (header::CACHE_CONTROL, "no-cache"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; \
                  img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
-        include_str!("../static/index.html"),
+        include_str!("../static/semi/index.html"),
     )
 }
 
-async fn styles() -> impl IntoResponse {
+async fn semi_styles() -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "text/css; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        include_str!("../static/styles.css"),
+        include_str!("../static/semi/app.css"),
     )
 }
 
-async fn script() -> impl IntoResponse {
+async fn semi_script() -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        include_str!("../static/app.js"),
+        include_str!("../static/semi/app.js"),
     )
 }
 

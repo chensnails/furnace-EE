@@ -1,0 +1,528 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  Button, Card, Checkbox, Collapse, ConfigProvider, Empty, Input,
+  Layout, Modal, Nav, Select, SideSheet, Space, Spin, Switch, Table, Tabs, Tag, Toast, Typography,
+} from '@douyinfe/semi-ui';
+import {
+  IconAlertTriangle, IconBell, IconCloud, IconCommand, IconDesktop,
+  IconHistory, IconIdentity, IconRefresh, IconSearch,
+} from '@douyinfe/semi-icons';
+import '@douyinfe/semi-ui/dist/css/semi.min.css';
+import './style.css';
+
+const { Header, Sider, Content } = Layout;
+const { Title, Text } = Typography;
+const SESSION_KEY = 'furnace-server.credentials';
+const ONLINE_MS = 120_000;
+
+function credentialsRead() { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch { return ''; } }
+function encodeCredentials(user, password) {
+  return btoa(Array.from(new TextEncoder().encode(`${user}:${password}`), (byte) => String.fromCharCode(byte)).join(''));
+}
+function humanTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? value : new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+function isOnline(device) { return Date.now() - new Date(device.last_seen).valueOf() <= ONLINE_MS; }
+function errorText(error) { return error instanceof Error ? error.message : '请求失败'; }
+
+class AppErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { console.error('Furnace UI render error', error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return <main className="fatal-error"><Card bordered><Title heading={3}>页面加载失败</Title><Text type="tertiary">{errorText(this.state.error)}</Text><Space><Button theme="solid" type="primary" onClick={() => location.reload()}>重新加载</Button><Button onClick={() => { sessionStorage.removeItem(SESSION_KEY); location.reload(); }}>重新登录</Button></Space></Card></main>;
+  }
+}
+
+function App() {
+  const [credentials, setCredentials] = useState(credentialsRead);
+  const [loginError, setLoginError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [active, setActive] = useState(location.hash.slice(1) || 'devices');
+  const [devices, setDevices] = useState([]);
+  const [alerts, setAlerts] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [details, setDetails] = useState(null);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [kindFilter, setKindFilter] = useState('all');
+  const [snapshotMatches, setSnapshotMatches] = useState(new Set());
+  const [searchingSnapshots, setSearchingSnapshots] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [refreshAt, setRefreshAt] = useState(null);
+
+  const api = useCallback(async (path, options = {}) => {
+    const response = await fetch(path, {
+      ...options,
+      cache: 'no-store',
+      headers: { Authorization: `Basic ${credentials}`, ...(options.headers || {}) },
+    });
+    if (response.status === 401) {
+      setCredentials('');
+      sessionStorage.removeItem(SESSION_KEY);
+      throw new Error('登录已失效，请重新登录');
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `请求失败（HTTP ${response.status}）`);
+    return data;
+  }, [credentials]);
+
+  const refresh = useCallback(async () => {
+    if (!credentials) return;
+    setLoading(true);
+    try {
+      const [clientData, alertData, eventData] = await Promise.all([
+        api('/api/clients'), api('/api/alerts'), api('/api/events'),
+      ]);
+      const incoming = Array.isArray(clientData.clients) ? clientData.clients : [];
+      setDevices((previous) => {
+        if (!previous.length) return incoming;
+        const byId = new Map(incoming.map((device) => [device.client_id, device]));
+        const stable = previous.map((device) => byId.get(device.client_id)).filter(Boolean);
+        const known = new Set(previous.map((device) => device.client_id));
+        return [...stable, ...incoming.filter((device) => !known.has(device.client_id))];
+      });
+      setAlerts(Array.isArray(alertData.alerts) ? alertData.alerts : []);
+      setEvents(Array.isArray(eventData.events) ? eventData.events : []);
+      setRefreshAt(new Date());
+    } catch (error) {
+      Toast.error({ content: errorText(error) });
+    } finally { setLoading(false); }
+  }, [api, credentials]);
+
+  useEffect(() => { if (credentials) void refresh(); }, [credentials, refresh]);
+  useEffect(() => {
+    if (!credentials || !query.trim()) { setSnapshotMatches(new Set()); setSearchingSnapshots(false); return undefined; }
+    let cancelled = false;
+    setSearchingSnapshots(true);
+    const timer = window.setTimeout(() => {
+      api(`/api/search?q=${encodeURIComponent(query.trim())}`)
+        .then((result) => { if (!cancelled) setSnapshotMatches(new Set([...(result.latest_ids || []), ...(result.historical_ids || [])])); })
+        .catch((error) => { if (!cancelled) Toast.error({ content: errorText(error) }); })
+        .finally(() => { if (!cancelled) setSearchingSnapshots(false); });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [api, credentials, query]);
+  useEffect(() => {
+    if (!credentials) return undefined;
+    const timer = window.setInterval(() => void refresh(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [credentials, refresh]);
+  useEffect(() => {
+    if (!selectedId || !credentials) { setDetails(null); return undefined; }
+    let cancelled = false;
+    api(`/api/clients/${encodeURIComponent(selectedId)}`)
+      .then((result) => { if (!cancelled) setDetails(result); })
+      .catch((error) => { if (!cancelled) Toast.error({ content: errorText(error) }); });
+    return () => { cancelled = true; };
+  }, [api, credentials, selectedId]);
+
+  const filteredDevices = useMemo(() => devices.filter((device) => {
+    const text = `${device.note} ${device.hostname} ${device.manufacturer} ${device.model} ${device.client_id} ${device.os_name} ${device.ip_addresses?.join(' ')} ${device.mac_addresses?.join(' ')}`.toLowerCase();
+    if (query && !text.includes(query.toLowerCase()) && !snapshotMatches.has(device.client_id)) return false;
+    return statusFilter === 'all' || (statusFilter === 'online' ? isOnline(device) : !isOnline(device));
+  }), [devices, query, statusFilter, snapshotMatches]);
+  const onlineCount = devices.filter(isOnline).length;
+  const current = devices.find((device) => device.client_id === selectedId);
+
+  function navigate(page) { setActive(page); setSelectedId(''); history.replaceState(null, '', `#${page}`); }
+  function openDevice(id) { setActive('devices'); setSelectedId(id); history.replaceState(null, '', '#devices'); }
+  function logout() { sessionStorage.removeItem(SESSION_KEY); setCredentials(''); setDevices([]); setSelectedId(''); }
+
+  async function onLogin(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const user = String(form.get('username') || '').trim();
+    const password = String(form.get('password') || '');
+    if (!user || !password) { setLoginError('请输入用户名和密码'); return; }
+    setBusy(true); setLoginError('');
+    const next = encodeCredentials(user, password);
+    try {
+      const response = await fetch('/api/clients', { headers: { Authorization: `Basic ${next}` }, cache: 'no-store' });
+      if (!response.ok) throw new Error(response.status === 401 ? '用户名或密码错误' : `无法读取设备列表（HTTP ${response.status}）`);
+      const data = await response.json();
+      sessionStorage.setItem(SESSION_KEY, next);
+      setDevices(data.clients || []);
+      setCredentials(next);
+    } catch (error) { setLoginError(errorText(error)); }
+    finally { setBusy(false); }
+  }
+
+  if (!credentials) return <Login onSubmit={onLogin} error={loginError} busy={busy} />;
+
+  const menu = [
+    { itemKey: 'devices', text: '设备', icon: <IconDesktop /> },
+    { itemKey: 'alerts', text: '告警', icon: <IconBell />, info: alerts.length || undefined },
+    { itemKey: 'events', text: '事件', icon: <IconHistory /> },
+    { itemKey: 'operations', text: '运维', icon: <IconCommand /> },
+    { itemKey: 'agents', text: '节点', icon: <IconCloud /> },
+    { itemKey: 'identity', text: '身份', icon: <IconIdentity /> },
+  ];
+
+  return <ConfigProvider getPopupContainer={() => document.body}>
+    <Layout className="shell">
+      <Sider className="sider" style={{ width: 224, minWidth: 224, maxWidth: 224 }}>
+        <div className="brand"><div className="brand-icon">炉</div><div><b>炉大师</b><span>桌面运维中心</span></div></div>
+        <div className="sider-caption">控制台</div>
+        <Nav className="main-nav" selectedKeys={[active]} items={menu} onSelect={({ itemKey }) => navigate(itemKey)} />
+        <div className="sider-bottom"><Text type="tertiary">Furnace EE · 服务器</Text></div>
+      </Sider>
+      <Layout className="main-layout">
+        <Header className="topbar">
+          <div className="crumb">桌面运维 <span>/</span> {menu.find((item) => item.itemKey === active)?.text || '设备'}</div>
+          <Space>
+            <Tag color="green" prefixIcon={<i className="online-dot" />}>服务已连接</Tag>
+            <Text type="tertiary" size="small">{refreshAt ? `更新于 ${humanTime(refreshAt)}` : '读取状态中'}</Text>
+            <Button icon={<IconRefresh />} theme="borderless" onClick={() => void refresh()} loading={loading}>刷新</Button>
+            <Button theme="borderless" onClick={logout}>退出</Button>
+          </Space>
+        </Header>
+        <Content className="page-content">
+          {active === 'devices' && <DevicesPage api={api} onRefresh={refresh} devices={filteredDevices} total={devices.length} online={onlineCount} alerts={alerts.length} query={query} setQuery={setQuery} searching={searchingSnapshots} status={statusFilter} setStatus={setStatusFilter} selected={selectedId} setSelected={setSelectedId} current={current} details={details} />}
+          {active === 'alerts' && <RecordsPage api={api} onRefresh={refresh} onOpenDevice={openDevice} title="当前告警" description="需要跟进的终端风险" records={alerts} kindFilter={kindFilter} setKindFilter={setKindFilter} empty="当前没有待处理告警" />}
+          {active === 'events' && <RecordsPage api={api} onRefresh={refresh} onOpenDevice={openDevice} title="事件时间线" description="查看近期终端状态变化与告警恢复记录" records={events} kindFilter={kindFilter} setKindFilter={setKindFilter} empty="暂无事件记录" />}
+          {active === 'operations' && <OperationsPage api={api} devices={devices} />}
+          {active === 'agents' && <AgentsPage api={api} />}
+          {active === 'identity' && <IdentityPage api={api} devices={devices} refresh={refresh} />}
+        </Content>
+      </Layout>
+    </Layout>
+  </ConfigProvider>;
+}
+
+function Login({ onSubmit, error, busy }) {
+  return <main className="login-page"><Card className="login-card" bordered>
+    <div className="login-brand"><div className="brand-icon">炉</div><div><b>炉大师</b><span>桌面运维中心</span></div></div>
+    <Text type="tertiary" className="overline">FURNACE OPERATIONS</Text>
+    <Title heading={3}>登录控制台</Title>
+    <Text type="tertiary">统一管理终端状态、告警和运维任务。</Text>
+    <form className="login-form" onSubmit={onSubmit}>
+      <label>用户名<Input name="username" autoComplete="username" autoFocus placeholder="请输入管理用户名" /></label>
+      <label>密码<Input name="password" type="password" autoComplete="current-password" placeholder="请输入管理密码" /></label>
+      {error && <Text type="danger">{error}</Text>}
+      <Button htmlType="submit" theme="solid" type="primary" loading={busy} block>进入控制台</Button>
+    </form>
+    <Text type="tertiary" size="small">登录信息仅保存在当前标签页，关闭页面后失效。</Text>
+  </Card></main>;
+}
+
+function DevicesPage({ api, onRefresh, devices, total, online, alerts, query, setQuery, searching, status, setStatus, selected, setSelected, current, details }) {
+  const [osFilter,setOsFilter]=useState('all'); const [changeFilter,setChangeFilter]=useState('all'); const [sort,setSort]=useState('recent');
+  const [favorites,setFavorites]=useState(()=>{try{return new Set(JSON.parse(localStorage.getItem('furnace-semi.favorites')||'[]'));}catch{return new Set();}});
+  const osOptions=[...new Set(devices.map((v)=>v.os_name).filter(Boolean))].sort();
+  const visible=devices.filter((v)=>(osFilter==='all'||v.os_name===osFilter)&&(changeFilter==='all'||(changeFilter==='changed'?v.part_change_versions>0:v.part_change_versions===0))).slice();
+  if(sort==='name')visible.sort((a,b)=>(a.note||a.hostname||'').localeCompare(b.note||b.hostname||'','zh-CN'));
+  else if(sort==='online')visible.sort((a,b)=>Number(isOnline(b))-Number(isOnline(a)));
+  else if(sort==='snapshots')visible.sort((a,b)=>b.snapshot_count-a.snapshot_count);
+  else if(sort==='cpu')visible.sort((a,b)=>(b.cpu_percent||0)-(a.cpu_percent||0));
+  else if(sort==='memory')visible.sort((a,b)=>(b.memory_percent||0)-(a.memory_percent||0));
+  if(sort==='favorite')visible.sort((a,b)=>Number(favorites.has(b.client_id))-Number(favorites.has(a.client_id)));
+  function toggleFavorite(id){setFavorites((old)=>{const next=new Set(old);next.has(id)?next.delete(id):next.add(id);localStorage.setItem('furnace-semi.favorites',JSON.stringify([...next]));return next;});}
+  const columns = [
+    { title: '设备', dataIndex: 'hostname', render: (_, row) => <button className="device-cell" onClick={() => setSelected(row.client_id)}><span className={`state-dot ${isOnline(row) ? 'online' : ''}`} /><span><b>{row.note || row.hostname || '未命名设备'}</b><small>{row.manufacturer} {row.model}</small></span></button> },
+    { title:'收藏',render:(_,row)=><Button theme="borderless" onClick={(event)=>{event.stopPropagation?.();toggleFavorite(row.client_id);}}>{favorites.has(row.client_id)?'★':'☆'}</Button> },
+    { title: '系统', dataIndex: 'os_name', render: (value) => value || '—' },
+    { title: '客户端', dataIndex: 'app_version', render: (value, row) => <Space><Tag color={row.client_kind === 'probe' ? 'blue' : 'grey'}>{row.client_kind === 'probe' ? 'agnet' : '桌面端'}</Tag><span>{value || '—'}</span></Space> },
+    { title: 'CPU / 内存', render: (_, row) => `${row.cpu_percent == null ? '—' : `${row.cpu_percent.toFixed(1)}%`} / ${row.memory_percent == null ? '—' : `${row.memory_percent.toFixed(1)}%`}` },
+    { title: '最近上报', dataIndex: 'last_seen', render: humanTime },
+    { title: '状态', render: (_, row) => <Tag color={isOnline(row) ? 'green' : 'grey'}>{isOnline(row) ? '在线' : '离线'}</Tag> },
+  ];
+  return <>
+    <div className="page-heading"><div><Text className="overline">ENDPOINTS</Text><Title heading={2}>设备中心</Title><Text type="tertiary">设备健康状态、客户端版本和近期上报情况。</Text></div></div>
+    <div className="stat-grid">
+      <Stat label="设备总数" value={total} icon={<IconDesktop />} />
+      <Stat label="当前在线" value={online} tone="green" icon={<IconCloud />} />
+      <Stat label="当前告警" value={alerts} tone={alerts ? 'orange' : 'blue'} icon={<IconAlertTriangle />} />
+      <Stat label="在线率" value={total ? `${Math.round(online * 100 / total)}%` : '—'} icon={<IconHistory />} />
+    </div>
+    <Card className="data-card" bordered>
+      <div className="card-toolbar"><div><Title heading={5}>终端列表</Title><Text type="tertiary">共 {total} 台 · 当前显示 {devices.length} 台</Text></div><Space>
+        <Input prefix={<IconSearch />} value={query} onChange={setQuery} placeholder="搜索设备、软件、序列号或编号" showClear />
+        <Select value={status} onChange={setStatus} optionList={[{ label: '全部状态', value: 'all' }, { label: '在线', value: 'online' }, { label: '离线', value: 'offline' }]} />
+        <Select value={osFilter} onChange={setOsFilter} optionList={[{label:'全部系统',value:'all'},...osOptions.map((v)=>({label:v,value:v}))]}/>
+        <Select value={changeFilter} onChange={setChangeFilter} optionList={[{label:'全部变更',value:'all'},{label:'有部件更换',value:'changed'},{label:'无部件更换',value:'unchanged'}]}/>
+        <Select value={sort} onChange={setSort} optionList={[{label:'最近上报',value:'recent'},{label:'名称',value:'name'},{label:'在线优先',value:'online'},{label:'快照数',value:'snapshots'},{label:'CPU 使用率',value:'cpu'},{label:'内存使用率',value:'memory'},{label:'收藏优先',value:'favorite'}]}/>
+      </Space></div>
+      {query && <Text type="tertiary" size="small" className="search-hint">{searching ? '正在搜索历史快照中的软件和序列号…' : '搜索包含当前设备字段及全部历史快照里的程序名称、部件名称和序列号'}</Text>}
+      <Table columns={columns} dataSource={visible} rowKey="client_id" pagination={{ pageSize: 12, showTotal: true }} onRow={(row) => ({ onClick: () => setSelected(row.client_id), className: selected === row.client_id ? 'selected-row' : '' })} empty={<Empty title="没有匹配设备" description="调整搜索内容或筛选条件后重试。" />} />
+    </Card>
+    <SideSheet
+      visible={Boolean(current)}
+      onCancel={() => setSelected('')}
+      width="min(1040px, calc(100vw - 72px))"
+      className="device-side-sheet"
+      title={current && <div className="side-sheet-title"><span className={`state-dot ${isOnline(current) ? 'online' : ''}`} /><div><b>{current.note || current.hostname || '未命名设备'}</b><small>{current.manufacturer} {current.model} · {current.client_id}</small></div></div>}
+    >
+      {current && <DeviceDetail api={api} onRefresh={onRefresh} onDeleted={() => setSelected('')} current={current} details={details} />}
+    </SideSheet>
+  </>;
+}
+
+function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
+  const [tab, setTab] = useState('telemetry');
+  const [period, setPeriod] = useState('day');
+  const [payload, setPayload] = useState(null);
+  const [changes, setChanges] = useState([]);
+  const [telemetry, setTelemetry] = useState([]);
+  const [network, setNetwork] = useState(null);
+  const [events, setEvents] = useState([]);
+  const [agnetStatus, setAgnetStatus] = useState(null);
+  const [requesting, setRequesting] = useState(false);
+  const [snapshotFrom, setSnapshotFrom] = useState('');
+  const [snapshotTo, setSnapshotTo] = useState('');
+  const [comparison, setComparison] = useState(null);
+  const [note,setNote]=useState(current.note||'');
+  useEffect(()=>setNote(current.note||''),[current.client_id,current.note]);
+  const snapshots = details?.snapshots || [];
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setRequesting(true);
+      try {
+        if (tab === 'hardware' || tab === 'serials' || tab === 'parts' || tab === 'software') {
+          const latest = snapshots[0];
+          if (!latest) { setPayload(null); setChanges([]); return; }
+          const [snapshot, history] = await Promise.all([
+            api(`/api/snapshots/${latest.id}`), api(`/api/clients/${encodeURIComponent(current.client_id)}/changes`),
+          ]);
+          if (!cancelled) { setPayload(snapshot.payload); setChanges(history.changes || []); }
+        } else if (tab === 'telemetry') {
+          const result = await api(`/api/clients/${encodeURIComponent(current.client_id)}/telemetry?limit=200`);
+          if (!cancelled) setTelemetry(result.samples || []);
+        } else if (tab === 'network') {
+          const result = await api(`/api/clients/${encodeURIComponent(current.client_id)}/network-statistics/samples?period=${period}`);
+          if (!cancelled) setNetwork(result);
+        } else if (tab === 'events') {
+          const result = await api(`/api/clients/${encodeURIComponent(current.client_id)}/events`);
+          if (!cancelled) setEvents(result.events || []);
+        } else if (tab === 'overview') {
+          const requests = [api(`/api/clients/${encodeURIComponent(current.client_id)}/telemetry?limit=1`)];
+          if (current.client_kind === 'probe') requests.push(api(`/api/clients/${encodeURIComponent(current.client_id)}/agnet-status`));
+          const [telemetryResult, statusResult] = await Promise.all(requests);
+          if (!cancelled) { setTelemetry(telemetryResult.samples || []); setAgnetStatus(statusResult || null); }
+        }
+      } catch (error) { if (!cancelled) Toast.error({ content: errorText(error) }); }
+      finally { if (!cancelled) setRequesting(false); }
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [api, current.client_id, current.client_kind, period, snapshots, tab]);
+
+  const nav = [
+    ['telemetry', '实时状态'], ['overview', '概况'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
+    ['network', '网络统计'], ['software', '软件更新'], ['events', '事件'], ['history', '快照历史'],
+  ];
+  async function saveNote(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}/note`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({note})});Toast.success('设备备注已保存');await onRefresh();}catch(error){Toast.error(errorText(error));}}
+  async function removeDevice(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}`,{method:'DELETE'});Toast.success('设备及历史记录已删除');onDeleted();await onRefresh();}catch(error){Toast.error(errorText(error));}}
+  async function exportSnapshot(){const latest=details?.snapshots?.[0];if(!latest){Toast.warning('该设备暂无快照');return;}try{const data=await api(`/api/snapshots/${latest.id}`);const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`${current.note||current.hostname||current.client_id}-${latest.id}.json`;a.click();URL.revokeObjectURL(url);}catch(error){Toast.error(errorText(error));}}
+  return <section className="device-detail-workspace">
+    <div className="device-actions"><Input value={note} onChange={setNote} placeholder="备注名（可选）"/><Button onClick={saveNote} disabled={note===(current.note||'')}>保存备注</Button><Button onClick={exportSnapshot}>导出最新快照</Button><Button type="danger" onClick={()=>Modal.confirm({title:'删除设备及历史',content:`确定删除“${current.note||current.hostname||current.client_id}”及其全部快照和遥测吗？`,onOk:removeDevice})}>删除设备</Button></div>
+    <Tabs className="detail-tabs" type="button" size="small" activeKey={tab} onChange={setTab} tabList={nav.map(([itemKey, label]) => ({ itemKey, tab: label }))} />
+    <Spin spinning={requesting}>
+      {tab === 'overview' && <OverviewView current={current} snapshots={snapshots} agnetStatus={agnetStatus} telemetry={telemetry.at(-1)?.payload} />}
+      {tab === 'hardware' && <HardwareView hardware={payload?.hardware} />}
+      {tab === 'serials' && <SerialTable serials={payload?.serials} />}
+      {tab === 'parts' && <RecordsTable title="部件更换记录" columns={[{ title: '路径', dataIndex: 'path' }, { title: '类型', dataIndex: 'kind', render: (v) => <Tag>{v}</Tag> }, { title: '变更前', dataIndex: 'before', render: displayJson }, { title: '变更后', dataIndex: 'after', render: displayJson }, { title: '版本', dataIndex: 'snapshot_id' }, { title: '时间', dataIndex: 'uploaded_at', render: humanTime }]} records={changes.filter((item) => item.path.startsWith('serials.'))} empty="暂无序列号变更记录" />}
+      {tab === 'telemetry' && <TelemetryView samples={telemetry} />}
+      {tab === 'network' && <NetworkView data={network} period={period} setPeriod={setPeriod} />}
+      {tab === 'software' && <SoftwareView hardware={payload?.hardware} />}
+      {tab === 'events' && <RecordsTable title="设备事件" columns={[{ title: '类型', dataIndex: 'kind', render: (v) => <Tag color={String(v).includes('offline') || String(v).includes('alert') ? 'orange' : 'blue'}>{eventName(v)}</Tag> }, { title: '发生时间', dataIndex: 'occurred_at', render: humanTime }]} records={events} empty="暂无设备事件" />}
+      {tab === 'history' && <Card className="inner-card" bordered>
+        <div className="card-toolbar"><Title heading={5}>快照历史 <Text type="tertiary">{snapshots.length}</Text></Title><Space>
+          <Select value={snapshotFrom} placeholder="选择基准版本" onChange={setSnapshotFrom} optionList={snapshots.map((item) => ({ value: String(item.id), label: `#${item.id} · ${humanTime(item.uploaded_at)}` }))} />
+          <Select value={snapshotTo} placeholder="选择对比版本" onChange={setSnapshotTo} optionList={snapshots.map((item) => ({ value: String(item.id), label: `#${item.id} · ${humanTime(item.uploaded_at)}` }))} />
+          <Button disabled={!snapshotFrom || !snapshotTo || snapshotFrom === snapshotTo} onClick={async () => { try { setComparison(await api(`/api/compare?from=${snapshotFrom}&to=${snapshotTo}`)); } catch (error) { Toast.error(errorText(error)); } }}>比较快照</Button>
+        </Space></div>
+        <RecordsTable title="版本" columns={[{ title: '版本', dataIndex: 'id', render: (v) => `#${v}` }, { title: '客户端版本', dataIndex: 'app_version' }, { title: '上传时间', dataIndex: 'uploaded_at', render: humanTime }, { title: '部件变更', dataIndex: 'change_count' }, { title: '重复快照', dataIndex: 'duplicate', render: (v) => v ? '是' : '否' }]} records={snapshots} empty="设备尚无快照" />
+        {comparison && <RecordsTable title="版本差异" columns={[{ title: '路径', dataIndex: 'path' }, { title: '变更', dataIndex: 'kind' }, { title: '之前', dataIndex: 'before', render: displayJson }, { title: '之后', dataIndex: 'after', render: displayJson }]} records={comparison.changes || []} empty="两个版本没有差异" />}
+      </Card>}
+    </Spin>
+  </section>;
+}
+
+function displayJson(value) { if (value == null) return '—'; return typeof value === 'string' ? value : JSON.stringify(value); }
+function formatPercent(value) { return value == null || !Number.isFinite(Number(value)) ? '—' : `${Number(value).toFixed(1)}%`; }
+function eventName(value) { return ({ online:'恢复在线', offline:'设备离线', alert_offline:'离线告警', alert_offline_cleared:'离线告警恢复', alert_ping_server:'服务器连通异常', alert_ping_server_cleared:'服务器连通恢复', alert_ping_gateway:'网关连通异常', alert_ping_gateway_cleared:'网关连通恢复', alert_ping_internet:'互联网连通异常', alert_ping_internet_cleared:'互联网连通恢复' })[value] || String(value || '事件').replaceAll('_', ' '); }
+function OverviewView({ current, snapshots, agnetStatus, telemetry }) {
+  const items = [
+    ['操作系统', current.os_name || '—'], ['客户端版本', current.app_version || '—'], ['最近上报', humanTime(current.last_seen)],
+    ['硬件快照', `${snapshots.length} 个版本`], ['部件变更', `${current.part_change_versions || 0} 个版本`], ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'],
+    ['网络地址', current.ip_addresses?.join(' · ') || '—', 'wide'], ['MAC 地址', current.mac_addresses?.join(' · ') || '—', 'wide'], ['设备标识', current.client_id, 'wide'],
+  ];
+  if (agnetStatus) items.push(['agnet 服务', `${agnetStatus.service || '—'} · 自动更新${agnetStatus.auto_update ? '已开启' : '已关闭'}`]);
+  return <><Card className="inner-card overview-card" bordered><div className="overview-status"><Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '当前在线' : '当前离线'}</Tag><Text type="tertiary">设备信息与服务状态</Text></div><div className="overview-grid">{items.map(([label,value,style])=><div className={`overview-item ${style||''}`} key={label}><Text type="tertiary">{label}</Text><b title={value}>{value}</b></div>)}</div></Card>{telemetry&&<Card className="inner-card overview-telemetry" bordered><Title heading={5}>最近遥测</Title><div className="overview-grid">{[['CPU 使用率',formatPercent(telemetry.cpu?.usage_percent)],['内存使用率',`${formatPercent(telemetry.memory?.usage_percent)} · ${formatBytes(telemetry.memory?.used_bytes)} / ${formatBytes(telemetry.memory?.total_bytes)}`],['Wi-Fi',telemetry.wifi?.ssid||'未连接'],['电池',telemetry.battery?.charge_percent==null?'未检测到':`${formatPercent(telemetry.battery.charge_percent)} · ${telemetry.battery.state||'—'}`]].map(([label,value])=><div className="overview-item" key={label}><Text type="tertiary">{label}</Text><b>{value}</b></div>)}</div></Card>}</>;
+}
+function HardwareView({ hardware }) {
+  if (!hardware) return <Card className="inner-card" bordered><Empty title="暂无硬件快照" description="等待设备完成一次硬件信息采集。" /></Card>;
+  const cpu=hardware.cpu||{}; const memory=hardware.memory||{}; const board=hardware.motherboard||{}; const os=hardware.os||{};
+  const overview=[['整机', [hardware.computer?.manufacturer,hardware.computer?.model].filter(Boolean).join(' ')||'—'],['处理器',cpu.name||'—'],['内存',memory.total_bytes?formatBytes(memory.total_bytes):'—'],['主板', [board.manufacturer,board.product].filter(Boolean).join(' ')||'—'],['操作系统',os.name||'—'],['采集耗时',hardware.elapsed_ms?`${hardware.elapsed_ms} ms`:'—']];
+  const diskRows=(hardware.disks||[]).map((disk,index)=>({id:index,name:disk.model||`磁盘 ${index+1}`,kind:[disk.media,disk.bus].filter(Boolean).join(' · ')||'—',capacity:disk.size_bytes?formatBytes(disk.size_bytes):'—',health:disk.health||'未知',partitions:(disk.partitions||[]).map((p)=>`${p.letter} ${formatBytes(p.total_bytes-p.free_bytes)} / ${formatBytes(p.total_bytes)}`).join(' · ')||'—'}));
+  const memoryRows=(memory.modules||[]).map((item,index)=>({id:index,slot:item.slot||`插槽 ${index+1}`,spec:[item.kind,item.capacity_bytes&&formatBytes(item.capacity_bytes),item.configured_mts&&`${item.configured_mts} MT/s`].filter(Boolean).join(' · ')||'—',vendor:item.manufacturer||'—'}));
+  const gpuRows=(hardware.gpus||[]).map((gpu,index)=>({id:index,name:gpu.name||`显卡 ${index+1}`,vendor:gpu.vendor||'—',vram:gpu.vram_bytes?formatBytes(gpu.vram_bytes):'—',driver:gpu.driver_version||'—'}));
+  const networkRows=(hardware.network||[]).map((item,index)=>({id:index,name:item.name||`网卡 ${index+1}`,state:item.connected?'已连接':'未连接',speed:item.speed_mbps?`${item.speed_mbps} Mbps`:'—',mac:item.mac_address||'—',address:item.ip_addresses?.join(' · ')||'—',wifi:item.wifi?.ssid||'—',wireless:item.wifi?[`信号 ${item.wifi.signal_percent ?? '—'}%`,`信道 ${item.wifi.channel ?? '—'}`,`${item.wifi.rx_mbps ?? '—'} / ${item.wifi.tx_mbps ?? '—'} Mbps`].join(' · '):'—'}));
+  const displayRows=(hardware.displays||[]).map((item,index)=>({id:index,name:item.name||`显示器 ${index+1}`,manufacturer:item.manufacturer||'—',resolution:[item.width&&`${item.width} × ${item.height}`,item.refresh_hz&&`${item.refresh_hz} Hz`].filter(Boolean).join(' · ')||'—'}));
+  const audioRows=(hardware.audio||[]).map((item,index)=>({id:index,name:item.name||`音频设备 ${index+1}`}));
+  return <><Card className="inner-card hardware-summary" bordered><Title heading={5}>硬件摘要</Title><div className="overview-grid">{overview.map(([label,value])=><div className="overview-item" key={label}><Text type="tertiary">{label}</Text><b title={value}>{value}</b></div>)}</div></Card>
+    <div className="hardware-two-col"><Card className="inner-card" bordered><Title heading={5}>处理器</Title><div className="spec-list"><span>型号<b>{cpu.name||'—'}</b></span><span>核心 / 线程<b>{cpu.cores||'—'} / {cpu.threads||'—'}</b></span><span>基础 / 最大频率<b>{cpu.base_mhz?`${cpu.base_mhz} MHz`:'—'} / {cpu.max_mhz?`${cpu.max_mhz} MHz`:'—'}</b></span><span>插槽<b>{cpu.socket||'—'}</b></span></div></Card><Card className="inner-card" bordered><Title heading={5}>主板与 BIOS</Title><div className="spec-list"><span>主板<b>{[board.manufacturer,board.product].filter(Boolean).join(' ')||'—'}</b></span><span>BIOS 厂商<b>{board.bios_vendor||'—'}</b></span><span>BIOS 版本<b>{board.bios_version||'—'}</b></span><span>BIOS 日期<b>{board.bios_date||'—'}</b></span></div></Card></div>
+    <RecordsTable title={`内存 · ${memoryRows.length} 条`} columns={[{title:'插槽',dataIndex:'slot'},{title:'规格',dataIndex:'spec'},{title:'厂商',dataIndex:'vendor'}]} records={memoryRows} empty="未采集到内存条明细" />
+    <RecordsTable title={`磁盘 · ${diskRows.length} 块`} columns={[{title:'型号',dataIndex:'name'},{title:'类型 / 总线',dataIndex:'kind'},{title:'容量',dataIndex:'capacity'},{title:'健康',dataIndex:'health',render:(v)=><Tag color={v==='健康'?'green':v==='警告'?'orange':'grey'}>{v}</Tag>},{title:'分区使用量',dataIndex:'partitions'}]} records={diskRows} empty="未采集到磁盘信息" />
+    <div className="hardware-two-col"><RecordsTable title={`显卡 · ${gpuRows.length} 块`} columns={[{title:'名称',dataIndex:'name'},{title:'厂商',dataIndex:'vendor'},{title:'显存',dataIndex:'vram'},{title:'驱动',dataIndex:'driver'}]} records={gpuRows} empty="未采集到显卡信息" /><RecordsTable title={`显示器 · ${displayRows.length} 台`} columns={[{title:'名称',dataIndex:'name'},{title:'厂商',dataIndex:'manufacturer'},{title:'分辨率 / 刷新率',dataIndex:'resolution'}]} records={displayRows} empty="未采集到显示器信息" /></div>
+    <RecordsTable title={`网络适配器 · ${networkRows.length} 个`} columns={[{title:'名称',dataIndex:'name'},{title:'状态',dataIndex:'state',render:(v)=><Tag color={v==='已连接'?'green':'grey'}>{v}</Tag>},{title:'MAC',dataIndex:'mac'},{title:'IP 地址',dataIndex:'address'},{title:'Wi-Fi',dataIndex:'wifi'},{title:'无线详情',dataIndex:'wireless'},{title:'链路速率',dataIndex:'speed'}]} records={networkRows} empty="未采集到物理网卡" />
+    <div className="hardware-two-col"><RecordsTable title={`音频设备 · ${audioRows.length} 个`} columns={[{title:'名称',dataIndex:'name'}]} records={audioRows} empty="未采集到音频设备" /><Card className="inner-card" bordered><Title heading={5}>采集信息</Title><div className="spec-list"><span>采集时间<b>{hardware.collected_at||'—'}</b></span><span>采集耗时<b>{hardware.elapsed_ms ? `${hardware.elapsed_ms} ms` : '—'}</b></span><span>采集异常<b>{(hardware.errors||[]).length ? `${hardware.errors.length} 项` : '无'}</b></span></div>{(hardware.errors||[]).length>0&&<Collapse className="hardware-collapse"><Collapse.Panel itemKey="errors" header="查看采集异常">{hardware.errors.map((item,index)=><div className="collect-error" key={index}><b>{item.section||'未知项目'}</b><span>{item.message||'采集失败'}</span></div>)}</Collapse.Panel></Collapse>}</Card></div>
+  </>;
+}
+function SoftwareView({ hardware }) {
+  if (!hardware) return <Card className="inner-card" bordered><Empty title="暂无软件快照" description="等待设备完成一次硬件信息采集。" /></Card>;
+  const programs=(hardware.installed_programs||[]).map((item,index)=>({id:index,name:item.name||'未命名程序',version:item.version||'—',publisher:item.publisher||'—',installed:item.installed_on||'—'}));
+  const hotfixes=(hardware.hotfixes||[]).map((item,index)=>({id:index,hotfix:item.hotfix_id||item.id||'—',description:item.description||'—',installed:item.installed_on||'—'}));
+  return <><div className="stat-grid software-summary"><Stat label="已安装程序" value={`${programs.length} 项`} icon={<IconDesktop />} /><Stat label="Windows 更新" value={`${hotfixes.length} 项`} tone="green" icon={<IconHistory />} /><Stat label="采集时间" value={hardware.collected_at||'—'} tone="blue" icon={<IconRefresh />} /></div><Collapse className="software-collapse" defaultActiveKey={['programs','hotfixes']}><Collapse.Panel itemKey="programs" header={`已安装程序 · ${programs.length} 项`}><Table columns={[{title:'程序名称',dataIndex:'name'},{title:'版本',dataIndex:'version'},{title:'发布者',dataIndex:'publisher'},{title:'安装日期',dataIndex:'installed'}]} dataSource={programs} rowKey="id" pagination={{pageSize:15,showTotal:true}} empty={<Empty title="未采集到已安装程序"/>}/></Collapse.Panel><Collapse.Panel itemKey="hotfixes" header={`Windows 更新 · ${hotfixes.length} 项`}><Table columns={[{title:'KB 编号',dataIndex:'hotfix'},{title:'说明',dataIndex:'description'},{title:'安装日期',dataIndex:'installed'}]} dataSource={hotfixes} rowKey="id" pagination={{pageSize:15,showTotal:true}} empty={<Empty title="未采集到 Windows 更新"/>}/></Collapse.Panel></Collapse></>;
+}
+function flattenRows(value, prefix = '') {
+  if (value == null) return [];
+  if (typeof value !== 'object') return [[prefix || '值', String(value)]];
+  if (Array.isArray(value)) return value.flatMap((item, index) => flattenRows(item, `${prefix}[${index + 1}]`));
+  return Object.entries(value).flatMap(([key, item]) => flattenRows(item, prefix ? `${prefix} / ${key}` : key));
+}
+function ObjectTable({ title, value, empty }) {
+  const rows = flattenRows(value);
+  return <RecordsTable title={title} columns={[{ title: '项目', dataIndex: 'name' }, { title: '信息', dataIndex: 'value' }]} records={rows.map(([name, v], id) => ({ id, name, value: v }))} empty={empty} />;
+}
+function SerialTable({ serials }) {
+  const rows = [];
+  if (serials?.system_uuid) rows.push({ part:'整机 UUID',name:'SMBIOS system UUID',serial:serials.system_uuid });
+  if (serials) for (const [part, value] of Object.entries(serials)) {
+    if (part === 'system_uuid' || part === 'errors' || part.endsWith('_at') || part.endsWith('_ms')) continue;
+    const items = Array.isArray(value) ? value : value ? [value] : [];
+    const labels={computer:'整机',motherboard:'主板',bios:'BIOS',disks:'磁盘',memory:'内存',displays:'显示器'};
+    for (const item of items) if (item && typeof item === 'object') rows.push({ part:labels[part]||part, name: item.name || '—', serial: item.serial || '—' });
+  }
+  return <RecordsTable title="设备序列号" columns={[{ title: '部件', dataIndex: 'part' }, { title: '名称', dataIndex: 'name' }, { title: '序列号', dataIndex: 'serial' }]} records={rows.map((row, id) => ({ ...row, id }))} empty="暂无序列号数据" />;
+}
+function RecordsTable({ title, columns, records, empty }) {
+  return <Card className="inner-card" bordered><div className="card-toolbar"><Title heading={5}>{title}</Title></div><Table columns={columns} dataSource={records} rowKey={(row, index) => row.id ?? `${row.path || row.name || 'row'}-${index}`} pagination={{ pageSize: 10, showTotal: true }} empty={<Empty title={empty} />} /></Card>;
+}
+function OperationsPage({ api, devices }) {
+  const [tab,setTab]=useState('tasks');
+  const [data,setData]=useState({groups:[],tags:[],tasks:[],software:[],baselines:[],audit:[],retention:{},rules:{},summary:{}});
+  const [selected,setSelected]=useState([]); const [values,setValues]=useState({group:'',tag:'',device:'',baseline:'',program:'',version:'',mode:'required'}); const [saving,setSaving]=useState(false);
+  const val=(key,value)=>setValues((old)=>({...old,[key]:value}));
+  const load=useCallback(async()=>{const [summary,groups,tags,tasks,software,baselines,retention,rules,audit]=await Promise.all([api('/api/admin/operations/summary'),api('/api/admin/groups'),api('/api/admin/tags'),api('/api/admin/tasks'),api('/api/software'),api('/api/admin/software-baselines'),api('/api/admin/retention'),api('/api/admin/alert-rules'),api('/api/admin/audit')]);setData({summary,groups:groups.groups||[],tags:tags.tags||[],tasks:tasks.tasks||[],software:software.items||[],baselines:baselines.items||[],retention,rules,audit:audit.entries||[]});},[api]);
+  useEffect(()=>{void load().catch((e)=>Toast.error(errorText(e)));},[load]);
+  async function mutate(path,method='POST',body){setSaving(true);try{await api(path,{method,...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});await load();Toast.success('已保存');}catch(e){Toast.error(errorText(e));}finally{setSaving(false);}}
+  async function saveNumbers(path,ids,keys){const body=Object.fromEntries(keys.map((key,i)=>[key,Number(document.getElementById(ids[i])?.value)]));await mutate(path,'PUT',body);}
+  const tabs=[['tasks','批量任务'],['groups','分组与标签'],['software','软件基线'],['settings','策略设置'],['audit','操作审计']]; const probes=devices.filter((d)=>d.client_kind==='probe');
+  return <><div className="page-heading"><div><Text className="overline">OPERATIONS</Text><Title heading={2}>运维工作台</Title><Text type="tertiary">批量执行 agnet 任务，维护分组、标签、软件基线和服务策略。</Text></div><Tag color="blue">健康分 {data.summary.health_score??'—'}</Tag></div>
+    <div className="detail-tabs">{tabs.map(([key,label])=><Button key={key} theme={tab===key?'solid':'borderless'} type={tab===key?'primary':'tertiary'} onClick={()=>setTab(key)}>{label}</Button>)}</div>
+    {tab==='tasks'&&<><Card className="inner-card" bordered><Title heading={5}>创建批量任务</Title><Text type="tertiary">任务在 agnet 下次轮询时执行，可稍后查看结果。</Text><div className="picker-actions"><Text strong>已选 {selected.length} / {probes.length} 台探针</Text><Space><Button size="small" onClick={()=>setSelected(probes.map((d)=>d.client_id))}>全选</Button><Button size="small" onClick={()=>setSelected(probes.filter(isOnline).map((d)=>d.client_id))}>仅在线</Button><Button size="small" onClick={()=>setSelected([])}>清空</Button></Space></div><div className="ops-device-grid">{probes.map((d)=><Checkbox key={d.client_id} checked={selected.includes(d.client_id)} onChange={(checked)=>setSelected((old)=>checked?[...new Set([...old,d.client_id])]:old.filter((id)=>id!==d.client_id))}>{d.note||d.hostname||d.client_id} · {isOnline(d)?'在线':'离线'}</Checkbox>)}</div><div className="task-actions">{[['collect','立即采集'],['network_test','网络检测'],['diagnostics','诊断信息'],['service_status','服务状态'],['update','检查更新'],['restart','重启服务']].map(([kind,label])=><Button key={kind} theme={kind==='collect'?'solid':'light'} type={kind==='collect'?'primary':'tertiary'} loading={saving} disabled={!selected.length} onClick={()=>mutate('/api/admin/tasks','POST',{kind,client_ids:selected})}>{label}</Button>)}</div></Card><RecordsTable title="最近任务" columns={[{title:'任务',render:(_,r)=>`#${r.id} · ${r.kind}`},{title:'状态',dataIndex:'status',render:(v)=><Tag color={v==='failed'?'red':v==='done'?'green':'blue'}>{v}</Tag>},{title:'完成情况',render:(_,r)=>`${r.done||0} / ${r.targets||0}`},{title:'时间',dataIndex:'requested_at',render:humanTime},{title:'详情',dataIndex:'detail'}]} records={data.tasks} empty="暂无任务记录"/></>}
+    {tab==='groups'&&<div className="ops-two-col"><Card className="inner-card" bordered><Title heading={5}>设备分组</Title><Space><Input value={values.group} onChange={(v)=>val('group',v)} placeholder="分组名称"/><Button loading={saving} onClick={()=>values.group.trim()&&mutate('/api/admin/groups','POST',{name:values.group})}>新建</Button></Space><Select value={values.device} onChange={(v)=>val('device',v)} placeholder="选择待分配设备" optionList={devices.map((d)=>({value:d.client_id,label:d.note||d.hostname||d.client_id}))}/>{data.groups.map((g)=><div className="entity-row" key={g.id}><i style={{background:g.color}}/><b>{g.name}</b><Text type="tertiary">{g.device_count} 台</Text><Button size="small" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'POST',{client_id:values.device})}>加入</Button><Button size="small" type="tertiary" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'DELETE',{client_id:values.device})}>移除</Button><Button size="small" type="danger" onClick={()=>Modal.confirm({title:'删除分组',content:`确定删除“${g.name}”吗？`,onOk:()=>mutate(`/api/admin/groups/${g.id}`,'DELETE')})}>删除</Button></div>)}</Card>
+      <Card className="inner-card" bordered><Title heading={5}>设备标签</Title><Space><Input value={values.tag} onChange={(v)=>val('tag',v)} placeholder="标签名称"/><Button loading={saving} onClick={()=>values.tag.trim()&&mutate('/api/admin/tags','POST',{name:values.tag})}>新建</Button></Space>{data.tags.map((t)=><div className="entity-row" key={t.id}><i style={{background:t.color}}/><b>{t.name}</b><Text type="tertiary">{t.device_count} 台</Text><Button size="small" disabled={!values.device} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'POST',{client_id:values.device})}>添加到所选设备</Button><Button size="small" type="tertiary" disabled={!values.device} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'DELETE',{client_id:values.device})}>从所选设备移除</Button><Button size="small" type="danger" onClick={()=>Modal.confirm({title:'删除标签',content:`确定删除“${t.name}”吗？`,onOk:()=>mutate(`/api/admin/tags/${t.id}`,'DELETE')})}>删除</Button></div>)}</Card></div>}
+    {tab==='software'&&<div className="ops-two-col"><RecordsTable title="软件安装情况" columns={[{title:'软件',dataIndex:'name'},{title:'版本',dataIndex:'version'},{title:'厂商',dataIndex:'publisher'},{title:'设备数',dataIndex:'devices'}]} records={data.software.slice().sort((a,b)=>b.devices-a.devices)} empty="暂无软件数据"/><Card className="inner-card" bordered><Title heading={5}>软件基线</Title><Space vertical align="start"><Input value={values.baseline} onChange={(v)=>val('baseline',v)} placeholder="基线名称"/><Input value={values.program} onChange={(v)=>val('program',v)} placeholder="软件名称"/><Input value={values.version} onChange={(v)=>val('version',v)} placeholder="指定版本（可选）"/><Select value={values.mode} onChange={(v)=>val('mode',v)} optionList={[{value:'required',label:'必须安装'},{value:'blocked',label:'禁止安装'}]}/><Button loading={saving} onClick={()=>values.baseline.trim()&&values.program.trim()&&mutate('/api/admin/software-baselines','POST',{name:values.baseline,program_name:values.program,required_version:values.version,mode:values.mode})}>添加基线</Button></Space>{data.baselines.map((b)=><div className="entity-row" key={b.id}><b>{b.name}</b><Text type="tertiary">{b.mode==='required'?'必须安装':'禁止安装'} · {b.program_name} {b.required_version}</Text><Button size="small" type="danger" onClick={()=>Modal.confirm({title:'删除软件基线',content:`确定删除“${b.name}”吗？`,onOk:()=>mutate(`/api/admin/software-baselines/${b.id}`,'DELETE')})}>删除</Button></div>)}</Card></div>}
+    {tab==='settings'&&<div className="ops-two-col"><Card className="inner-card" bordered><Title heading={5}>告警阈值</Title><NumberField id="rule-offline" label="离线分钟数" value={data.rules.offline_minutes??5} min={2} max={10080}/><NumberField id="rule-disk" label="磁盘剩余百分比" value={data.rules.disk_free_percent??10} min={1} max={99}/><NumberField id="rule-ping" label="连续 Ping 失败次数" value={data.rules.ping_failures??3} min={1} max={100}/><Button loading={saving} onClick={()=>saveNumbers('/api/admin/alert-rules',['rule-offline','rule-disk','rule-ping'],['offline_minutes','disk_free_percent','ping_failures'])}>保存阈值</Button></Card><Card className="inner-card" bordered><Title heading={5}>数据保留</Title><NumberField id="retention-telemetry" label="遥测天数" value={data.retention.telemetry_days??90} min={7} max={3650}/><NumberField id="retention-events" label="事件天数" value={data.retention.events_days??365} min={30} max={3650}/><NumberField id="retention-snapshots" label="每设备快照上限" value={data.retention.snapshots_per_device??100} min={10} max={1000}/><Button loading={saving} onClick={()=>saveNumbers('/api/admin/retention',['retention-telemetry','retention-events','retention-snapshots'],['telemetry_days','events_days','snapshots_per_device'])}>保存保留策略</Button></Card></div>}
+    {tab==='audit'&&<RecordsTable title="管理审计" columns={[{title:'时间',dataIndex:'created_at',render:humanTime},{title:'操作',dataIndex:'action'},{title:'对象',dataIndex:'subject'},{title:'详情',dataIndex:'detail'}]} records={data.audit} empty="暂无审计记录"/>}
+  </>;
+}
+function NumberField({id,label,value,min,max}) { return <label className="number-field">{label}<Input key={`${id}-${value}`} id={id} type="number" defaultValue={value} min={min} max={max}/></label>; }
+
+function AgentsPage({api}) {
+  const [keys,setKeys]=useState([]);const [proxy,setProxy]=useState({enabled:false,url:'https://proxy.9610000.xyz'});const [name,setName]=useState('');const [scope,setScope]=useState('single');const [autoUpdate,setAutoUpdate]=useState(false);const [created,setCreated]=useState(null);const [saving,setSaving]=useState(false);const origin=window.location.origin;
+  const load=useCallback(async()=>{const [k,p]=await Promise.all([api('/api/admin/probe-keys'),api('/api/admin/agnet-proxy')]);setKeys(k.keys||[]);setProxy(p);},[api]);useEffect(()=>{void load().catch((e)=>Toast.error(errorText(e)));},[load]);
+  async function mutate(run){setSaving(true);try{await run();await load();}catch(e){Toast.error(errorText(e));}finally{setSaving(false);}}
+  async function create(){if(!name.trim()){Toast.warning('请输入密钥名称');return;}await mutate(async()=>{const r=await api('/api/admin/probe-keys',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,scope,server_url:origin,auto_update:autoUpdate})});setCreated({id:r.id,name,token:r.token});setName('');});}
+  const command=(token)=>`Invoke-RestMethod -Uri '${origin}/api/probe/install/windows/${token}?server_url=${encodeURIComponent(origin)}' | Invoke-Expression`;
+  async function show(id){try{setCreated(await api(`/api/admin/probe-keys/${id}`));}catch(e){Toast.error(errorText(e));}}
+  const columns=[{title:'名称',dataIndex:'name'},{title:'用途',dataIndex:'scope',render:(v)=>v==='shared'?'通用密钥':'单台设备'},{title:'设备数',dataIndex:'device_count'},{title:'自动更新',dataIndex:'auto_update',render:(v,r)=><Switch checked={v} onChange={(checked)=>mutate(()=>api(`/api/admin/probe-keys/${r.id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_update:checked})}))}/>},{title:'创建时间',dataIndex:'created_at',render:humanTime},{title:'操作',render:(_,r)=><Space><Button size="small" onClick={()=>show(r.id)}>安装命令</Button><Button size="small" type="danger" onClick={()=>Modal.confirm({title:'撤销 agnet 密钥',content:`确定撤销“${r.name}”吗？已安装的该密钥探针将无法继续上报。`,onOk:()=>mutate(()=>api(`/api/admin/probe-keys/${r.id}`,{method:'DELETE'}))})}>撤销</Button></Space>}];
+  return <><div className="page-heading"><div><Text className="overline">AGENT CONTROL</Text><Title heading={2}>节点管理</Title><Text type="tertiary">管理 agnet 安装密钥、自动更新策略和 GitHub 下载代理。</Text></div><Tag color="blue">{keys.length} 个密钥</Tag></div>
+    <div className="ops-two-col"><Card className="inner-card" bordered><Title heading={5}>下载设置</Title><Checkbox checked={proxy.enabled} onChange={(v)=>setProxy((p)=>({...p,enabled:v}))}>启用 GitHub 加速站</Checkbox><Input value={proxy.url} onChange={(v)=>setProxy((p)=>({...p,url:v}))} placeholder="https://proxy.example.com"/><Button loading={saving} onClick={()=>mutate(()=>api('/api/admin/agnet-proxy',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(proxy)}))}>保存下载设置</Button></Card>
+    <Card className="inner-card" bordered><Title heading={5}>生成安装密钥</Title><Input value={name} onChange={setName} placeholder="密钥名称"/><Select value={scope} onChange={setScope} optionList={[{value:'single',label:'单台设备'},{value:'shared',label:'通用密钥（批量装机）'}]}/><Checkbox checked={autoUpdate} onChange={setAutoUpdate}>自动更新 agnet</Checkbox><Button theme="solid" type="primary" loading={saving} onClick={create}>生成密钥和安装命令</Button></Card></div>
+    {created?.token&&<Card className="inner-card secret-card" bordered><div className="card-toolbar"><div><Title heading={5}>安装命令 · {created.name}</Title><Text type="tertiary">请妥善保管密钥，命令仅包含 Windows 管理员 PowerShell。</Text></div><Button onClick={()=>setCreated(null)}>关闭</Button></div><pre>{command(created.token)}</pre><Space><Button theme="solid" type="primary" onClick={()=>navigator.clipboard.writeText(command(created.token)).then(()=>Toast.success('已复制命令')).catch(()=>Toast.error('复制失败'))}>复制安装命令</Button><Button onClick={()=>navigator.clipboard.writeText(created.token).then(()=>Toast.success('已复制密钥'))}>复制密钥</Button></Space></Card>}
+    <RecordsTable title="已创建的密钥" columns={columns} records={keys} empty="尚未创建密钥"/>
+  </>;
+}
+
+function IdentityPage({api,devices,refresh}) {
+  const [candidates,setCandidates]=useState([]);const [distinct,setDistinct]=useState([]);const [merges,setMerges]=useState([]);const [loading,setLoading]=useState(false);const [mergeTargets,setMergeTargets]=useState({});const names=new Map(devices.map((d)=>[d.client_id,d.note||d.hostname||d.client_id]));
+  const load=useCallback(async()=>{setLoading(true);try{const [a,b,c]=await Promise.all([api('/api/admin/identity/candidates'),api('/api/admin/identity/distinct'),api('/api/admin/identity/merges')]);setCandidates(a.candidates||[]);setDistinct(b.decisions||[]);setMerges(c.merges||[]);}catch(e){Toast.error(errorText(e));}finally{setLoading(false);}},[api]);useEffect(()=>{void load();},[load]);
+  async function decide(path,body){try{await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});Toast.success('身份记录已更新');await Promise.all([load(),refresh()]);}catch(e){Toast.error(errorText(e));}}
+  const cols=[{title:'设备 A',dataIndex:'left_id',render:(v)=><span>{names.get(v)||v}<small className="table-id">{v}</small></span>},{title:'设备 B',dataIndex:'right_id',render:(v)=><span>{names.get(v)||v}<small className="table-id">{v}</small></span>},{title:'匹配依据',dataIndex:'matched',render:(v)=>(v||[]).map((x)=><Tag key={x}>{x}</Tag>)},{title:'冲突',dataIndex:'conflicts',render:(v)=>(v||[]).map((x)=><Tag color="orange" key={x}>{x}</Tag>)},{title:'处理',render:(_,r)=><Space><Button size="small" onClick={()=>decide('/api/admin/identity/distinct',{left_id:r.left_id,right_id:r.right_id})}>判为不同</Button><Select className="merge-target" value={mergeTargets[r.left_id]||r.right_id} onChange={(v)=>setMergeTargets((old)=>({...old,[r.left_id]:v}))} optionList={[{value:r.left_id,label:`保留 ${names.get(r.left_id)||r.left_id}`},{value:r.right_id,label:`保留 ${names.get(r.right_id)||r.right_id}`}]} /><Button size="small" theme="solid" type="primary" onClick={()=>{const target_id=mergeTargets[r.left_id]||r.right_id;const source_id=target_id===r.left_id?r.right_id:r.left_id;Modal.confirm({title:'合并设备历史',content:`将“${names.get(source_id)||source_id}”的快照和历史并入“${names.get(target_id)||target_id}”，此操作可撤销。`,onOk:()=>decide('/api/admin/identity/merges',{source_id,target_id})});}}>合并</Button></Space>}];
+  return <><div className="page-heading"><div><Text className="overline">DEVICE IDENTITY</Text><Title heading={2}>身份整理</Title><Text type="tertiary">复核疑似重复设备；可以合并，也可判定为独立设备。</Text></div><Button icon={<IconRefresh/>} onClick={load} loading={loading}>重新扫描</Button></div><RecordsTable title={`疑似重复 · ${candidates.length} 组`} columns={cols} records={candidates.map((v,i)=>({...v,id:`${v.left_id}-${v.right_id}-${i}`}))} empty="没有待复核的设备对"/>
+    <div className="ops-two-col"><RecordsTable title="判定为不同设备" columns={[{title:'设备 A',dataIndex:'left_name',render:(v,r)=>v||names.get(r.left_id)||r.left_id},{title:'设备 B',dataIndex:'right_name',render:(v,r)=>v||names.get(r.right_id)||r.right_id},{title:'时间',dataIndex:'created_at',render:humanTime},{title:'操作',render:(_,r)=><Button size="small" onClick={async()=>{try{await api(`/api/admin/identity/distinct/${r.id}`,{method:'DELETE'});await load();}catch(e){Toast.error(errorText(e));}}}>撤销</Button>}]} records={distinct} empty="暂无独立设备判定"/><RecordsTable title="已合并设备" columns={[{title:'来源设备',dataIndex:'source_name',render:(v,r)=>v||r.source_id},{title:'目标设备',dataIndex:'target_name',render:(v,r)=>v||r.target_id},{title:'时间',dataIndex:'created_at',render:humanTime},{title:'操作',render:(_,r)=><Button size="small" onClick={async()=>{try{await api(`/api/admin/identity/merges/${r.id}/undo`,{method:'POST'});await Promise.all([load(),refresh()]);}catch(e){Toast.error(errorText(e));}}}>撤销合并</Button>}]} records={merges} empty="暂无合并记录"/></div>
+  </>;
+}
+
+function TelemetryView({ samples }) {
+  const latest = samples.at(-1)?.payload;
+  const rows = latest ? [
+    { name: 'CPU 使用率', value: formatPercent(latest.cpu?.usage_percent) }, { name: '内存使用率', value: formatPercent(latest.memory?.usage_percent) },
+    ...((latest.gpus || []).map((gpu, index) => ({ name: `显卡 ${index + 1}`, value: `${formatPercent(gpu.usage_percent)}${gpu.temperature_celsius == null ? '' : ` · ${gpu.temperature_celsius}°C`}` }))),
+    ...((latest.disks || []).map((disk) => ({ name: `磁盘 ${disk.mount}`, value: `${formatPercent(disk.usage_percent)} · 剩余 ${formatBytes(disk.free_bytes)}` }))),
+    { name: 'Wi-Fi', value: latest.wifi?.ssid || '未连接' }, { name: '电池', value: latest.battery?.charge_percent == null ? '未检测到' : `${formatPercent(latest.battery.charge_percent)} · ${latest.battery.state || '—'}` },
+  ] : [];
+  const points=(field)=>thinPoints(samples.map((row)=>({time:row.received_at,value:field(row.payload)})).filter((v)=>v.value!=null));
+  return <>{latest ? <div className="stat-grid telemetry-grid">{rows.map((row) => <Stat key={row.name} label={row.name} value={row.value} />)}</div> : <Empty title="暂无实时状态" description="设备上报遥测后会在这里显示。" />}<LineChart title="CPU 与内存使用率" series={[{name:'CPU',color:'#6bbcff',values:points((p)=>p.cpu?.usage_percent)},{name:'内存',color:'#a78bfa',values:points((p)=>p.memory?.usage_percent)}]} unit="%" max={100} empty="暂无使用率历史" /><RecordsTable title={`遥测历史 · ${samples.length} 个采样`} columns={[{ title: '采样时间', dataIndex: 'received_at', render: humanTime }, { title: 'CPU', render: (_, row) => formatPercent(row.payload.cpu?.usage_percent) }, { title: '内存', render: (_, row) => formatPercent(row.payload.memory?.usage_percent) }, { title: 'Wi-Fi', render: (_, row) => row.payload.wifi?.ssid || '—' }]} records={samples.slice().reverse()} empty="暂无遥测数据" /></>;
+}
+function formatBytes(value = 0) { const units = ['B', 'KB', 'MB', 'GB', 'TB']; let n = Number(value) || 0; let i = 0; while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; } return `${n.toFixed(i ? 1 : 0)} ${units[i]}`; }
+function NetworkView({ data, period, setPeriod }) {
+  const options = [{ value: 'day', label: '天' }, { value: 'week', label: '周' }, { value: 'month', label: '月' }];
+  const ticks = data?.ticks || [];
+  const pings = data?.pings || [];
+  const targets = ['server', 'gateway', 'internet'];
+  const traffic = (data?.samples || []).map((sample) => ({ time: sample.observed_at, receive: Math.max(0, Number(sample.received_bytes || 0)), send: Math.max(0, Number(sample.sent_bytes || 0)) }));
+  const wifi = data?.wifi || [];
+  const pingLines = targets.map((target) => ({ name: ({ server: '服务器', gateway: '默认网关', internet: 'news.qq.com' })[target], values: thinPoints(pings.filter((item) => item.target === target).map((item) => ({ time: item.observed_at, value: item.success ? 100 : 0 }))), color: ({ server: '#6bbcff', gateway: '#51d0a3', internet: '#ffb86b' })[target] }));
+  const latencyLines = targets.map((target) => ({ name: ({ server: '服务器', gateway: '默认网关', internet: 'news.qq.com' })[target], values: thinPoints(pings.filter((item) => item.target === target && item.success && item.latency_ms != null).map((item) => ({ time: item.observed_at, value: item.latency_ms }))), color: ({ server: '#6bbcff', gateway: '#51d0a3', internet: '#ffb86b' })[target] }));
+  const wifiRateLines = [{ name:'接收',color:'#6bbcff',values:thinPoints(wifi.filter((v)=>v.receive_mbps!=null).map((v)=>({time:v.observed_at,value:v.receive_mbps}))) },{name:'发送',color:'#ffb86b',values:thinPoints(wifi.filter((v)=>v.transmit_mbps!=null).map((v)=>({time:v.observed_at,value:v.transmit_mbps}))) }];
+  const trafficLines = [{name:'下载',color:'#6bbcff',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.receive/(1024*1024)})))},{name:'上传',color:'#a78bfa',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.send/(1024*1024)})))}];
+  const onlinePoints = ticks.map((time)=>({time,value:(data?.samples||[]).some((sample)=>Math.abs(Date.parse(time)-Date.parse(sample.observed_at))<=120000)?100:0}));
+  const totalReceived=traffic.reduce((sum,v)=>sum+v.receive,0); const totalSent=traffic.reduce((sum,v)=>sum+v.send,0); const currentWifi=wifi.at(-1);
+  return <><div className="card-toolbar"><Space><Text strong>历史网络统计</Text><Text type="tertiary">{data?.started_at ? `开始采集 ${humanTime(data.started_at)}` : '暂无起始采样'}</Text></Space><Select value={period} onChange={setPeriod} optionList={options} /></div>
+    <div className="network-summary-grid"><Stat label="在线率" value={data?.total_ticks ? `${(data.online_ticks * 100 / data.total_ticks).toFixed(1)}%` : '—'} /><Stat label="下载流量" value={formatBytes(totalReceived)} tone="blue" /><Stat label="上传流量" value={formatBytes(totalSent)} tone="green" /><Stat label="当前 Wi-Fi" value={currentWifi?.ssid || '未连接'} tone="orange" /></div>
+    <LineChart title="设备在线率" points={thinPoints(onlinePoints)} unit="%" color="#51d0a3" max={100} empty="当前时段没有在线监测记录" />
+    <LineChart title="每个采样间隔的流量" series={trafficLines} unit=" MB" empty="当前时段暂无网络流量采样" />
+    <LineChart title="Wi-Fi 信号强度" points={thinPoints(wifi.filter((v) => v.signal_percent != null).map((v) => ({ time: v.observed_at, value: v.signal_percent })))} unit="%" color="#51d0a3" max={100} empty="当前时段暂无 Wi-Fi 历史数据" />
+    <LineChart title="Wi-Fi 链路速率" series={wifiRateLines} unit=" Mbps" empty="当前时段暂无 Wi-Fi 速率数据" />
+    <LineChart title="客户端 Ping 连通率" series={pingLines} unit="%" max={100} empty="当前时段暂无 Ping 数据" />
+    <LineChart title="客户端 Ping 延迟" series={latencyLines} unit=" ms" empty="当前时段暂无 Ping 延迟数据" />
+    <RecordsTable title="Wi-Fi 历史" columns={[{ title: '时间', dataIndex: 'observed_at', render: humanTime }, { title: 'SSID', dataIndex: 'ssid', render: (v) => v || '—' }, { title: '信号', dataIndex: 'signal_percent', render: (v) => v == null ? '—' : `${v}%` }, { title: '信道', dataIndex: 'channel' }, { title: '频率', dataIndex: 'frequency_mhz', render: (v) => v ? `${v} MHz` : '—' }, { title: '收 / 发速率', render: (_, row) => `${row.receive_mbps ?? '—'} / ${row.transmit_mbps ?? '—'} Mbps` }]} records={wifi.slice(-300).reverse()} empty="暂无 Wi-Fi 历史" />
+    <RecordsTable title="Ping 历史" columns={[{ title: '时间', dataIndex: 'observed_at', render: humanTime }, { title: '目标', dataIndex: 'target' }, { title: '地址', dataIndex: 'address' }, { title: '结果', dataIndex: 'success', render: (v) => <Tag color={v ? 'green' : 'red'}>{v ? '成功' : '失败'}</Tag> }, { title: '延迟', dataIndex: 'latency_ms', render: (v) => v == null ? '—' : `${v.toFixed(1)} ms` }]} records={pings.slice(-500).reverse()} empty="暂无连通性历史" />
+  </>;
+}
+function thinPoints(points, limit=280) { if(points.length<=limit)return points; const stride=Math.ceil(points.length/limit); const reduced=points.filter((_,i)=>i%stride===0); if(reduced.at(-1)!==points.at(-1))reduced.push(points.at(-1)); return reduced; }
+function LineChart({ title, points = [], series, unit = '', color = '#6bbcff', max, empty }) {
+  const list = series?.length ? series : [{ name: title, values: points, color }];
+  const merged = list.flatMap((item) => item.values || []).filter((v) => Number.isFinite(Number(v.value)));
+  if (!merged.length) return <Card className="inner-card chart-card" bordered><Title heading={5}>{title}</Title><Empty title={empty || '暂无数据'} /></Card>;
+  const cap = max || Math.max(1, ...merged.map((v) => Number(v.value)));
+  const w = 800; const h = 190; const pad = 28;
+  return <Card className="inner-card chart-card" bordered><div className="chart-heading"><Title heading={5}>{title}</Title><Space wrap>{list.map((line) => <span className="chart-legend" key={line.name}><i style={{ background: line.color }} />{line.name}</span>)}</Space></div>
+    <svg className="line-chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={title}>
+      {[0, .25, .5, .75, 1].map((t) => <g key={t}><line x1={pad} x2={w - pad} y1={pad + (h - pad * 2) * t} y2={pad + (h - pad * 2) * t} /><text x="0" y={pad + (h - pad * 2) * t + 4}>{`${Math.round(cap * (1 - t))}${unit}`}</text></g>)}
+      {list.map((line) => { const values = line.values || []; const coords = values.map((point, i) => `${pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))},${h - pad - (h - pad * 2) * Math.max(0, Math.min(1, Number(point.value) / cap))}`).join(' '); return <g key={line.name}><polyline points={coords} fill="none" stroke={line.color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />{values.map((point, i) => <circle key={`${point.time}-${i}`} cx={pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))} cy={h - pad - (h - pad * 2) * Math.max(0, Math.min(1, Number(point.value) / cap))} r="3.5" fill={line.color}><title>{`${humanTime(point.time)} · ${point.value}${unit}`}</title></circle>)}</g>; })}
+    </svg><Text type="tertiary" size="small">采样 {merged.length} 次 · 缺失数据保留为空档</Text>
+  </Card>;
+}
+
+function Stat({ label, value, icon, tone = 'blue' }) { return <Card className={`stat-card ${tone}`} bordered><div className="stat-icon">{icon}</div><Text type="tertiary">{label}</Text><Title heading={3}>{value}</Title></Card>; }
+
+function RecordsPage({ api, onRefresh, onOpenDevice, title, description, records, kindFilter, setKindFilter, empty }) {
+  const filtered = records.filter((row) => kindFilter === 'all' || String(row.kind || '').includes(kindFilter));
+  const columns = [
+    { title: '类型', dataIndex: 'kind', render: (value) => <Tag color={String(value).includes('offline') || String(value).includes('disk') ? 'orange' : 'blue'}>{String(value || '事件').replaceAll('_', ' ')}</Tag> },
+    { title: '设备', dataIndex: 'name', render: (value) => <b>{value || '—'}</b> },
+    { title: '详情', dataIndex: 'message', render: (value, row) => value || row.description || '终端状态变化' },
+    { title: '时间', dataIndex: 'occurred_at', render: (value, row) => humanTime(value || row.updated_at) },
+    ...(title === '当前告警' ? [{ title: '操作', render: (_, row) => <Button size="small" onClick={async (event) => { event.stopPropagation?.(); try { await api(`/api/admin/alerts/${encodeURIComponent(row.client_id)}/${encodeURIComponent(row.kind)}/ack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: '' }) }); Toast.success('告警已确认'); await onRefresh(); } catch (error) { Toast.error(errorText(error)); } }}>确认</Button> }] : []),
+    ...(onOpenDevice ? [{ title:'设备',render:(_,row)=><Button size="small" theme="borderless" disabled={!row.client_id} onClick={()=>onOpenDevice(row.client_id)}>查看设备</Button> }] : []),
+  ];
+  return <><div className="page-heading"><div><Text className="overline">MONITORING</Text><Title heading={2}>{title}</Title><Text type="tertiary">{description}</Text></div></div>
+    <Card className="data-card" bordered><div className="card-toolbar"><Title heading={5}>{title} <Text type="tertiary">{records.length}</Text></Title><Select value={kindFilter} onChange={setKindFilter} optionList={[{ label: '全部类型', value: 'all' }, { label: 'offline', value: 'offline' }, { label: 'disk', value: 'disk' }, { label: 'ping', value: 'ping' }, { label: 'online', value: 'online' }]} /></div>
+      <Table columns={columns} dataSource={filtered} rowKey={(row, index) => `${row.client_id || ''}-${row.kind || ''}-${row.occurred_at || row.updated_at || index}`} pagination={{ pageSize: 15, showTotal: true }} empty={<Empty title={empty} />} />
+    </Card></>;
+}
+
+createRoot(document.getElementById('root')).render(<AppErrorBoundary><App /></AppErrorBoundary>);
