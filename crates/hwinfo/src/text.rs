@@ -174,9 +174,7 @@ pub fn to_text(info: &HardwareInfo) -> String {
         );
         // 第二行:身份与面板参数(EDID)
         let mut details: Vec<String> = Vec::new();
-        if let Some(pnp) = &d.pnp_id {
-            details.push(format!("PnP {pnp}"));
-        } else if let Some(code) = &d.manufacturer {
+        if let Some(code) = &d.manufacturer {
             details.push(format!("厂商 {code}"));
         }
         if let Some(serial) = &d.serial {

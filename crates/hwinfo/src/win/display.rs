@@ -77,10 +77,33 @@ fn read_wmi() -> SectionResult<Vec<DisplayReading>> {
                 parse::clean(text.trim_matches('\0'))
             })
         };
-        let name = decode(monitor.user_friendly_name);
-        let manufacturer = decode(monitor.manufacturer_name);
-        let product_code = decode(monitor.product_code_id);
-        let serial = decode(monitor.serial_number_id).and_then(|value| parse::clean_serial(&value));
+        let wmi_name = decode(monitor.user_friendly_name);
+        let wmi_manufacturer = decode(monitor.manufacturer_name);
+        let wmi_product_code = decode(monitor.product_code_id);
+        let wmi_serial =
+            decode(monitor.serial_number_id).and_then(|value| parse::clean_serial(&value));
+        let edid = monitor
+            .instance_name
+            .as_deref()
+            .and_then(parse::monitor_registry_path_from_instance)
+            .and_then(|path| util::reg_binary(&path, "EDID"))
+            .and_then(|bytes| parse::parse_edid(&bytes));
+        let name = edid
+            .as_ref()
+            .and_then(|info| info.name.clone())
+            .or(wmi_name);
+        let manufacturer = edid
+            .as_ref()
+            .and_then(|info| info.manufacturer.clone())
+            .or(wmi_manufacturer);
+        let product_code = edid
+            .as_ref()
+            .and_then(|info| info.product_code.clone())
+            .or(wmi_product_code);
+        let serial = edid
+            .as_ref()
+            .and_then(|info| info.serial.clone())
+            .or(wmi_serial);
         if name.is_none() && manufacturer.is_none() && serial.is_none() {
             continue;
         }
@@ -90,7 +113,19 @@ fn read_wmi() -> SectionResult<Vec<DisplayReading>> {
                 manufacturer,
                 serial: serial.clone(),
                 product_code,
-                pnp_id: monitor.instance_name,
+                pnp_id: edid
+                    .as_ref()
+                    .and_then(|info| info.pnp_id.clone())
+                    .or(monitor.instance_name),
+                manufactured: edid.as_ref().and_then(|info| info.manufactured.clone()),
+                diagonal_inch: edid.as_ref().and_then(|info| info.diagonal_inch),
+                edid_version: edid.as_ref().and_then(|info| info.edid_version.clone()),
+                width_mm: edid.as_ref().and_then(|info| info.size_mm.map(|(w, _)| w)),
+                height_mm: edid.as_ref().and_then(|info| info.size_mm.map(|(_, h)| h)),
+                native_width: edid.as_ref().and_then(|info| info.native.map(|(w, _)| w)),
+                native_height: edid.as_ref().and_then(|info| info.native.map(|(_, h)| h)),
+                input_type: edid.as_ref().and_then(|info| info.input_type.clone()),
+                gamma: edid.as_ref().and_then(|info| info.gamma),
                 ..Default::default()
             },
             serial,
@@ -125,52 +160,82 @@ fn read_attached() -> Vec<DisplayReading> {
             unsafe { EnumDisplaySettingsW(&device_name, ENUM_CURRENT_SETTINGS, &mut mode) }
                 .as_bool();
 
-        let mut monitor = DISPLAY_DEVICEW {
-            cb: size_of::<DISPLAY_DEVICEW>() as u32,
-            ..Default::default()
-        };
-        let has_monitor = unsafe {
-            EnumDisplayDevicesW(&device_name, 0, &mut monitor, EDD_GET_DEVICE_INTERFACE_NAME)
+        let mut child_index = 0;
+        let mut found_monitor = false;
+        loop {
+            let mut monitor = DISPLAY_DEVICEW {
+                cb: size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            if !unsafe {
+                EnumDisplayDevicesW(
+                    &device_name,
+                    child_index,
+                    &mut monitor,
+                    EDD_GET_DEVICE_INTERFACE_NAME,
+                )
+            }
+            .as_bool()
+            {
+                break;
+            }
+            child_index += 1;
+            if !monitor
+                .StateFlags
+                .contains(DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
+            {
+                continue;
+            }
+            found_monitor = true;
+            let edid = parse::monitor_registry_path(&util::wide(&monitor.DeviceID))
+                .and_then(|path| util::reg_binary(&path, "EDID"))
+                .and_then(|bytes| parse::parse_edid(&bytes));
+            let fallback_name = parse::clean(&util::wide(&monitor.DeviceString));
+            let serial = edid.as_ref().and_then(|info| info.serial.clone());
+            out.push(DisplayReading {
+                display: Display {
+                    name: edid
+                        .as_ref()
+                        .and_then(|info| info.name.clone())
+                        .or(fallback_name),
+                    manufacturer: edid.as_ref().and_then(|info| info.manufacturer.clone()),
+                    width: has_mode.then_some(mode.dmPelsWidth).filter(|&v| v > 0),
+                    height: has_mode.then_some(mode.dmPelsHeight).filter(|&v| v > 0),
+                    // 0 和 1 表示"硬件默认刷新率",不是真实值
+                    refresh_hz: has_mode
+                        .then_some(mode.dmDisplayFrequency)
+                        .filter(|&v| v > 1),
+                    diagonal_inch: edid.as_ref().and_then(|info| info.diagonal_inch),
+                    primary: adapter.StateFlags.contains(DISPLAY_DEVICE_PRIMARY_DEVICE),
+                    manufactured: edid.as_ref().and_then(|info| info.manufactured.clone()),
+                    serial: serial.clone(),
+                    product_code: edid.as_ref().and_then(|info| info.product_code.clone()),
+                    pnp_id: edid.as_ref().and_then(|info| info.pnp_id.clone()),
+                    edid_version: edid.as_ref().and_then(|info| info.edid_version.clone()),
+                    width_mm: edid.as_ref().and_then(|info| info.size_mm.map(|(w, _)| w)),
+                    height_mm: edid.as_ref().and_then(|info| info.size_mm.map(|(_, h)| h)),
+                    native_width: edid.as_ref().and_then(|info| info.native.map(|(w, _)| w)),
+                    native_height: edid.as_ref().and_then(|info| info.native.map(|(_, h)| h)),
+                    input_type: edid.as_ref().and_then(|info| info.input_type.clone()),
+                    gamma: edid.as_ref().and_then(|info| info.gamma),
+                },
+                serial,
+            });
         }
-        .as_bool();
-
-        let edid = has_monitor
-            .then(|| parse::monitor_registry_path(&util::wide(&monitor.DeviceID)))
-            .flatten()
-            .and_then(|path| util::reg_binary(&path, "EDID"))
-            .and_then(|bytes| parse::parse_edid(&bytes));
-
-        let fallback_name = has_monitor
-            .then(|| parse::clean(&util::wide(&monitor.DeviceString)))
-            .flatten();
-
-        let serial = edid.as_ref().and_then(|e| e.serial.clone());
-        out.push(DisplayReading {
-            display: Display {
-                name: edid.as_ref().and_then(|e| e.name.clone()).or(fallback_name),
-                manufacturer: edid.as_ref().and_then(|e| e.manufacturer.clone()),
-                width: has_mode.then_some(mode.dmPelsWidth).filter(|&v| v > 0),
-                height: has_mode.then_some(mode.dmPelsHeight).filter(|&v| v > 0),
-                // 0 和 1 表示"硬件默认刷新率",不是真实值
-                refresh_hz: has_mode
-                    .then_some(mode.dmDisplayFrequency)
-                    .filter(|&v| v > 1),
-                diagonal_inch: edid.as_ref().and_then(|e| e.diagonal_inch),
-                primary: adapter.StateFlags.contains(DISPLAY_DEVICE_PRIMARY_DEVICE),
-                manufactured: edid.as_ref().and_then(|e| e.manufactured.clone()),
-                serial: serial.clone(),
-                product_code: edid.as_ref().and_then(|e| e.product_code.clone()),
-                pnp_id: edid.as_ref().and_then(|e| e.pnp_id.clone()),
-                edid_version: edid.as_ref().and_then(|e| e.edid_version.clone()),
-                width_mm: edid.as_ref().and_then(|e| e.size_mm.map(|(w, _)| w)),
-                height_mm: edid.as_ref().and_then(|e| e.size_mm.map(|(_, h)| h)),
-                native_width: edid.as_ref().and_then(|e| e.native.map(|(w, _)| w)),
-                native_height: edid.as_ref().and_then(|e| e.native.map(|(_, h)| h)),
-                input_type: edid.as_ref().and_then(|e| e.input_type.clone()),
-                gamma: edid.as_ref().and_then(|e| e.gamma),
-            },
-            serial,
-        });
+        if !found_monitor {
+            out.push(DisplayReading {
+                display: Display {
+                    width: has_mode.then_some(mode.dmPelsWidth).filter(|&v| v > 0),
+                    height: has_mode.then_some(mode.dmPelsHeight).filter(|&v| v > 0),
+                    refresh_hz: has_mode
+                        .then_some(mode.dmDisplayFrequency)
+                        .filter(|&v| v > 1),
+                    primary: adapter.StateFlags.contains(DISPLAY_DEVICE_PRIMARY_DEVICE),
+                    ..Default::default()
+                },
+                serial: None,
+            });
+        }
     }
     // 主显示器排第一
     out.sort_by_key(|d| !d.display.primary);

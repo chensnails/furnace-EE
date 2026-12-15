@@ -289,7 +289,7 @@ export function buildSections(info: HardwareInfo): Section[] {
         badge: d.primary ? "主显示器" : undefined,
         rows: [
           row("显示器", d.name),
-          row("PnP 标识", d.pnp_id ?? d.manufacturer),
+          row("厂商", d.manufacturer),
           row("序列号", d.serial),
           row("生产日期", d.manufactured),
           row("分辨率", d.width && d.height ? `${d.width} × ${d.height}` : null),

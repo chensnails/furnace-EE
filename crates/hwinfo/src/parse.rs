@@ -804,6 +804,26 @@ pub fn monitor_registry_path(interface_path: &str) -> Option<String> {
     ))
 }
 
+/// WMI `WmiMonitorID.InstanceName` 使用 `DISPLAY\\型号\\实例_0` 格式，
+/// 对应注册表 Enum\DISPLAY 下的型号与实例键。
+pub fn monitor_registry_path_from_instance(instance_name: &str) -> Option<String> {
+    let mut parts = instance_name
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty());
+    if !parts.next()?.eq_ignore_ascii_case("DISPLAY") {
+        return None;
+    }
+    let model = parts.next()?;
+    let instance = parts.next()?;
+    let instance = instance.strip_suffix("_0").unwrap_or(instance);
+    if model.is_empty() || instance.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\{model}\\{instance}\\Device Parameters"
+    ))
+}
+
 /// 设备是不是实体硬件:看 PnP 设备路径的总线前缀。`ROOT\`(软件虚拟的)、`BTH\`(蓝牙个人局域网)、
 /// `SWD\` 等都不算;PCI、USB、HD Audio 总线上的才算。
 pub fn is_physical_device(pnp_id: &str) -> bool {

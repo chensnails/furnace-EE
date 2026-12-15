@@ -474,7 +474,7 @@ function HardwareView({ hardware }) {
     id:index,
     name:item.name||`显示器 ${index+1}`,
     primary:item.primary,
-    pnp:item.pnp_id||item.manufacturer||'—',
+    manufacturer:item.manufacturer||'—',
     serial:item.serial||'—',
     made:item.manufactured||'—',
     panel:[item.diagonal_inch&&`${item.diagonal_inch} 英寸`,item.width_mm&&item.height_mm&&`${item.width_mm} × ${item.height_mm} mm`].filter(Boolean).join(' · ')||'—',
@@ -492,7 +492,7 @@ function HardwareView({ hardware }) {
     <RecordsTable title={`显卡 · ${gpuRows.length} 块`} columns={[{title:'名称',dataIndex:'name'},{title:'厂商',dataIndex:'vendor'},{title:'显存',dataIndex:'vram'},{title:'驱动',dataIndex:'driver'}]} records={gpuRows} empty="未采集到显卡信息" />
     <RecordsTable title={`显示器 · ${displayRows.length} 台`} columns={[
       {title:'显示器',dataIndex:'name',render:(value,row)=><span>{value}{row.primary&&<Tag color="blue" size="small" style={{marginLeft:6}}>主屏</Tag>}</span>},
-      {title:'PnP 标识',dataIndex:'pnp'},
+      {title:'厂商',dataIndex:'manufacturer'},
       {title:'序列号',dataIndex:'serial'},
       {title:'生产日期',dataIndex:'made'},
       {title:'面板尺寸',dataIndex:'panel'},
