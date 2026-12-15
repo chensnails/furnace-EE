@@ -550,14 +550,21 @@ function RecordsTable({ title, columns, records, empty }) {
 function OperationsPage({ api, devices }) {
   const [tab,setTab]=useState('tasks');
   const [data,setData]=useState({groups:[],tags:[],tasks:[],software:[],baselines:[],audit:[],retention:{},rules:{},summary:{}});
-  const [selected,setSelected]=useState([]); const [values,setValues]=useState({group:'',tag:'',device:'',tagDevice:'',baseline:'',program:'',version:'',mode:'required'}); const [saving,setSaving]=useState(false);
+  const [selected,setSelected]=useState([]); const [values,setValues]=useState({group:'',tag:'',device:'',tagDevice:'',baseline:'',program:'',version:'',mode:'required'}); const [saving,setSaving]=useState(false); const [pendingDelete,setPendingDelete]=useState(null);
   const val=(key,value)=>setValues((old)=>({...old,[key]:value}));
   const load=useCallback(async()=>{const [summary,groups,tags,tasks,software,baselines,retention,rules,audit]=await Promise.all([api('/api/admin/operations/summary'),api('/api/admin/groups'),api('/api/admin/tags'),api('/api/admin/tasks'),api('/api/software'),api('/api/admin/software-baselines'),api('/api/admin/retention'),api('/api/admin/alert-rules'),api('/api/admin/audit')]);setData({summary,groups:groups.groups||[],tags:tags.tags||[],tasks:tasks.tasks||[],software:software.items||[],baselines:baselines.items||[],retention,rules,audit:audit.entries||[]});},[api]);
   useEffect(()=>{void load().catch((e)=>Toast.error(errorText(e)));},[load]);
   async function mutate(path,method='POST',body){setSaving(true);try{await api(path,{method,...(body===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});await load();Toast.success('已保存');}catch(e){Toast.error(errorText(e));}finally{setSaving(false);}}
   async function deleteEntity(kind,item){
-    const label=kind==='group'?'分组':'标签';
-    Modal.confirm({title:`删除${label}`,content:`确定删除“${item.name}”吗？设备本身不会被删除。`,okText:'删除',cancelText:'取消',okButtonProps:{type:'danger',theme:'solid'},onOk:async()=>{setSaving(true);try{await api(`/api/admin/${kind==='group'?'groups':'tags'}/${item.id}`,{method:'DELETE'});await load();Toast.success(`${label}已删除`);}catch(error){Toast.error(errorText(error));throw error;}finally{setSaving(false);}}});
+    setPendingDelete({kind,item});
+  }
+  async function confirmDelete(){
+    if(!pendingDelete)return;
+    const {kind,item}=pendingDelete; const label=kind==='group'?'分组':'标签';
+    setSaving(true);
+    try{await api(`/api/admin/${kind==='group'?'groups':'tags'}/${item.id}`,{method:'DELETE'});setPendingDelete(null);await load();Toast.success(`${label}已删除`);}
+    catch(error){Toast.error(errorText(error));}
+    finally{setSaving(false);}
   }
   async function saveNumbers(path,ids,keys){const body=Object.fromEntries(keys.map((key,i)=>[key,Number(document.getElementById(ids[i])?.value)]));await mutate(path,'PUT',body);}
   // 审计记录只存编号或枚举值，展示时翻译成设备名/任务类型，避免出现裸 UUID。
@@ -570,6 +577,18 @@ function OperationsPage({ api, devices }) {
   const tabs=[['tasks','批量任务'],['groups','分组与标签'],['software','软件基线'],['settings','策略设置'],['audit','操作审计']]; const probes=devices.filter((d)=>d.client_kind==='probe');
   return <><div className="page-heading"><div><Text className="overline">OPERATIONS</Text><Title heading={2}>运维工作台</Title><Text type="tertiary">批量执行 agnet 任务，维护分组、标签、软件基线和服务策略。</Text></div><Tag color="blue">健康分 {data.summary.health_score??'—'}</Tag></div>
     <Tabs className="ops-tabs" type="line" size="small" activeKey={tab} onChange={setTab} tabList={tabs.map(([key,label])=>({itemKey:key,tab:label}))} />
+    <Modal
+      title={`删除${pendingDelete?.kind==='group'?'分组':'标签'}`}
+      visible={Boolean(pendingDelete)}
+      onOk={confirmDelete}
+      onCancel={()=>!saving&&setPendingDelete(null)}
+      okText="删除"
+      cancelText="取消"
+      confirmLoading={saving}
+      okButtonProps={{type:'danger',theme:'solid'}}
+    >
+      确定删除“{pendingDelete?.item.name}”吗？设备本身不会被删除。
+    </Modal>
     {tab==='tasks'&&<><Card className="inner-card" bordered><Title heading={5}>创建批量任务</Title><Text type="tertiary">选择目标 agnet，再选择要执行的操作。任务在 agnet 下次轮询时执行。</Text><div className="picker-actions"><Text strong>已选 {selected.length} / {probes.length} 台探针</Text><Space><Button size="small" onClick={()=>setSelected(probes.map((d)=>d.client_id))}>全选</Button><Button size="small" onClick={()=>setSelected(probes.filter(isOnline).map((d)=>d.client_id))}>仅在线</Button><Button size="small" onClick={()=>setSelected([])}>清空</Button></Space></div>{probes.length?<div className="ops-device-grid">{probes.map((d)=><div className="ops-device-option" key={d.client_id}><Checkbox checked={selected.includes(d.client_id)} onChange={(checked)=>setSelected((old)=>checked?[...new Set([...old,d.client_id])]:old.filter((id)=>id!==d.client_id))}><span className="ops-device-name">{d.note||d.hostname||d.client_id}</span></Checkbox><Tag color={isOnline(d)?'green':'grey'}>{isOnline(d)?'在线':'离线'}</Tag></div>)}</div>:<Empty title="暂无可操作的 agnet" description="只有安装了 agnet 的设备会出现在批量任务中。"/>}<div className="task-actions">{[['collect','立即采集'],['network_test','网络检测'],['diagnostics','诊断信息'],['service_status','服务状态'],['update','检查更新'],['restart','重启服务']].map(([kind,label])=><Button key={kind} theme={kind==='collect'?'solid':'light'} type={kind==='collect'?'primary':'tertiary'} loading={saving} disabled={!selected.length} onClick={()=>mutate('/api/admin/tasks','POST',{kind,client_ids:selected})}>{label}</Button>)}</div></Card><RecordsTable title="最近任务" columns={[{title:'任务',render:(_,r)=>`#${r.id} · ${taskKindLabel(r.kind)}`},{title:'状态',dataIndex:'status',render:(v)=><Tag color={statusTone(v)}>{taskStatusLabel(v)}</Tag>},{title:'完成情况',render:(_,r)=>`${r.done||0} / ${r.targets||0}`},{title:'时间',dataIndex:'requested_at',render:humanTime},{title:'详情',dataIndex:'detail',render:(v)=>v||'—'}]} records={data.tasks} empty="暂无任务记录"/></>}
     {tab==='groups'&&<div className="ops-two-col"><Card className="inner-card" bordered><Title heading={5}>设备分组</Title><Text type="tertiary">按部门、地点或用途归类；设备中心可按分组筛选，便于批次巡检。</Text><div className="inline-create"><Input value={values.group} onChange={(v)=>val('group',v)} placeholder="输入分组名称"/><Button theme="solid" type="primary" loading={saving} onClick={()=>values.group.trim()&&mutate('/api/admin/groups','POST',{name:values.group})}>新建分组</Button></div><Select className="full-select" value={values.device} onChange={(v)=>val('device',v)} placeholder="选择待分配设备" optionList={devices.map((d)=>({value:d.client_id,label:d.note||d.hostname||d.client_id}))}/>{data.groups.map((g)=><div className="entity-row" key={g.id}><i style={{background:g.color}}/><b>{g.name}</b><Text type="tertiary">{g.device_count} 台</Text><Button size="small" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'POST',{client_id:values.device})}>加入</Button><Button size="small" type="tertiary" disabled={!values.device} onClick={()=>mutate(`/api/admin/groups/${g.id}/members`,'DELETE',{client_id:values.device})}>移除</Button><Button size="small" type="danger" onClick={(event)=>{event.stopPropagation();deleteEntity('group',g);}}>删除</Button></div>)}</Card>
       <Card className="inner-card" bordered><Title heading={5}>设备标签</Title><Text type="tertiary">标记负责人、用途或处理状态；标签可跨分组使用，也可在设备中心筛选。</Text><div className="inline-create"><Input value={values.tag} onChange={(v)=>val('tag',v)} placeholder="输入标签名称"/><Button theme="solid" type="primary" loading={saving} onClick={()=>values.tag.trim()&&mutate('/api/admin/tags','POST',{name:values.tag})}>新建标签</Button></div><Select className="full-select" value={values.tagDevice} onChange={(v)=>val('tagDevice',v)} placeholder="选择要添加标签的设备" optionList={devices.map((d)=>({value:d.client_id,label:d.note||d.hostname||d.client_id}))}/>{data.tags.map((t)=><div className="entity-row" key={t.id}><i style={{background:t.color}}/><b>{t.name}</b><Text type="tertiary">{t.device_count} 台</Text><Button size="small" disabled={!values.tagDevice} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'POST',{client_id:values.tagDevice})}>添加到所选设备</Button><Button size="small" type="tertiary" disabled={!values.tagDevice} onClick={()=>mutate(`/api/admin/tags/${t.id}/members`,'DELETE',{client_id:values.tagDevice})}>从所选设备移除</Button><Button size="small" type="danger" onClick={(event)=>{event.stopPropagation();deleteEntity('tag',t);}}>删除</Button></div>)}</Card></div>}
