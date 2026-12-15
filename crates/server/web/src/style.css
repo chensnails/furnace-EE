@@ -135,6 +135,11 @@ button,input,textarea,select{font:inherit}
 .semi-table-tbody .semi-table-row:hover{background:#253242!important}
 .semi-table-row-cell{padding-top:13px!important;padding-bottom:13px!important}
 .semi-table-pagination{gap:6px}
+.inner-card .semi-table-wrapper,.data-card .semi-table-wrapper{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+/* 资产、网络与审计表以横向滚动优先于单元格换行：行高稳定，长值由浏览器原生提示和滚动查看。 */
+.inner-card .semi-table-thead .semi-table-row-head-cell,.inner-card .semi-table-tbody .semi-table-row-cell,.data-card .semi-table-thead .semi-table-row-head-cell,.data-card .semi-table-tbody .semi-table-row-cell{white-space:nowrap;word-break:normal;overflow-wrap:normal}
+.inner-card .semi-table,.data-card .semi-table{min-width:max-content}
+.inner-card .semi-table-pagination,.data-card .semi-table-pagination{white-space:nowrap}
 .semi-empty{color:var(--app-text-3)}
 .semi-spin-wrapper{min-height:120px}
 .detail-card>.semi-card-body{padding:20px!important}
