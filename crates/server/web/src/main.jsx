@@ -5,7 +5,7 @@ import {
   Layout, Modal, Nav, RadioGroup, Select, SideSheet, Space, Spin, Switch, Table, Tabs, Tag, Toast, Typography,
 } from '@douyinfe/semi-ui';
 import {
-  IconAlertTriangle, IconBell, IconCloud, IconCommand, IconDesktop,
+  IconActivity, IconAlertTriangle, IconBell, IconCloud, IconCommand, IconDesktop,
   IconHistory, IconIdentity, IconRefresh, IconSearch, IconStar, IconStarStroked,
 } from '@douyinfe/semi-icons';
 import '@douyinfe/semi-ui/dist/css/semi.min.css';
@@ -189,7 +189,7 @@ function App() {
   return <ConfigProvider getPopupContainer={(trigger) => trigger?.parentElement || document.body}>
     <Layout className="shell">
       <Sider className="sider" style={{ width: 224, minWidth: 224, maxWidth: 224 }}>
-        <div className="brand"><div className="brand-icon">炉</div><div><b>炉大师</b><span>桌面运维中心</span></div></div>
+        <div className="brand"><div className="brand-icon"><IconActivity size="large" /></div><div><b>Furnace</b><span>桌面运维中心</span></div></div>
         <div className="sider-caption">控制台</div>
         <Nav className="main-nav" selectedKeys={[active]} items={menu} onSelect={({ itemKey }) => navigate(itemKey)} />
         <div className="sider-bottom"><Text type="tertiary">Furnace EE · 服务器</Text></div>
@@ -218,7 +218,7 @@ function App() {
 
 function Login({ onSubmit, error, busy }) {
   return <main className="login-page"><Card className="login-card" bordered>
-    <div className="login-brand"><div className="brand-icon">炉</div><div><b>炉大师</b><span>桌面运维中心</span></div></div>
+    <div className="login-brand"><div className="brand-icon"><IconActivity size="large" /></div><div><b>Furnace</b><span>桌面运维中心</span></div></div>
     <Text type="tertiary" className="overline">FURNACE OPERATIONS</Text>
     <Title heading={3}>登录控制台</Title>
     <Text type="tertiary">统一管理终端状态、告警和运维任务。</Text>
@@ -682,7 +682,15 @@ function NetworkView({ data, period, setPeriod, loading = false }) {
   const latencyLines = targets.map((target) => ({ name: ({ server: '服务器', gateway: '默认网关', internet: 'news.qq.com' })[target], values: thinPoints(pings.filter((item) => item.target === target && item.success && item.latency_ms != null).map((item) => ({ time: item.observed_at, value: item.latency_ms }))), color: ({ server: '#6bbcff', gateway: '#51d0a3', internet: '#ffb86b' })[target] }));
   const wifiRateLines = [{ name:'接收',color:'#6bbcff',values:thinPoints(wifi.filter((v)=>v.receive_mbps!=null).map((v)=>({time:v.observed_at,value:v.receive_mbps}))) },{name:'发送',color:'#ffb86b',values:thinPoints(wifi.filter((v)=>v.transmit_mbps!=null).map((v)=>({time:v.observed_at,value:v.transmit_mbps}))) }];
   const trafficLines = [{name:'下载',color:'#6bbcff',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.receive/(1024*1024)})))},{name:'上传',color:'#a78bfa',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.send/(1024*1024)})))}];
-  const onlinePoints = ticks.map((time)=>({time,value:(data?.samples||[]).some((sample)=>Math.abs(Date.parse(time)-Date.parse(sample.observed_at))<=120000)?100:0}));
+  // Both arrays are ascending; walk them once instead of rescanning and reparsing
+  // every sample for every tick (which freezes the UI for week/month ranges).
+  const sampleTimes=(data?.samples||[]).map((sample)=>Date.parse(sample.observed_at)).filter(Number.isFinite);
+  let sampleCursor=0;
+  const onlinePoints=ticks.map((time)=>{
+    const tick=Date.parse(time);
+    while(sampleCursor<sampleTimes.length&&sampleTimes[sampleCursor]<tick-120000)sampleCursor++;
+    return {time,value:sampleCursor<sampleTimes.length&&sampleTimes[sampleCursor]<=tick+120000?100:0};
+  });
   const totalReceived=traffic.reduce((sum,v)=>sum+v.receive,0); const totalSent=traffic.reduce((sum,v)=>sum+v.send,0); const currentWifi=wifi.at(-1);
   return <><div className="card-toolbar"><div><Title heading={5}>历史网络统计</Title><Text type="tertiary">{data?.started_at ? `开始采集 ${humanTime(data.started_at)}` : '暂无起始采样'} · 图表按选择的时间范围汇总</Text></div><RadioGroup className="period-segment" type="button" size="small" aria-label="网络统计时间范围" value={period} onChange={(event)=>setPeriod(event?.target?.value ?? event)} options={options} /></div>
     <Spin spinning={loading}>
