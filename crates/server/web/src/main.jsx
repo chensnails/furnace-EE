@@ -605,7 +605,7 @@ function BaselineResults({ items, selectedId, onSelect }) {
   if (!items.length) return <Card className="inner-card compact-empty-card" bordered><div className="card-toolbar"><Title heading={5}>基线核验结果</Title></div><EmptyHint title="尚未建立软件基线" description="创建规则后，系统会依据各设备最新的软件清单自动核验。" /></Card>;
   const status = { compliant: ['green', '符合'], noncompliant: ['red', '不符合'], unknown: ['grey', '待采集'] };
   return <Card className="inner-card" bordered>
-    <div className="card-toolbar"><div><Title heading={5}>基线核验结果</Title><Text type="tertiary">依据每台 agnet 最新的软件清单核验；点击设备可在设备中心查看详情。</Text></div><Select value={String(selected?.id)} onChange={onSelect} optionList={items.map((item)=>({value:String(item.id),label:item.name}))}/></div>
+    <div className="card-toolbar"><div><Title heading={5}>基线核验结果</Title><Text type="tertiary">依据每台 agnet 最新的软件清单核验；可在设备中心查看对应设备详情。</Text></div><Select value={String(selected?.id)} onChange={onSelect} optionList={items.map((item)=>({value:String(item.id),label:item.name}))}/></div>
     {selected && <><Descriptions size="small" column={4} align="left" data={[
       {key:'规则',value:`${selected.mode==='required'?'应安装':'不应安装'} · ${selected.program_name}${selected.required_version?` · ${selected.required_version}`:''}`},
       {key:'符合',value:<Tag color="green">{selected.summary.compliant} 台</Tag>},
