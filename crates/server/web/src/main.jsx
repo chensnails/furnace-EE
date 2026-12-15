@@ -699,18 +699,36 @@ function TelemetryView({ samples, range, setRange }) {
   const points=(field)=>thinPoints(samples.map((row)=>({time:row.received_at,value:field(row.payload)})).filter((v)=>v.value!=null));
   return <><div className="card-toolbar telemetry-toolbar"><div><Title heading={5}>实时状态</Title><Text type="tertiary">最近一次采集的资源状态；历史范围仅影响下方趋势和明细。</Text></div><Select value={range} onChange={setRange} optionList={rangeOptions}/></div>{latest ? <div className="telemetry-summary">{summary.map((row) => <Card className="telemetry-stat" key={row.name} bordered><Text type="tertiary">{row.name}</Text><Title heading={3}>{row.value}</Title><Text type="tertiary" size="small">{row.hint}</Text></Card>)}</div> : <Empty title="暂无实时状态" description="设备上报遥测后会在这里显示。" />}<LineChart title="CPU 与内存使用率" series={[{name:'CPU',color:'#6bbcff',values:points((p)=>p.cpu?.usage_percent)},{name:'内存',color:'#a78bfa',values:points((p)=>p.memory?.usage_percent)}]} unit="%" max={100} empty="当前范围暂无使用率历史" /><div className="hardware-two-col"><RecordsTable title={`显卡状态 · ${gpuRows.length} 块`} columns={[{title:'显卡',dataIndex:'name'},{title:'使用率',dataIndex:'usage'},{title:'温度',dataIndex:'temperature'}]} records={gpuRows} empty="暂无显卡实时数据"/><RecordsTable title={`磁盘空间 · ${diskRows.length} 个分区`} columns={[{title:'分区',dataIndex:'mount'},{title:'已用',dataIndex:'usage'},{title:'剩余空间',dataIndex:'free'},{title:'总容量',dataIndex:'total'}]} records={diskRows} empty="暂无磁盘实时数据"/></div></>;
 }
-function formatBytes(value = 0) { const units = ['B', 'KB', 'MB', 'GB', 'TB']; let n = Number(value) || 0; let i = 0; while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; } return `${n.toFixed(i ? 1 : 0)} ${units[i]}`; }
+function formatBytes(value) {
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let amount = Number(value);
+  let unitIndex = 0;
+  while (amount >= 1024 && unitIndex < units.length - 1) {
+    amount /= 1024;
+    unitIndex += 1;
+  }
+  return `${amount.toFixed(unitIndex ? 1 : 0)} ${units[unitIndex]}`;
+}
 function NetworkView({ data, period, setPeriod, loading = false }) {
   const options = [{ value: 'point', label: '点' }, { value: 'day', label: '天' }, { value: 'week', label: '周' }, { value: 'month', label: '月' }];
   const ticks = data?.ticks || [];
   const pings = data?.pings || [];
   const targets = ['server', 'gateway', 'internet'];
-  const traffic = (data?.samples || []).map((sample) => ({ time: sample.observed_at, receive: Math.max(0, Number(sample.received_bytes || 0)), send: Math.max(0, Number(sample.sent_bytes || 0)) }));
+  // 服务端以 NULL 表示无法估算该采样间隔的流量。保留空值，不能误画成 0 流量。
+  const traffic = (data?.samples || []).map((sample) => ({
+    time: sample.observed_at,
+    receive: Number.isFinite(Number(sample.received_bytes)) && Number(sample.received_bytes) >= 0 ? Number(sample.received_bytes) : null,
+    send: Number.isFinite(Number(sample.sent_bytes)) && Number(sample.sent_bytes) >= 0 ? Number(sample.sent_bytes) : null,
+  }));
   const wifi = data?.wifi || [];
   const pingLines = targets.map((target) => ({ name: ({ server: '服务器', gateway: '默认网关', internet: 'news.qq.com' })[target], values: thinPoints(pings.filter((item) => item.target === target).map((item) => ({ time: item.observed_at, value: item.success ? 100 : 0 }))), color: ({ server: '#6bbcff', gateway: '#51d0a3', internet: '#ffb86b' })[target] }));
   const latencyLines = targets.map((target) => ({ name: ({ server: '服务器', gateway: '默认网关', internet: 'news.qq.com' })[target], values: thinPoints(pings.filter((item) => item.target === target && item.success && item.latency_ms != null).map((item) => ({ time: item.observed_at, value: item.latency_ms }))), color: ({ server: '#6bbcff', gateway: '#51d0a3', internet: '#ffb86b' })[target] }));
   const wifiRateLines = [{ name:'接收',color:'#6bbcff',values:thinPoints(wifi.filter((v)=>v.receive_mbps!=null).map((v)=>({time:v.observed_at,value:v.receive_mbps}))) },{name:'发送',color:'#ffb86b',values:thinPoints(wifi.filter((v)=>v.transmit_mbps!=null).map((v)=>({time:v.observed_at,value:v.transmit_mbps}))) }];
-  const trafficLines = [{name:'下载',color:'#6bbcff',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.receive/(1024*1024)})))},{name:'上传',color:'#a78bfa',values:thinPoints(traffic.map((v)=>({time:v.time,value:v.send/(1024*1024)})))}];
+  const trafficLines = [
+    { name: '下载', color: '#6bbcff', values: thinPoints(traffic.map((item) => ({ time: item.time, value: item.receive == null ? null : item.receive / (1024 * 1024) }))) },
+    { name: '上传', color: '#a78bfa', values: thinPoints(traffic.map((item) => ({ time: item.time, value: item.send == null ? null : item.send / (1024 * 1024) }))) },
+  ];
   // Both arrays are ascending; walk them once instead of rescanning and reparsing
   // every sample for every tick (which freezes the UI for week/month ranges).
   const sampleTimes=(data?.samples||[]).map((sample)=>Date.parse(sample.observed_at)).filter(Number.isFinite);
@@ -720,12 +738,17 @@ function NetworkView({ data, period, setPeriod, loading = false }) {
     while(sampleCursor<sampleTimes.length&&sampleTimes[sampleCursor]<tick-120000)sampleCursor++;
     return {time,value:sampleCursor<sampleTimes.length&&sampleTimes[sampleCursor]<=tick+120000?100:0};
   });
-  const totalReceived=traffic.reduce((sum,v)=>sum+v.receive,0); const totalSent=traffic.reduce((sum,v)=>sum+v.send,0); const currentWifi=wifi.at(-1);
+  const totalReceived = traffic.reduce((sum, item) => sum + (item.receive ?? 0), 0);
+  const totalSent = traffic.reduce((sum, item) => sum + (item.send ?? 0), 0);
+  const incompleteTrafficIntervals = traffic.filter((item) => item.receive == null || item.send == null).length;
+  const currentWifi = wifi.at(-1);
+  const trafficHint = incompleteTrafficIntervals ? `含 ${incompleteTrafficIntervals} 个未采集区间，未计入累计流量` : '全部采样区间均已统计';
   return <><div className="card-toolbar"><div><Title heading={5}>历史网络统计</Title><Text type="tertiary">{data?.started_at ? `开始采集 ${humanTime(data.started_at)}` : '暂无起始采样'} · 图表按选择的时间范围汇总</Text></div><RadioGroup className="period-segment" type="button" size="small" aria-label="网络统计时间范围" value={period} onChange={(event)=>setPeriod(event?.target?.value ?? event)} options={options} /></div>
     <Spin spinning={loading}>
-    <div className="network-summary-grid"><Stat label="在线率" value={data?.total_ticks ? `${(data.online_ticks * 100 / data.total_ticks).toFixed(1)}%` : '—'} /><Stat label="下载流量" value={formatBytes(totalReceived)} tone="blue" /><Stat label="上传流量" value={formatBytes(totalSent)} tone="green" /><Stat label="当前 Wi-Fi" value={currentWifi?.ssid || '未连接'} tone="orange" /></div>
+    <div className="network-summary-grid"><Stat label="在线率" value={data?.total_ticks ? `${(data.online_ticks * 100 / data.total_ticks).toFixed(1)}%` : '—'} /><Stat label="已统计下载流量" value={formatBytes(totalReceived)} tone="blue" /><Stat label="已统计上传流量" value={formatBytes(totalSent)} tone="green" /><Stat label="当前无线网络" value={currentWifi?.ssid || '未连接'} tone="orange" /></div>
     <LineChart title="设备在线率" points={thinPoints(onlinePoints)} unit="%" color="#51d0a3" max={100} empty="当前时段没有在线监测记录" />
-    <LineChart title="每个采样间隔的流量" series={trafficLines} unit=" MB" empty="当前时段暂无网络流量采样" />
+    <LineChart title="采样区间流量" series={trafficLines} unit=" MB" empty="当前时段暂无网络流量采样" />
+    <Text type="tertiary" size="small">流量按客户端上报速率与实际采样间隔估算；{trafficHint}。</Text>
     <LineChart title="Wi-Fi 信号强度" points={thinPoints(wifi.filter((v) => v.signal_percent != null).map((v) => ({ time: v.observed_at, value: v.signal_percent })))} unit="%" color="#51d0a3" max={100} empty="当前时段暂无 Wi-Fi 历史数据" />
     <LineChart title="Wi-Fi 链路速率" series={wifiRateLines} unit=" Mbps" empty="当前时段暂无 Wi-Fi 速率数据" />
     <LineChart title="客户端 Ping 连通率" series={pingLines} unit="%" max={100} empty="当前时段暂无 Ping 数据" />
@@ -750,7 +773,27 @@ function LineChart({ title, points = [], series, unit = '', color = '#6bbcff', m
     <svg className="line-chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={title}>
       <defs>{metrics.map((line,index)=><linearGradient id={`chart-fill-${index}`} key={line.name} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={line.color} stopOpacity=".28"/><stop offset="1" stopColor={line.color} stopOpacity="0"/></linearGradient>)}</defs>
       {[0, .25, .5, .75, 1].map((t) => <g key={t}><line x1={pad} x2={w - pad} y1={pad + plotHeight * t} y2={pad + plotHeight * t} /><text x="0" y={pad + plotHeight * t + 4}>{`${Math.round(cap * (1 - t))}${unit}`}</text></g>)}
-      {list.map((line,index) => { const values = line.values || []; const coords = values.map((point, i) => `${pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))},${plotBottom - plotHeight * Math.max(0, Math.min(1, Number(point.value) / cap))}`).join(' '); const area=`${pad},${plotBottom} ${coords} ${w-pad},${plotBottom}`; return <g key={line.name}><polygon points={area} fill={`url(#chart-fill-${index})`} /><polyline points={coords} fill="none" stroke={line.color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />{values.length <= 48 && values.map((point, i) => <circle key={`${point.time}-${i}`} cx={pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))} cy={plotBottom - plotHeight * Math.max(0, Math.min(1, Number(point.value) / cap))} r="3.5" fill={line.color}><title>{`${humanTime(point.time)} · ${point.value}${unit}`}</title></circle>)}</g>; })}
+      {list.map((line, index) => {
+        const values = line.values || [];
+        const pointAt = (point, valueIndex) => ({
+          x: pad + (w - pad * 2) * (values.length < 2 ? .5 : valueIndex / (values.length - 1)),
+          y: plotBottom - plotHeight * Math.max(0, Math.min(1, Number(point.value) / cap)),
+          point,
+          valueIndex,
+        });
+        const segments = [];
+        let segment = [];
+        values.forEach((point, valueIndex) => {
+          if (Number.isFinite(Number(point.value))) segment.push(pointAt(point, valueIndex));
+          else if (segment.length) { segments.push(segment); segment = []; }
+        });
+        if (segment.length) segments.push(segment);
+        return <g key={line.name}>{segments.map((items, segmentIndex) => {
+          const coords = items.map(({ x, y }) => `${x},${y}`).join(' ');
+          const area = `${items[0].x},${plotBottom} ${coords} ${items.at(-1).x},${plotBottom}`;
+          return <g key={segmentIndex}><polygon points={area} fill={`url(#chart-fill-${index})`} /><polyline points={coords} fill="none" stroke={line.color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" /></g>;
+        })}{values.length <= 48 && segments.flat().map(({ x, y, point, valueIndex }) => <circle key={`${point.time}-${valueIndex}`} cx={x} cy={y} r="3.5" fill={line.color}><title>{`${humanTime(point.time)} · ${point.value}${unit}`}</title></circle>)}</g>;
+      })}
       {chartTimes.map((time, index) => <text className="axis-time" key={`${time}-${index}`} x={[pad, w / 2, w - pad][index]} y={h - 2} textAnchor={index === 0 ? 'start' : index === 2 ? 'end' : 'middle'}>{chartTime(time)}</text>)}
     </svg><Text type="tertiary" size="small">采样 {sampleCount} 次 · 缺失数据保留为空档</Text>
   </Card>;
