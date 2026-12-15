@@ -3,9 +3,9 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  base: '/semi/',
+  base: '/ant/',
   build: {
-    outDir: '../static/semi',
+    outDir: '../static/ant',
     emptyOutDir: true,
     assetsDir: '.',
     cssCodeSplit: false,

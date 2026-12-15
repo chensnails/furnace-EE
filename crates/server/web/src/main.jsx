@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@douyinfe/semi-ui/lib/es/react19-adapter';
 import {
   Badge, Button, ButtonGroup, Card, Checkbox, Collapse, ConfigProvider, Descriptions, Empty, Input,
-  Layout, Modal, Nav, RadioGroup, Select, SideSheet, Space, Spin, Switch, Table, Tabs, Tag, Toast, Typography,
-} from '@douyinfe/semi-ui';
+  AntTheme, Layout, Modal, Nav, RadioGroup, Select, SideSheet, Space, Spin, Switch, Table, Tabs, Tag, Toast, Typography,
+} from './antd-adapter';
 import {
-  IconActivity, IconAlertTriangle, IconBell, IconCloud, IconCommand, IconDesktop,
-  IconHistory, IconIdentity, IconRefresh, IconSearch, IconStar, IconStarStroked,
-} from '@douyinfe/semi-icons';
-import '@douyinfe/semi-ui/dist/css/semi.min.css';
+  RadarChartOutlined as IconActivity, WarningOutlined as IconAlertTriangle, BellOutlined as IconBell,
+  CloudOutlined as IconCloud, DeploymentUnitOutlined as IconCommand, DesktopOutlined as IconDesktop,
+  HistoryOutlined as IconHistory, IdcardOutlined as IconIdentity, ReloadOutlined as IconRefresh,
+  SearchOutlined as IconSearch, StarFilled as IconStar, StarOutlined as IconStarStroked,
+} from '@ant-design/icons';
+import 'antd/dist/reset.css';
 import './style.css';
 
 const { Header, Sider, Content } = Layout;
@@ -192,7 +193,12 @@ function App() {
     { itemKey: 'identity', label: '身份', text: '身份', icon: <IconIdentity /> },
   ];
 
-  return <ConfigProvider getPopupContainer={(trigger) => trigger?.parentElement || document.body}>
+  const darkTheme = theme !== 'light';
+  const palette = theme === 'warm' ? { primary: '#d98c4a', success: '#5bbd93', warning: '#dca15d' } : { primary: '#5d9eea', success: '#54c899', warning: '#e9a657' };
+  return <ConfigProvider
+    theme={{ algorithm: darkTheme ? AntTheme.darkAlgorithm : AntTheme.defaultAlgorithm, token: { colorPrimary: palette.primary, colorSuccess: palette.success, colorWarning: palette.warning, borderRadius: 8, fontFamily: 'Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif' } }}
+    getPopupContainer={(trigger) => trigger?.parentElement || document.body}
+  >
     <Layout className="shell">
       <Sider className="sider" style={{ width: 224, minWidth: 224, maxWidth: 224 }}>
         <div className="brand"><div className="brand-icon"><IconActivity size="large" /></div><div><b>Furnace</b><span>桌面运维中心</span></div></div>

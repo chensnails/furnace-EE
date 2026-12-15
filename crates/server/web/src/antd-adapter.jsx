@@ -1,0 +1,58 @@
+import React from 'react';
+import {
+  Badge as AntBadge, Button as AntButton, Card as AntCard, Checkbox as AntCheckbox,
+  Collapse as AntCollapse, ConfigProvider, Descriptions as AntDescriptions, Drawer,
+  Empty as AntEmpty, Input as AntInput, Layout, Menu, Modal, Radio, Select as AntSelect,
+  Space, Spin, Switch as AntSwitch, Table as AntTable, Tabs as AntTabs, Tag as AntTag,
+  Typography as AntTypography, message, theme as AntTheme,
+} from 'antd';
+
+export { ConfigProvider, Layout, Modal, Space, Spin, AntTheme };
+
+function Text({ type, ...props }) {
+  return <AntTypography.Text type={type === 'tertiary' ? 'secondary' : type} {...props} />;
+}
+function Title({ heading, ...props }) { return <AntTypography.Title level={heading || 5} {...props} />; }
+export const Typography = { Text, Title };
+
+export const Toast = {
+  success: ({ content }) => message.success(content),
+  error: ({ content }) => message.error(content),
+  warning: ({ content }) => message.warning(content),
+};
+
+export function Button({ theme, type, ...props }) {
+  const danger = type === 'danger';
+  const mapped = danger || type === 'tertiary' ? 'default' : type;
+  return <AntButton type={mapped} danger={danger} variant={theme === 'borderless' ? 'text' : undefined} {...props} />;
+}
+export function ButtonGroup({ children, ...props }) { return <Space.Compact {...props}>{children}</Space.Compact>; }
+export const Card = AntCard;
+export function Checkbox({ onChange, ...props }) { return <AntCheckbox {...props} onChange={(event) => onChange?.(event.target.checked, event)} />; }
+export function Switch({ onChange, ...props }) { return <AntSwitch {...props} onChange={(checked, event) => onChange?.(checked, event)} />; }
+export function Input({ onChange, ...props }) { return <AntInput {...props} onChange={(event) => onChange?.(event.target.value, event)} />; }
+Input.Password = AntInput.Password;
+export function Select({ optionList, onChange, ...props }) { return <AntSelect options={optionList} {...props} onChange={(value, option) => onChange?.(value, option)} />; }
+export function RadioGroup({ options, onChange, ...props }) { return <Radio.Group options={options} {...props} onChange={(event) => onChange?.(event.target.value, event)} />; }
+export function Tabs({ tabList, ...props }) { return <AntTabs items={(tabList || []).map((item) => ({ key: item.itemKey, label: item.tab, children: item.children }))} {...props} activeKey={props.activeKey} onChange={props.onChange} />; }
+export function Collapse({ children, defaultActiveKey, ...props }) { return <AntCollapse defaultActiveKey={defaultActiveKey} {...props}>{children}</AntCollapse>; }
+Collapse.Panel = function Panel({ itemKey, header, children, ...props }) { return <AntCollapse.Panel key={itemKey} header={header} {...props}>{children}</AntCollapse.Panel>; };
+export function Tag({ prefixIcon, children, ...props }) { return <AntTag icon={prefixIcon} {...props}>{children}</AntTag>; }
+export function Empty({ title, description, ...props }) { return <AntEmpty description={<span><b>{title}</b>{description && <small className="empty-description">{description}</small>}</span>} {...props} />; }
+export function Descriptions({ data, column, ...props }) { return <AntDescriptions column={column} items={(data || []).map((item) => ({ key: item.key, label: item.key, children: item.value, span: item.span }))} {...props} />; }
+export function Table({ empty, pagination, ...props }) {
+  const next = pagination === false ? false : {
+    ...(pagination || {}),
+    pageSizeOptions: pagination?.pageSizeOpts,
+    showSizeChanger: pagination?.showSizeChanger,
+    showQuickJumper: pagination?.showQuickJumper,
+    showTotal: pagination?.showTotal ? (total, range) => `显示第 ${range[0]}-${range[1]} 条，共 ${total} 条` : undefined,
+  };
+  return <AntTable {...props} pagination={next} locale={empty ? { emptyText: empty } : undefined} />;
+}
+export function SideSheet({ visible, onCancel, closable, ...props }) { return <Drawer open={visible} onClose={onCancel} closable={closable} {...props} />; }
+export function Nav({ items, selectedKeys, onSelect, ...props }) {
+  const menuItems = (items || []).map((item) => ({ key: item.itemKey, icon: item.icon, label: item.text ?? item.label }));
+  return <Menu mode="inline" items={menuItems} selectedKeys={selectedKeys} onSelect={({ key }) => onSelect?.({ itemKey: key })} {...props} />;
+}
+export { AntBadge as Badge };

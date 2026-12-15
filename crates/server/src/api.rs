@@ -433,8 +433,8 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/v1", v1)
         .nest("/api/admin", admin)
         .route("/", get(index))
-        .route("/semi/app.js", get(semi_script))
-        .route("/semi/app.css", get(semi_styles))
+        .route("/ant/app.js", get(ant_script))
+        .route("/ant/app.css", get(ant_styles))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .with_state(state)
@@ -2060,29 +2060,29 @@ async fn index() -> impl IntoResponse {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
-        include_str!("../static/semi/index.html"),
+        include_str!("../static/ant/index.html"),
     )
 }
 
-async fn semi_styles() -> impl IntoResponse {
+async fn ant_styles() -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "text/css; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        include_str!("../static/semi/app.css"),
+        include_str!("../static/ant/app.css"),
     )
 }
 
-async fn semi_script() -> impl IntoResponse {
+async fn ant_script() -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        include_str!("../static/semi/app.js"),
+        include_str!("../static/ant/app.js"),
     )
 }
 

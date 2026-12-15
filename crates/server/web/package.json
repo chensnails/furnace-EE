@@ -7,8 +7,8 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@douyinfe/semi-icons": "^2.105.2",
-    "@douyinfe/semi-ui": "^2.105.2",
+    "@ant-design/icons": "^6.3.4",
+    "antd": "^6.7.4",
     "react": "^19.2.3",
     "react-dom": "^19.2.3"
   },
