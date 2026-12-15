@@ -65,10 +65,16 @@ fn from_dxgi(controllers: &[VideoController]) -> SectionResult<Vec<Gpu>> {
             continue;
         }
         let name = parse::clean(&name);
-        let matched: Vec<&VideoController> = name
-            .as_deref()
-            .map(|n| matching(controllers, n).collect())
-            .unwrap_or_default();
+        // 同名显卡（尤其是核显/独显或多卡机器）不能只靠名称关联；优先用
+        // PCI 厂商/设备 ID，再退回名称以兼容旧驱动未填 PNPDeviceID 的情况。
+        let by_pci = matching_pci(controllers, desc.VendorId, desc.DeviceId).collect::<Vec<_>>();
+        let matched: Vec<&VideoController> = if by_pci.is_empty() {
+            name.as_deref()
+                .map(|n| matching(controllers, n).collect())
+                .unwrap_or_default()
+        } else {
+            by_pci
+        };
         // 虚拟显示器驱动(模拟器、远程桌面的 IDD)会让同一块卡以不同 LUID 再出现一次。
         // 同型号的卡最多列 WMI 里实际有几块,两块一样的独显仍会都列出来。
         let identity = (desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision);
@@ -131,6 +137,21 @@ fn matching<'a>(
     })
 }
 
+fn matching_pci(
+    controllers: &[VideoController],
+    vendor_id: u32,
+    device_id: u32,
+) -> impl Iterator<Item = &VideoController> {
+    let vendor = format!("VEN_{vendor_id:04X}");
+    let device = format!("DEV_{device_id:04X}");
+    controllers.iter().filter(move |controller| {
+        controller.pnp_device_id.as_deref().is_some_and(|pnp| {
+            let pnp = pnp.to_ascii_uppercase();
+            pnp.contains(&vendor) && pnp.contains(&device)
+        })
+    })
+}
+
 /// (驱动版本, 驱动日期)。NVIDIA 的版本号换算成官网版本,括号里留 Windows 版本号。
 fn driver_info(
     vendor: Option<&str>,
@@ -150,4 +171,33 @@ fn driver_info(
     };
     let date = c.driver_date.as_deref().and_then(parse::cim_date);
     (version, date)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pci_matching_uses_vendor_and_device_not_display_name() {
+        let controllers = vec![
+            VideoController {
+                name: Some("Generic GPU".into()),
+                pnp_device_id: Some("PCI\\VEN_10DE&DEV_28E0&SUBSYS_00000000".into()),
+                driver_version: None,
+                driver_date: None,
+            },
+            VideoController {
+                name: Some("Generic GPU".into()),
+                pnp_device_id: Some("PCI\\VEN_1002&DEV_164E&SUBSYS_00000000".into()),
+                driver_version: None,
+                driver_date: None,
+            },
+        ];
+        let matched = matching_pci(&controllers, 0x10de, 0x28e0).collect::<Vec<_>>();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(
+            matched[0].pnp_device_id.as_deref(),
+            Some("PCI\\VEN_10DE&DEV_28E0&SUBSYS_00000000")
+        );
+    }
 }

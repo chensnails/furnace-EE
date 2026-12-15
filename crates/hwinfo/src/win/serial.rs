@@ -46,6 +46,7 @@ struct Bios {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct PhysicalDisk {
+    device_id: Option<String>,
     friendly_name: Option<String>,
     model: Option<String>,
     serial_number: Option<String>,
@@ -55,6 +56,7 @@ struct PhysicalDisk {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct DiskDrive {
+    index: Option<u32>,
     model: Option<String>,
     serial_number: Option<String>,
 }
@@ -134,22 +136,22 @@ fn collect_computer() -> SectionResult<Option<DeviceSerial>> {
                 serial: row.serial_number.as_deref().and_then(parse::clean_serial),
             })
     });
-    if result.as_ref().is_none_or(|row| row.serial.is_none()) {
-        let product: SectionResult<Vec<ComputerProduct>> = util::query(
-            &con,
-            "SELECT IdentifyingNumber FROM Win32_ComputerSystemProduct",
-        );
-        if enclosure.is_err() && product.is_err() {
-            return Err(enclosure.err().unwrap());
-        }
-        if let Some(serial) = product
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|row| row.identifying_number)
-            .find_map(|value| parse::clean_serial(&value))
-        {
-            result.get_or_insert_with(DeviceSerial::default).serial = Some(serial);
-        }
+    // `ComputerSystemProduct.IdentifyingNumber` 是厂商登记的整机编号；当它有效时
+    // 比机箱栏位更贴近资产标签。机箱序列号只作为兼容旧机型的回退。
+    let product: SectionResult<Vec<ComputerProduct>> = util::query(
+        &con,
+        "SELECT IdentifyingNumber FROM Win32_ComputerSystemProduct",
+    );
+    if enclosure.is_err() && product.is_err() {
+        return Err(enclosure.err().unwrap());
+    }
+    if let Some(serial) = product
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|row| row.identifying_number)
+        .find_map(|value| parse::clean_serial(&value))
+    {
+        result.get_or_insert_with(DeviceSerial::default).serial = Some(serial);
     }
     Ok(result)
 }
@@ -181,22 +183,24 @@ fn collect_disks() -> SectionResult<Vec<DeviceSerial>> {
         .as_ref()
         .is_ok_and(|rows| !rows.is_empty() && rows.iter().all(|row| row.serial.is_some()))
     {
-        return storage;
+        return storage.map(strip_disk_match_keys);
     }
     let legacy = (|| {
         let con = util::wmi("ROOT\\CIMV2")?;
-        let rows: Vec<DiskDrive> =
-            util::query(&con, "SELECT Model, SerialNumber FROM Win32_DiskDrive")?;
+        let rows: Vec<DiskDrive> = util::query(
+            &con,
+            "SELECT Index, Model, SerialNumber FROM Win32_DiskDrive",
+        )?;
         Ok::<_, String>(
             rows.into_iter()
                 .map(|row| DeviceSerial {
-                    name: parse::clean_opt(row.model),
+                    name: disk_key(row.index, row.model),
                     serial: row.serial_number.as_deref().and_then(parse::clean_serial),
                 })
                 .collect::<Vec<_>>(),
         )
     })();
-    match (storage, legacy) {
+    let rows = match (storage, legacy) {
         (Ok(mut primary), Ok(fallback)) if !primary.is_empty() => {
             merge_disk_serials(&mut primary, &fallback);
             Ok(primary)
@@ -205,7 +209,8 @@ fn collect_disks() -> SectionResult<Vec<DeviceSerial>> {
         (_, Ok(fallback)) => Ok(fallback),
         (Err(error), Err(_)) => Err(error),
         (Ok(primary), Err(_)) => Ok(primary),
-    }
+    }?;
+    Ok(strip_disk_match_keys(rows))
 }
 
 fn merge_disk_serials(primary: &mut [DeviceSerial], fallback: &[DeviceSerial]) {
@@ -246,15 +251,43 @@ fn storage_disks() -> SectionResult<Vec<DeviceSerial>> {
     let con = util::wmi("ROOT\\Microsoft\\Windows\\Storage")?;
     let rows: Vec<PhysicalDisk> = util::query(
         &con,
-        "SELECT FriendlyName, Model, SerialNumber FROM MSFT_PhysicalDisk",
+        "SELECT DeviceId, FriendlyName, Model, SerialNumber FROM MSFT_PhysicalDisk",
     )?;
     Ok(rows
         .into_iter()
         .map(|row| DeviceSerial {
-            name: parse::clean_opt(row.friendly_name).or_else(|| parse::clean_opt(row.model)),
+            name: disk_key(
+                row.device_id
+                    .as_deref()
+                    .and_then(|value| value.trim().parse::<u32>().ok()),
+                row.friendly_name.or(row.model),
+            ),
             serial: row.serial_number.as_deref().and_then(parse::clean_serial),
         })
         .collect())
+}
+
+/// 把磁盘编号带入内部匹配键，优先确保 Storage 与 CIMV2 里的同一物理盘对应。
+/// 页面会使用采集快照中的硬件型号，序列号页不展示这个内部编号。
+fn disk_key(index: Option<u32>, model: Option<String>) -> Option<String> {
+    let model = parse::clean_opt(model);
+    match (index, model) {
+        (Some(index), Some(model)) => Some(format!("#{index} · {model}")),
+        (Some(index), None) => Some(format!("#{index}")),
+        (None, model) => model,
+    }
+}
+
+fn strip_disk_match_keys(rows: Vec<DeviceSerial>) -> Vec<DeviceSerial> {
+    rows.into_iter()
+        .map(|mut row| {
+            row.name = row.name.and_then(|name| match name.split_once(" · ") {
+                Some((prefix, model)) if prefix.starts_with('#') => Some(model.to_string()),
+                _ => Some(name),
+            });
+            row
+        })
+        .collect()
 }
 
 fn collect_memory() -> SectionResult<Vec<DeviceSerial>> {
@@ -322,5 +355,27 @@ mod tests {
         let mut primary = vec![disk("A", None)];
         merge_disk_serials(&mut primary, &[disk("A", Some("1")), disk("A", Some("2"))]);
         assert!(primary[0].serial.is_none());
+    }
+
+    #[test]
+    fn disk_match_key_is_not_exposed_to_users() {
+        assert_eq!(
+            strip_disk_match_keys(vec![DeviceSerial {
+                name: Some("#0 · NVMe SSD".into()),
+                serial: Some("disk-serial".into()),
+            }])[0]
+                .name
+                .as_deref(),
+            Some("NVMe SSD")
+        );
+        assert_eq!(
+            strip_disk_match_keys(vec![DeviceSerial {
+                name: Some("USB Disk".into()),
+                serial: None,
+            }])[0]
+                .name
+                .as_deref(),
+            Some("USB Disk")
+        );
     }
 }

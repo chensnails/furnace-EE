@@ -496,6 +496,8 @@ pub struct EdidInfo {
     pub diagonal_inch: Option<f32>,
     /// EDID 里的显示器序列号
     pub serial: Option<String>,
+    /// 来自 0xFF 文本描述符的序列号。比基本块中的 32 位数值更适合做资产标识。
+    pub descriptor_serial: Option<String>,
     /// 生产日期,如 `2023 年第 12 周`;只写了年份时是 `2023 年`
     pub manufactured: Option<String>,
     /// 产品代码,如 `B7F1`
@@ -648,7 +650,8 @@ pub fn parse_edid(edid: &[u8]) -> Option<EdidInfo> {
         manufacturer: letters,
         name,
         diagonal_inch,
-        serial: descriptor_serial.or(binary_serial),
+        serial: descriptor_serial.clone().or(binary_serial),
+        descriptor_serial,
         manufactured,
         product_code,
         pnp_id,
