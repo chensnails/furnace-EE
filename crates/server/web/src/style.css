@@ -226,6 +226,27 @@ button,input,textarea,select{font:inherit}
 .monitoring-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:18px}.device-memberships{display:inline-flex;align-items:center;gap:4px;max-width:240px;overflow:hidden}.device-memberships .semi-tag{flex:0 0 auto;margin:0}@media(max-width:700px){.monitoring-summary{grid-template-columns:1fr}.device-memberships{max-width:120px}}
 
 /* 主题只替换设计令牌；组件仍沿用 Semi 的状态、焦点与无障碍样式。 */
+body[theme-mode]{
+  color:var(--app-text-1);
+  --semi-color-primary:var(--app-accent);
+  --semi-color-primary-hover:var(--app-accent-2);
+  --semi-color-primary-active:var(--app-accent);
+  --semi-color-primary-light-default:var(--app-surface-2);
+  --semi-color-bg-0:var(--app-bg);
+  --semi-color-bg-1:var(--app-panel);
+  --semi-color-bg-2:var(--app-surface);
+  --semi-color-bg-3:var(--app-surface-2);
+  --semi-color-fill-0:var(--app-surface-2);
+  --semi-color-fill-1:var(--app-surface-4);
+  --semi-color-fill-2:var(--app-border);
+  --semi-color-text-0:var(--app-text-0);
+  --semi-color-text-1:var(--app-text-1);
+  --semi-color-text-2:var(--app-text-2);
+  --semi-color-text-3:var(--app-text-3);
+  --semi-color-border:var(--app-border);
+  --semi-color-success:var(--app-success);
+  --semi-color-warning:var(--app-warning);
+}
 body[theme-mode=warm]{
   --app-bg:#1b1816;--app-panel:#211d1a;--app-surface:#28221f;--app-surface-2:#302924;--app-surface-3:#201c1a;--app-surface-4:#342b26;
   --app-border:#4a3d35;--app-border-2:#382f2a;--app-border-3:#57473d;--app-text-0:#fff8f2;--app-text-1:#eee4dc;--app-text-2:#cbbdb2;--app-text-3:#a5968b;--app-text-4:#a09288;--app-accent:#e0a06b;--app-accent-2:#f0b57d;--app-success:#77c69e;--app-warning:#efbc72;
@@ -242,6 +263,13 @@ body[theme-mode=light]{
   --app-border:#dbe2ea;--app-border-2:#e6ebf0;--app-border-3:#ccd6e0;--app-text-0:#17212d;--app-text-1:#263544;--app-text-2:#526273;--app-text-3:#6e7d8e;--app-text-4:#718195;--app-accent:#3179c8;--app-accent-2:#3d87d5;--app-success:#259a70;--app-warning:#c98421;
 }
 body[theme-mode=light] .semi-input-wrapper,body[theme-mode=light] .semi-select{background:#fff!important;border-color:#cbd5df!important}
+body[theme-mode=light] .sider{background:linear-gradient(180deg,#fff 0%,#edf2f7 100%)!important;border-right-color:#d9e1e9}
+body[theme-mode=light] .topbar{background:#ffffffed!important;border-bottom-color:#dce4ec}
+body[theme-mode=light] .main-nav .semi-navigation-item:hover{background:#edf5fc!important;color:var(--app-text-0)!important}
+body[theme-mode=light] .main-nav .semi-navigation-item-selected{background:#e1effc!important;color:var(--app-accent)!important}
+body[theme-mode=light] .stat-card,body[theme-mode=light] .telemetry-stat{background:#fff!important;border-color:#d7e0e9!important;box-shadow:0 5px 18px #46617b12}
+body[theme-mode=light] .detail-tabs,body[theme-mode=light] .identity-tabs{background:#f7f9fb!important;border-color:#d7e0e9}
+body[theme-mode=light] .detail-tabs .semi-tabs-tab-active{background:#ddebfa!important;color:#174e84!important}
 body[theme-mode=light] .semi-table-thead .semi-table-row-head{background:#f1f5f9!important}
 body[theme-mode=light] .semi-table-tbody .semi-table-row,body[theme-mode=light] .ops-device-grid{background:var(--app-surface)!important}
 body[theme-mode=light] .semi-table-tbody .semi-table-row:hover{background:#eef6ff!important}
