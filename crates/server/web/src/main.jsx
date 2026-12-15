@@ -47,7 +47,7 @@ class AppErrorBoundary extends React.Component {
 
 function App() {
   const [credentials, setCredentials] = useState(credentialsRead);
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem('furnace-semi.theme') || 'dark'; } catch { return 'dark'; } });
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem('furnace-semi.theme') || 'glass'; } catch { return 'glass'; } });
   const [loginError, setLoginError] = useState('');
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState((location.hash.slice(1) || 'devices') === 'events' ? 'alerts' : location.hash.slice(1) || 'devices');

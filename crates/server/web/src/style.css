@@ -265,6 +265,12 @@ body[theme-mode=warm] .detail-tabs,body[theme-mode=warm] .identity-tabs,body[the
 body[theme-mode=warm] .detail-tabs .semi-tabs-tab-active{background:#59402d!important;color:#fff6ee!important}
 body[theme-mode=warm] .device-side-sheet .semi-sidesheet-inner,body[theme-mode=warm] .device-side-sheet .semi-sidesheet-body{background:#24201d!important}
 body[theme-mode=warm] .device-side-sheet .semi-sidesheet-header{background:#2c2621!important;border-bottom-color:#4d433a}
+/* Semi 的彩色 Tag 使用独立色阶，不会继承主色令牌；在每个主题中显式保证前景与底色的可读对比。 */
+body[theme-mode=warm] .semi-tag-light-blue{background:#294259!important;color:#b9ddff!important}
+body[theme-mode=warm] .semi-tag-light-orange{background:#56391f!important;color:#ffd2a2!important}
+body[theme-mode=warm] .semi-tag-light-green{background:#294538!important;color:#b4e6c8!important}
+body[theme-mode=warm] .semi-tag-light-red{background:#553134!important;color:#ffc1c4!important}
+body[theme-mode=warm] .semi-tag-light-grey{background:#3d3731!important;color:#e2d8cf!important}
 body[theme-mode=glass]{
   --app-bg:#18202c;--app-panel:#202b3bcc;--app-surface:#273448b8;--app-surface-2:#2b3a50b8;--app-surface-3:#1d2838c9;--app-surface-4:#30415bbb;
   --app-border:#778ca34d;--app-border-2:#71849b3d;--app-border-3:#9cacbf55;--app-text-0:#f7faff;--app-text-1:#e7eff9;--app-text-2:#c3d1e0;--app-text-3:#9dacc0;--app-text-4:#a2b2c5;--app-accent:#8ecbff;--app-accent-2:#b0dcff;--app-success:#6ed7b0;--app-warning:#ffd08b;
@@ -272,6 +278,11 @@ body[theme-mode=glass]{
 }
 body[theme-mode=glass] .shell,body[theme-mode=glass] .topbar,body[theme-mode=glass] .sider{background:transparent!important;backdrop-filter:blur(20px) saturate(125%)}
 body[theme-mode=glass] .inner-card,body[theme-mode=glass] .data-card,body[theme-mode=glass] .detail-card,body[theme-mode=glass] .stat-card{backdrop-filter:blur(18px) saturate(120%)}
+body[theme-mode=glass] .semi-tag-light-blue{background:#254b6b!important;color:#c3e5ff!important}
+body[theme-mode=glass] .semi-tag-light-orange{background:#5d4122!important;color:#ffe0b8!important}
+body[theme-mode=glass] .semi-tag-light-green{background:#285843!important;color:#c1f2d7!important}
+body[theme-mode=glass] .semi-tag-light-red{background:#633b43!important;color:#ffd3d7!important}
+body[theme-mode=glass] .semi-tag-light-grey{background:#3c4a5d!important;color:#e1e9f4!important}
 body[theme-mode=light]{
   --app-bg:#f4f6f8;--app-panel:#ffffff;--app-surface:#ffffff;--app-surface-2:#f8fafc;--app-surface-3:#f5f7fa;--app-surface-4:#ffffff;
   --app-border:#dbe2ea;--app-border-2:#e6ebf0;--app-border-3:#ccd6e0;--app-text-0:#17212d;--app-text-1:#263544;--app-text-2:#526273;--app-text-3:#6e7d8e;--app-text-4:#718195;--app-accent:#3179c8;--app-accent-2:#3d87d5;--app-success:#259a70;--app-warning:#c98421;
@@ -290,3 +301,8 @@ body[theme-mode=light] .semi-table-tbody .semi-table-row:hover{background:#eef6f
 body[theme-mode=light] .device-side-sheet .semi-sidesheet-inner,body[theme-mode=light] .device-side-sheet .semi-sidesheet-body{background:#f8fafc!important}
 body[theme-mode=light] .device-side-sheet .semi-sidesheet-header{background:#fff!important}
 body[theme-mode=light] .semi-modal-content,body[theme-mode=light] .semi-modal-header,body[theme-mode=light] .semi-modal-footer{background:#fff!important}
+body[theme-mode=light] .semi-tag-light-blue{background:#dceeff!important;color:#174f7f!important}
+body[theme-mode=light] .semi-tag-light-orange{background:#fff0d8!important;color:#875000!important}
+body[theme-mode=light] .semi-tag-light-green{background:#daf4e6!important;color:#176743!important}
+body[theme-mode=light] .semi-tag-light-red{background:#ffe4e5!important;color:#9a242c!important}
+body[theme-mode=light] .semi-tag-light-grey{background:#e9eef3!important;color:#445569!important}
