@@ -180,7 +180,7 @@ function App() {
 
   const menu = [
     { itemKey: 'devices', label: '设备', text: '设备', icon: <IconDesktop /> },
-    { itemKey: 'alerts', label: '告警与事件', text: <span className="nav-label">告警与事件{alerts.length > 0 && <Badge className="nav-badge" count={alerts.length} />}</span>, icon: <IconBell /> },
+    { itemKey: 'alerts', label: '告警', text: <span className="nav-label">告警{alerts.length > 0 && <Badge className="nav-badge" count={alerts.length} />}</span>, icon: <IconBell /> },
     { itemKey: 'operations', label: '运维', text: '运维', icon: <IconCommand /> },
     { itemKey: 'agents', label: '节点', text: '节点', icon: <IconCloud /> },
     { itemKey: 'identity', label: '身份', text: '身份', icon: <IconIdentity /> },
@@ -585,7 +585,7 @@ function MonitoringPage({ api, onRefresh, onOpenDevice, alerts, events }) {
     </Space> },
   ];
   return <>
-    <div className="page-heading"><div><Text className="overline">MONITORING</Text><Title heading={2}>告警与事件</Title><Text type="tertiary">在同一时间线上查看待处理风险、状态变化和恢复记录。</Text></div></div>
+    <div className="page-heading"><div><Text className="overline">MONITORING</Text><Title heading={2}>告警</Title><Text type="tertiary">查看待处理风险、状态变化和恢复记录。</Text></div></div>
     <div className="monitoring-summary"><Stat label="待处理告警" value={alerts.length} tone={alerts.length ? 'orange' : 'green'} icon={<IconAlertTriangle />} /><Stat label="近期事件" value={events.length} tone="blue" icon={<IconHistory />} /></div>
     <Card className="data-card" bordered><div className="card-toolbar"><Tabs type="button" size="small" activeKey={view} onChange={setView} tabList={[{itemKey:'all',tab:`全部动态 · ${alerts.length+events.length}`},{itemKey:'alerts',tab:`待处理告警 · ${alerts.length}`},{itemKey:'events',tab:`事件记录 · ${events.length}`}]} /></div>
       <Table columns={columns} dataSource={rows} rowKey={(row,index)=>`${row.monitorType}-${row.client_id||''}-${row.kind||''}-${row.occurred_at||row.updated_at||index}`} pagination={{pageSize:15,showTotal:true}} empty={<Empty title={view==='alerts'?'当前没有待处理告警':view==='events'?'暂无事件记录':'暂无告警或事件'} />} />
