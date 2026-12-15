@@ -33,6 +33,8 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
         token: env_value("FURNACE_SERVER_TOKEN")?,
         admin_user: env_value("FURNACE_ADMIN_USER")?,
         admin_password: env_value("FURNACE_ADMIN_PASSWORD")?,
+        asset_api_url: env_value("FURNACE_ASSET_API_URL")?,
+        asset_api_key: env_value("FURNACE_ASSET_API_KEY")?,
     };
     let loaded = config::load(config_path, overrides)?;
     let bind: SocketAddr = loaded
@@ -55,8 +57,20 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
             error.message
         )
     })?;
-    let state = AppState::new(connection, loaded.token_hash(), loaded.admin_hash());
+    let asset_api = loaded
+        .config
+        .asset_api_url
+        .clone()
+        .zip(loaded.config.asset_api_key.clone())
+        .map(|(url, key)| api::AssetApiConfig { url, key });
+    let state = AppState::new(
+        connection,
+        loaded.token_hash(),
+        loaded.admin_hash(),
+        asset_api,
+    );
     monitor::start(state.clone());
+    api::start_asset_sync(state.clone());
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await

@@ -19,6 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
@@ -27,14 +28,27 @@ pub struct AppState {
     pub database: Arc<Mutex<Connection>>,
     token_hash: [u8; 32],
     admin_hash: [u8; 32],
+    asset_api: Option<AssetApiConfig>,
+}
+
+#[derive(Clone)]
+pub struct AssetApiConfig {
+    pub url: String,
+    pub key: String,
 }
 
 impl AppState {
-    pub fn new(connection: Connection, token_hash: [u8; 32], admin_hash: [u8; 32]) -> Self {
+    pub fn new(
+        connection: Connection,
+        token_hash: [u8; 32],
+        admin_hash: [u8; 32],
+        asset_api: Option<AssetApiConfig>,
+    ) -> Self {
         Self {
             database: Arc::new(Mutex::new(connection)),
             token_hash,
             admin_hash,
+            asset_api,
         }
     }
 
@@ -81,6 +95,23 @@ struct SearchQuery {
 #[derive(Deserialize)]
 struct NoteRequest {
     note: String,
+}
+#[derive(Deserialize)]
+struct AssetOverrideRequest {
+    asset_code: String,
+    user_name: String,
+}
+#[derive(Deserialize)]
+struct AssetSearchResponse {
+    #[serde(default)]
+    items: Vec<AssetSearchItem>,
+}
+#[derive(Deserialize, Clone)]
+struct AssetSearchItem {
+    epandian_id: String,
+    asset_code: Option<String>,
+    user_name: Option<String>,
+    serial_no: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -371,6 +402,11 @@ pub fn router(state: AppState) -> Router {
         .route("/probe-keys/{id}/recover", post(recover_probe_key))
         .route("/clients/{id}", delete(admin_delete_client))
         .route("/clients/{id}/note", put(admin_set_note))
+        .route(
+            "/clients/{id}/asset-overrides",
+            put(admin_set_asset_overrides),
+        )
+        .route("/assets/sync", post(sync_assets_now))
         .route("/update/install", post(crate::update::install))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -1868,6 +1904,131 @@ async fn admin_set_note(
     Ok(Json(json!({ "updated": true })))
 }
 
+async fn admin_set_asset_overrides(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<String>,
+    Json(request): Json<AssetOverrideRequest>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .with_database(move |connection| {
+            db::set_asset_overrides(connection, &id, &request.asset_code, &request.user_name)
+        })
+        .await?;
+    Ok(Json(json!({"updated": true})))
+}
+
+async fn sync_assets_now(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let summary = sync_assets(&state).await?;
+    Ok(Json(summary))
+}
+
+/// Hourly read-only asset lookup.  Only exact serial-number matches become associations.
+/// A duplicate match is deliberately recorded as ambiguous instead of guessing.
+pub fn start_asset_sync(state: AppState) {
+    if state.asset_api.is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = sync_assets(&state).await {
+                eprintln!("资产系统同步失败：{}", error.message);
+            }
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        }
+    });
+}
+
+async fn sync_assets(state: &AppState) -> Result<Value, ApiError> {
+    let Some(config) = state.asset_api.clone() else {
+        return Err(ApiError::bad_request("尚未配置资产系统连接"));
+    };
+    let candidates = state
+        .with_database(|connection| db::asset_serial_candidates(connection))
+        .await?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|_| ApiError::internal("无法创建资产系统客户端"))?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut matched = 0usize;
+    let mut ambiguous = 0usize;
+    let mut unmatched = 0usize;
+    for (client_id, serials) in candidates {
+        if serials.is_empty() {
+            let stamp = now.clone();
+            state
+                .with_database(move |db| {
+                    db::save_asset_match(db, &client_id, None, None, None, "no_serial", 0, &stamp)
+                })
+                .await?;
+            continue;
+        }
+        let mut hits: Vec<(AssetSearchItem, String)> = Vec::new();
+        for serial in &serials {
+            let mut endpoint = reqwest::Url::parse(&format!("{}/api/assets", config.url))
+                .map_err(|_| ApiError::internal("资产系统地址无效"))?;
+            endpoint
+                .query_pairs_mut()
+                .append_pair("q", serial)
+                .append_pair("page", "1")
+                .append_pair("page_size", "100");
+            let response = client
+                .get(endpoint)
+                .header("X-API-Key", &config.key)
+                .send()
+                .await
+                .map_err(|_| ApiError::internal("资产系统暂时不可访问"))?;
+            if !response.status().is_success() {
+                return Err(ApiError::internal("资产系统拒绝了查询请求"));
+            }
+            let result: AssetSearchResponse = response
+                .json()
+                .await
+                .map_err(|_| ApiError::internal("资产系统返回了无效数据"))?;
+            for item in result.items.into_iter().filter(|item| {
+                item.serial_no
+                    .as_deref()
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case(serial))
+            }) {
+                if !hits
+                    .iter()
+                    .any(|(known, _)| known.epandian_id == item.epandian_id)
+                {
+                    hits.push((item, serial.clone()));
+                }
+            }
+        }
+        let count = hits.len();
+        let stamp = now.clone();
+        let (code, user, serial, state_name) = if count == 1 {
+            matched += 1;
+            let (item, serial) = hits.remove(0);
+            (item.asset_code, item.user_name, Some(serial), "matched")
+        } else if count > 1 {
+            ambiguous += 1;
+            (None, None, None, "ambiguous")
+        } else {
+            unmatched += 1;
+            (None, None, None, "unmatched")
+        };
+        state
+            .with_database(move |db| {
+                db::save_asset_match(
+                    db,
+                    &client_id,
+                    code.as_deref(),
+                    user.as_deref(),
+                    serial.as_deref(),
+                    state_name,
+                    count,
+                    &stamp,
+                )
+            })
+            .await?;
+    }
+    Ok(json!({"matched":matched,"ambiguous":ambiguous,"unmatched":unmatched,"synced_at":now}))
+}
+
 async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "service": "furnace-server" }))
 }
@@ -2016,6 +2177,7 @@ mod tests {
                 connection,
                 sha256(TOKEN.as_bytes()),
                 admin_hash_for(ADMIN_USER, ADMIN_PASSWORD),
+                None,
             )),
             directory,
         )
@@ -2134,8 +2296,14 @@ mod tests {
         )
         .unwrap();
 
-        let before = app.clone().oneshot(authorized("/api/alerts")).await.unwrap();
-        let before: Value = serde_json::from_slice(&to_bytes(before.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let before = app
+            .clone()
+            .oneshot(authorized("/api/alerts"))
+            .await
+            .unwrap();
+        let before: Value =
+            serde_json::from_slice(&to_bytes(before.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
         assert_eq!(before["alerts"].as_array().unwrap().len(), 1);
 
         let acknowledgement = axum::http::Request::builder()
@@ -2145,15 +2313,29 @@ mod tests {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(r#"{"note":""}"#))
             .unwrap();
-        assert_eq!(app.clone().oneshot(acknowledgement).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(acknowledgement).await.unwrap().status(),
+            StatusCode::OK
+        );
 
-        let acknowledged = app.clone().oneshot(authorized("/api/alerts")).await.unwrap();
-        let acknowledged: Value = serde_json::from_slice(&to_bytes(acknowledged.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let acknowledged = app
+            .clone()
+            .oneshot(authorized("/api/alerts"))
+            .await
+            .unwrap();
+        let acknowledged: Value = serde_json::from_slice(
+            &to_bytes(acknowledged.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert!(acknowledged["alerts"].as_array().unwrap().is_empty());
 
         db.execute("UPDATE device_alerts SET updated_at='2999-01-01T00:00:00Z' WHERE client_id='client-1' AND kind='disk_low'", []).unwrap();
         let repeated = app.oneshot(authorized("/api/alerts")).await.unwrap();
-        let repeated: Value = serde_json::from_slice(&to_bytes(repeated.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let repeated: Value =
+            serde_json::from_slice(&to_bytes(repeated.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
         assert_eq!(repeated["alerts"].as_array().unwrap().len(), 1);
     }
 
@@ -2383,6 +2565,7 @@ mod tests {
             connection,
             sha256(TOKEN.as_bytes()),
             admin_hash_for(ADMIN_USER, ADMIN_PASSWORD),
+            None,
         );
         let app = router(state.clone());
         let create = axum::http::Request::builder()

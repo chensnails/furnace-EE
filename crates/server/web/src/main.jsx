@@ -311,7 +311,10 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
   const [snapshotTo, setSnapshotTo] = useState('');
   const [comparison, setComparison] = useState(null);
   const [note,setNote]=useState(current.note||'');
+  const [assetCode,setAssetCode]=useState(current.asset_code||'');
+  const [userName,setUserName]=useState(current.user_name||'');
   useEffect(()=>setNote(current.note||''),[current.client_id,current.note]);
+  useEffect(()=>{setAssetCode(current.asset_code||'');setUserName(current.user_name||'');},[current.client_id,current.asset_code,current.user_name]);
   // 展开快照历史不需要额外请求；useMemo 保持数组引用稳定，避免详情页重复拉取。
   const snapshots = useMemo(() => details?.snapshots || [], [details]);
   // 换设备时回到默认标签并清空对比，避免沿用上一台设备的状态。
@@ -375,11 +378,13 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
     ['network', '网络统计'], ['software', '软件更新'], ['events', '事件'], ['history', '快照历史'],
   ];
   async function saveNote(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}/note`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({note})});Toast.success('设备备注已保存');await onRefresh();}catch(error){Toast.error(errorText(error));}}
+  async function saveAsset(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}/asset-overrides`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({asset_code:assetCode,user_name:userName})});Toast.success('资产信息已保存');await onRefresh();}catch(error){Toast.error(errorText(error));}}
   async function removeDevice(){try{await api(`/api/admin/clients/${encodeURIComponent(current.client_id)}`,{method:'DELETE'});Toast.success('设备及历史记录已删除');onDeleted();await onRefresh();}catch(error){Toast.error(errorText(error));}}
   async function exportSnapshot(){const latest=details?.snapshots?.[0];if(!latest){Toast.warning('该设备暂无快照');return;}try{const data=await api(`/api/snapshots/${latest.id}`);const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`${current.note||current.hostname||current.client_id}-${latest.id}.json`;a.click();URL.revokeObjectURL(url);}catch(error){Toast.error(errorText(error));}}
   return <section className="device-detail-workspace">
     <div className="device-command-bar">
       <div className="device-command-input"><Text type="tertiary" size="small">设备备注</Text><Space><Input value={note} onChange={setNote} placeholder="备注名（可选）" /><Button theme="solid" type="primary" onClick={saveNote} disabled={note===(current.note||'')}>保存备注</Button></Space></div>
+      <div className="device-command-input asset-command-input"><Text type="tertiary" size="small">资产信息</Text><Space><Input value={userName} onChange={setUserName} placeholder="使用人" /><Input value={assetCode} onChange={setAssetCode} placeholder="资产编码" /><Button onClick={saveAsset} disabled={assetCode===(current.asset_code||'')&&userName===(current.user_name||'')}>保存资产信息</Button></Space></div>
       <ButtonGroup className="device-command-actions"><Button icon={<IconHistory />} onClick={exportSnapshot}>导出快照</Button><Button type="danger" onClick={()=>confirmDanger({title:'删除设备及历史',content:`确定删除“${current.note||current.hostname||current.client_id}”及其全部快照和遥测吗？`,onOk:removeDevice})}>删除设备</Button></ButtonGroup>
     </div>
     <div className="detail-navigation">
@@ -387,7 +392,7 @@ function DeviceDetail({ api, onRefresh, onDeleted, current, details }) {
     {tab === 'network' ? <NetworkView data={network} period={period} setPeriod={setPeriod} loading={requesting} /> : <Spin spinning={requesting}>
       {tab === 'overview' && <OverviewView current={current} snapshots={snapshots} agnetStatus={agnetStatus} telemetry={telemetry.at(-1)?.payload} />}
       {tab === 'hardware' && <HardwareView hardware={payload?.hardware} />}
-      {tab === 'serials' && <SerialTable serials={payload?.serials} />}
+      {tab === 'serials' && <SerialTable serials={payload?.serials} assetCode={current.asset_code} />}
       {tab === 'parts' && <RecordsTable title="部件更换记录" columns={[{ title: '项目', dataIndex: 'path', render: readableFieldPath }, { title: '类型', dataIndex: 'kind', render: (v) => <Tag>{({added:'新增',removed:'移除',changed:'变更'})[v]||v}</Tag> }, { title: '变更前', dataIndex: 'before', render: displayJson }, { title: '变更后', dataIndex: 'after', render: displayJson }, { title: '快照版本', dataIndex: 'snapshot_id', render:(v)=>`#${v}` }, { title: '发生时间', dataIndex: 'uploaded_at', render: humanTime }]} records={changes} empty="暂无部件变更记录" />}
       {tab === 'telemetry' && <TelemetryView samples={telemetry} range={telemetryRange} setRange={setTelemetryRange} />}
       {tab === 'software' && <SoftwareView hardware={payload?.hardware} />}
@@ -451,6 +456,9 @@ function OverviewView({ current, snapshots, agnetStatus, telemetry }) {
     ['厂商 / 型号', [current.manufacturer,current.model].filter(Boolean).join(' ') || '—'],
     ['操作系统', current.os_name || '—'],
     ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'],
+    ['使用人', current.user_name || '—'],
+    ['资产编码', current.asset_code || '—'],
+    ['资产匹配', current.asset_match_state === 'matched' ? '序列号已匹配' : current.asset_match_state === 'ambiguous' ? '存在多个匹配，待确认' : current.asset_match_state === 'unmatched' ? '未匹配到资产' : current.asset_match_state === 'no_serial' ? '未采集整机序列号' : '未同步'],
   ];
   const runtime = [
     ['当前状态', <Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '在线' : '离线'}</Tag>],
@@ -532,7 +540,7 @@ function ObjectTable({ title, value, empty }) {
   const rows = flattenRows(value);
   return <RecordsTable title={title} columns={[{ title: '项目', dataIndex: 'name' }, { title: '信息', dataIndex: 'value' }]} records={rows.map(([name, v], id) => ({ id, name, value: v }))} empty={empty} />;
 }
-function SerialTable({ serials }) {
+function SerialTable({ serials, assetCode }) {
   const rows = [];
   if (serials?.system_uuid) rows.push({ part:'整机',name:'系统 UUID',serial:serials.system_uuid });
   if (serials) for (const [part, value] of Object.entries(serials)) {
@@ -541,7 +549,7 @@ function SerialTable({ serials }) {
     const labels={computer:'整机',motherboard:'主板',bios:'BIOS',disks:'磁盘',memory:'内存',displays:'显示器'};
     for (const item of items) if (item && typeof item === 'object') rows.push({ part:labels[part]||part, name: item.name || '—', serial: item.serial || '—' });
   }
-  return <RecordsTable title="设备序列号" columns={[{ title: '部件', dataIndex: 'part' }, { title: '名称', dataIndex: 'name' }, { title: '序列号', dataIndex: 'serial' }]} records={rows.map((row, id) => ({ ...row, id }))} empty="暂无序列号数据" />;
+  return <RecordsTable title="设备序列号" columns={[{ title: '部件', dataIndex: 'part' }, { title: '名称', dataIndex: 'name' }, { title: '序列号', dataIndex: 'serial' }, { title: '资产编码', render: (_, row) => row.part === '整机' ? (assetCode || '—') : '—' }]} records={rows.map((row, id) => ({ ...row, id }))} empty="暂无序列号数据" />;
 }
 function readableFieldPath(value='') {
   const labels={hardware:'硬件',serials:'序列号',computer:'整机',motherboard:'主板',bios:'BIOS',cpu:'处理器',memory:'内存',modules:'内存条',disks:'磁盘',partitions:'分区',gpus:'显卡',displays:'显示器',network:'网卡',audio:'音频设备',name:'名称',manufacturer:'厂商',model:'型号',serial:'序列号',capacity_bytes:'容量',size_bytes:'容量',bus:'总线',media:'介质类型',health:'健康状态',driver_version:'驱动版本',native_width:'原生宽度',native_height:'原生高度',width:'宽度',height:'高度',refresh_hz:'刷新率',mac_address:'MAC 地址',ip_addresses:'IP 地址',ssid:'Wi-Fi 名称',signal_percent:'信号强度',channel:'信道',frequency_mhz:'频率',rx_mbps:'接收速率',tx_mbps:'发送速率',system_uuid:'系统 UUID'};

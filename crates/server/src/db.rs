@@ -37,6 +37,11 @@ pub struct ClientSummary {
     pub telemetry_at: Option<String>,
     pub cpu_percent: Option<f32>,
     pub memory_percent: Option<f32>,
+    /// Asset-system fields are server-side cached.  Local overrides take precedence.
+    pub asset_code: Option<String>,
+    pub user_name: Option<String>,
+    pub asset_match_state: Option<String>,
+    pub asset_synced_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -202,6 +207,21 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             "ALTER TABLE clients ADD COLUMN client_kind TEXT NOT NULL DEFAULT 'desktop'",
         )?;
     }
+    if !columns.iter().any(|column| column == "asset_code_override") {
+        connection.execute_batch(
+            "ALTER TABLE clients ADD COLUMN asset_code_override TEXT NOT NULL DEFAULT '';\
+             ALTER TABLE clients ADD COLUMN user_name_override TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS client_assets (
+            client_id TEXT PRIMARY KEY REFERENCES clients(client_id) ON DELETE CASCADE,
+            asset_code TEXT, user_name TEXT, matched_serial TEXT,
+            match_state TEXT NOT NULL, matched_count INTEGER NOT NULL DEFAULT 0,
+            synced_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_client_assets_state ON client_assets(match_state);",
+    )?;
     for table in ["snapshots", "telemetry"] {
         let columns = connection
             .prepare(&format!("PRAGMA table_info({table})"))?
@@ -723,9 +743,13 @@ pub fn clients(connection: &Connection) -> Result<Vec<ClientSummary>, ApiError> 
                 t.received_at, t.payload_json,
                 c.ip_addresses, c.mac_addresses, c.note,
                 (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1),
-                c.client_kind
+                c.client_kind,
+                COALESCE(NULLIF(c.asset_code_override,''),a.asset_code),
+                COALESCE(NULLIF(c.user_name_override,''),a.user_name),
+                a.match_state, a.synced_at
          FROM clients c
          LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
+         LEFT JOIN client_assets a ON a.client_id = c.client_id
          WHERE c.deleted_at IS NULL
          ORDER BY c.last_seen DESC, c.client_id ASC",
     )?;
@@ -1230,6 +1254,10 @@ fn client_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientSummary> {
         telemetry_at,
         cpu_percent,
         memory_percent,
+        asset_code: row.get(16)?,
+        user_name: row.get(17)?,
+        asset_match_state: row.get(18)?,
+        asset_synced_at: row.get(19)?,
     })
 }
 
@@ -1703,6 +1731,85 @@ pub fn set_note(connection: &mut Connection, client_id: &str, note: &str) -> Res
     Ok(())
 }
 
+/// Manually maintained asset values win over the read-only asset-system cache.
+/// Empty values clear the local override and reveal the next successful match.
+pub fn set_asset_overrides(
+    connection: &mut Connection,
+    client_id: &str,
+    asset_code: &str,
+    user_name: &str,
+) -> Result<(), ApiError> {
+    let asset_code = asset_code.trim();
+    let user_name = user_name.trim();
+    if asset_code.chars().count() > 128 || user_name.chars().count() > 128 {
+        return Err(ApiError::bad_request("资产编码和使用人不能超过 128 个字符"));
+    }
+    if asset_code.chars().any(char::is_control) || user_name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("资产信息不能包含控制字符"));
+    }
+    let updated = connection.execute(
+        "UPDATE clients SET asset_code_override=?2,user_name_override=?3 WHERE client_id=?1 AND deleted_at IS NULL",
+        params![client_id, asset_code, user_name],
+    )?;
+    if updated == 0 {
+        return Err(ApiError::not_found("设备"));
+    }
+    Ok(())
+}
+
+pub fn asset_serial_candidates(
+    connection: &Connection,
+) -> Result<Vec<(String, Vec<String>)>, ApiError> {
+    let rows = connection.prepare(
+        "SELECT c.client_id,s.payload_json FROM clients c LEFT JOIN snapshots s ON s.id=(SELECT id FROM snapshots WHERE client_id=c.client_id ORDER BY id DESC LIMIT 1) WHERE c.deleted_at IS NULL"
+    )?.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?
+      .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(client_id, text)| {
+            let mut values = Vec::new();
+            if let Some(text) = text {
+                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    for key in ["computer", "motherboard", "bios"] {
+                        if let Some(serial) = value
+                            .pointer(&format!("/serials/{key}/serial"))
+                            .and_then(Value::as_str)
+                        {
+                            let serial = serial.trim();
+                            if !serial.is_empty()
+                                && !values
+                                    .iter()
+                                    .any(|known: &String| known.eq_ignore_ascii_case(serial))
+                            {
+                                values.push(serial.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            (client_id, values)
+        })
+        .collect())
+}
+
+pub fn save_asset_match(
+    connection: &mut Connection,
+    client_id: &str,
+    asset_code: Option<&str>,
+    user_name: Option<&str>,
+    matched_serial: Option<&str>,
+    match_state: &str,
+    matched_count: usize,
+    synced_at: &str,
+) -> Result<(), ApiError> {
+    connection.execute(
+        "INSERT INTO client_assets(client_id,asset_code,user_name,matched_serial,match_state,matched_count,synced_at) VALUES(?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(client_id) DO UPDATE SET asset_code=excluded.asset_code,user_name=excluded.user_name,matched_serial=excluded.matched_serial,match_state=excluded.match_state,matched_count=excluded.matched_count,synced_at=excluded.synced_at",
+        params![client_id, asset_code, user_name, matched_serial, match_state, matched_count as i64, synced_at],
+    )?;
+    Ok(())
+}
+
 /// 删除设备：连同快照、遥测一起立即清除，客户端是绿色版，无需远程卸载。
 pub fn delete_client(connection: &mut Connection, client_id: &str) -> Result<(), ApiError> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1780,9 +1887,13 @@ fn find_client(
                     t.received_at, t.payload_json,
                     c.ip_addresses, c.mac_addresses, c.note,
                     (SELECT app_version FROM snapshots s WHERE s.client_id = c.client_id ORDER BY id DESC LIMIT 1),
-                    c.client_kind
+                    c.client_kind,
+                    COALESCE(NULLIF(c.asset_code_override,''),a.asset_code),
+                    COALESCE(NULLIF(c.user_name_override,''),a.user_name),
+                    a.match_state, a.synced_at
              FROM clients c
              LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
+             LEFT JOIN client_assets a ON a.client_id = c.client_id
              WHERE c.client_id = ?1 AND c.deleted_at IS NULL",
             params![client_id],
             client_from_row,

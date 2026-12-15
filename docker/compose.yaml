@@ -15,6 +15,9 @@ services:
       FURNACE_SERVER_TOKEN: "${FURNACE_SERVER_TOKEN:-}"
       FURNACE_ADMIN_USER: "${FURNACE_ADMIN_USER:-}"
       FURNACE_ADMIN_PASSWORD: "${FURNACE_ADMIN_PASSWORD:-}"
+      # 资产系统密钥只传给服务器进程，严禁写入前端静态文件或 Git。
+      FURNACE_ASSET_API_URL: "${FURNACE_ASSET_API_URL:-}"
+      FURNACE_ASSET_API_KEY: "${FURNACE_ASSET_API_KEY:-}"
     volumes:
       - furnace-data:/data
     healthcheck:

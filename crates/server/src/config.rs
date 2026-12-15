@@ -23,6 +23,11 @@ pub struct Config {
     /// Dashboard 登录密码；留空时首次启动自动生成。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_password: Option<String>,
+    /// Read-only connection to the external asset system. Never serialized to the browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_api_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_api_key: Option<String>,
 }
 
 fn default_admin_user() -> String {
@@ -34,6 +39,8 @@ pub struct Overrides {
     pub token: Option<String>,
     pub admin_user: Option<String>,
     pub admin_password: Option<String>,
+    pub asset_api_url: Option<String>,
+    pub asset_api_key: Option<String>,
 }
 
 pub struct LoadedConfig {
@@ -93,6 +100,8 @@ pub fn load(path: Option<&Path>, overrides: Overrides) -> Result<LoadedConfig, S
             token: generate_secret(),
             admin_user: default_admin_user(),
             admin_password: None,
+            asset_api_url: None,
+            asset_api_key: None,
         };
         validate(&config)?;
         config
@@ -142,6 +151,13 @@ fn override_config(mut config: Config, overrides: Overrides) -> Result<Config, S
         validate_password(&password)?;
         config.admin_password = Some(password);
     }
+    if let Some(url) = overrides.asset_api_url {
+        config.asset_api_url = Some(validate_asset_api_url(&url)?);
+    }
+    if let Some(key) = overrides.asset_api_key {
+        validate_asset_api_key(&key)?;
+        config.asset_api_key = Some(key);
+    }
     validate(&config)?;
     Ok(config)
 }
@@ -161,6 +177,33 @@ fn validate(config: &Config) -> Result<(), String> {
     validate_admin_user(&config.admin_user)?;
     if let Some(password) = &config.admin_password {
         validate_password(password)?;
+    }
+    if let Some(url) = &config.asset_api_url {
+        validate_asset_api_url(url)?;
+    }
+    if let Some(key) = &config.asset_api_key {
+        validate_asset_api_key(key)?;
+    }
+    Ok(())
+}
+
+fn validate_asset_api_url(value: &str) -> Result<String, String> {
+    let value = value.trim().trim_end_matches('/');
+    let url =
+        reqwest::Url::parse(value).map_err(|_| "asset_api_url 必须是 HTTP(S) 地址".to_string())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("asset_api_url 必须是无账号密码的 HTTP(S) 服务地址".into());
+    }
+    Ok(value.to_string())
+}
+
+fn validate_asset_api_key(value: &str) -> Result<(), String> {
+    if !(16..=512).contains(&value.chars().count()) || value.chars().any(char::is_whitespace) {
+        return Err("asset_api_key 长度必须为 16–512 个非空白字符".into());
     }
     Ok(())
 }
@@ -274,6 +317,8 @@ mod tests {
             token: token.into(),
             admin_user: "admin".into(),
             admin_password: Some("password-123".into()),
+            asset_api_url: None,
+            asset_api_key: None,
         }
     }
 
