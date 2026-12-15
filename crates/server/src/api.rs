@@ -1195,7 +1195,19 @@ async fn software_inventory(State(state): State<AppState>) -> Result<Json<Value>
 
 async fn active_alerts(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let alerts = state.with_database(|db| {
-        let mut s = db.prepare("SELECT a.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),a.kind,a.updated_at FROM device_alerts a JOIN clients c ON c.client_id=a.client_id WHERE a.active=1 AND c.deleted_at IS NULL ORDER BY a.updated_at DESC")?;
+        // Acknowledging hides this occurrence only. Once the monitor changes the alert
+        // state (recovery followed by a new trigger), `updated_at` becomes newer than
+        // the acknowledgement and the alert is actionable again.
+        let mut s = db.prepare(
+            "SELECT a.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),a.kind,a.updated_at
+             FROM device_alerts a
+             JOIN clients c ON c.client_id=a.client_id
+             LEFT JOIN alert_acknowledgements ack ON ack.client_id=a.client_id AND ack.kind=a.kind
+             WHERE a.active=1
+               AND c.deleted_at IS NULL
+               AND (ack.acknowledged_at IS NULL OR julianday(ack.acknowledged_at) < julianday(a.updated_at))
+             ORDER BY a.updated_at DESC",
+        )?;
         Ok(s.query_map([], |r| Ok(json!({"client_id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"updated_at":r.get::<_,String>(3)?})))?.collect::<Result<Vec<_>,_>>()?)
     }).await?;
     Ok(Json(json!({"alerts":alerts})))
@@ -1208,7 +1220,17 @@ async fn operations_summary(State(state): State<AppState>) -> Result<Json<Value>
         let total: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL", [], |r| r.get(0))?;
         let probes: i64 = db.query_row("SELECT COUNT(*) FROM clients WHERE deleted_at IS NULL AND client_kind='probe'", [], |r| r.get(0))?;
         let online: i64 = db.query_row("SELECT COUNT(*) FROM clients c JOIN telemetry_latest t ON t.client_id=c.client_id WHERE c.deleted_at IS NULL AND c.client_kind='probe' AND julianday(t.received_at) >= julianday('now','-90 seconds')", [], |r| r.get(0))?;
-        let alerts: i64 = db.query_row("SELECT COUNT(*) FROM device_alerts a JOIN clients c ON c.client_id=a.client_id WHERE a.active=1 AND c.deleted_at IS NULL", [], |r| r.get(0))?;
+        let alerts: i64 = db.query_row(
+            "SELECT COUNT(*)
+             FROM device_alerts a
+             JOIN clients c ON c.client_id=a.client_id
+             LEFT JOIN alert_acknowledgements ack ON ack.client_id=a.client_id AND ack.kind=a.kind
+             WHERE a.active=1
+               AND c.deleted_at IS NULL
+               AND (ack.acknowledged_at IS NULL OR julianday(ack.acknowledged_at) < julianday(a.updated_at))",
+            [],
+            |r| r.get(0),
+        )?;
         let queued: i64 = db.query_row("SELECT COUNT(*) FROM probe_task_targets WHERE status IN ('queued','issued')", [], |r| r.get(0))?;
         let failed: i64 = db.query_row("SELECT COUNT(*) FROM probe_tasks WHERE status='failed' AND requested_at >= datetime('now','-7 days')", [], |r| r.get(0))?;
         let score = if probes == 0 { 100 } else { ((online * 70 / probes) + (30 - (alerts * 30 / probes).min(30))).clamp(0,100) };
@@ -2099,6 +2121,40 @@ mod tests {
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn acknowledged_alert_is_hidden_until_it_reoccurs() {
+        let (app, directory) = test_app();
+        upload_client(&app, "client-1").await;
+        let db = crate::db::open(&directory.path().join("test.db")).unwrap();
+        db.execute(
+            "INSERT INTO device_alerts(client_id,kind,active,updated_at) VALUES('client-1','disk_low',1,'2000-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let before = app.clone().oneshot(authorized("/api/alerts")).await.unwrap();
+        let before: Value = serde_json::from_slice(&to_bytes(before.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(before["alerts"].as_array().unwrap().len(), 1);
+
+        let acknowledgement = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/admin/alerts/client-1/disk_low/ack")
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"note":""}"#))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(acknowledgement).await.unwrap().status(), StatusCode::OK);
+
+        let acknowledged = app.clone().oneshot(authorized("/api/alerts")).await.unwrap();
+        let acknowledged: Value = serde_json::from_slice(&to_bytes(acknowledged.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert!(acknowledged["alerts"].as_array().unwrap().is_empty());
+
+        db.execute("UPDATE device_alerts SET updated_at='2999-01-01T00:00:00Z' WHERE client_id='client-1' AND kind='disk_low'", []).unwrap();
+        let repeated = app.oneshot(authorized("/api/alerts")).await.unwrap();
+        let repeated: Value = serde_json::from_slice(&to_bytes(repeated.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(repeated["alerts"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
