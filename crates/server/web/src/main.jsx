@@ -550,7 +550,7 @@ function SerialTable({ serials, assetCode, matchedSerial }) {
     const labels={computer:'整机',motherboard:'主板',bios:'BIOS',disks:'磁盘',memory:'内存',displays:'显示器'};
     for (const item of items) if (item && typeof item === 'object') rows.push({ part:labels[part]||part, name: item.name || '—', serial: item.serial || '—' });
   }
-  const matches = (serial) => Boolean(matchedSerial && serial && String(serial).trim().toLocaleLowerCase() === String(matchedSerial).trim().toLocaleLowerCase());
+  const matches = (serial) => Boolean(matchedSerial && serial && String(serial).trim().toUpperCase() === String(matchedSerial).trim().toUpperCase());
   return <RecordsTable title="设备序列号" columns={[{ title: '部件', dataIndex: 'part' }, { title: '名称', dataIndex: 'name' }, { title: '序列号', dataIndex: 'serial' }, { title: '资产关联', render: (_, row) => matches(row.serial) ? <Tag color="green">资产编码 · {assetCode || '已匹配'}</Tag> : '—' }]} records={rows.map((row, id) => ({ ...row, id }))} empty="暂无序列号数据" />;
 }
 function readableFieldPath(value='') {

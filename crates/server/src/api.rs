@@ -114,6 +114,10 @@ struct AssetSearchItem {
     serial_no: Option<String>,
 }
 
+fn same_asset_serial(left: &str, right: &str) -> bool {
+    left.trim().eq_ignore_ascii_case(right.trim())
+}
+
 #[derive(Deserialize)]
 struct IdentityMergeRequest {
     source_id: String,
@@ -1965,36 +1969,46 @@ async fn sync_assets(state: &AppState) -> Result<Value, ApiError> {
         }
         let mut hits: Vec<(AssetSearchItem, String)> = Vec::new();
         for serial in &serials {
-            let mut endpoint = reqwest::Url::parse(&format!("{}/api/assets", config.url))
-                .map_err(|_| ApiError::internal("资产系统地址无效"))?;
-            endpoint
-                .query_pairs_mut()
-                .append_pair("q", serial)
-                .append_pair("page", "1")
-                .append_pair("page_size", "100");
-            let response = client
-                .get(endpoint)
-                .header("X-API-Key", &config.key)
-                .send()
-                .await
-                .map_err(|_| ApiError::internal("资产系统暂时不可访问"))?;
-            if !response.status().is_success() {
-                return Err(ApiError::internal("资产系统拒绝了查询请求"));
-            }
-            let result: AssetSearchResponse = response
-                .json()
-                .await
-                .map_err(|_| ApiError::internal("资产系统返回了无效数据"))?;
-            for item in result.items.into_iter().filter(|item| {
-                item.serial_no
-                    .as_deref()
-                    .is_some_and(|value| value.trim().eq_ignore_ascii_case(serial))
-            }) {
-                if !hits
-                    .iter()
-                    .any(|(known, _)| known.epandian_id == item.epandian_id)
-                {
-                    hits.push((item, serial.clone()));
+            // The remote search implementation may itself be case-sensitive. Query both
+            // the collected value and its ASCII-normalized form, then compare exactly.
+            let normalized = serial.trim().to_ascii_uppercase();
+            let queries = if normalized == serial.trim() {
+                vec![serial.clone()]
+            } else {
+                vec![serial.clone(), normalized]
+            };
+            for query in queries {
+                let mut endpoint = reqwest::Url::parse(&format!("{}/api/assets", config.url))
+                    .map_err(|_| ApiError::internal("资产系统地址无效"))?;
+                endpoint
+                    .query_pairs_mut()
+                    .append_pair("q", &query)
+                    .append_pair("page", "1")
+                    .append_pair("page_size", "100");
+                let response = client
+                    .get(endpoint)
+                    .header("X-API-Key", &config.key)
+                    .send()
+                    .await
+                    .map_err(|_| ApiError::internal("资产系统暂时不可访问"))?;
+                if !response.status().is_success() {
+                    return Err(ApiError::internal("资产系统拒绝了查询请求"));
+                }
+                let result: AssetSearchResponse = response
+                    .json()
+                    .await
+                    .map_err(|_| ApiError::internal("资产系统返回了无效数据"))?;
+                for item in result.items.into_iter().filter(|item| {
+                    item.serial_no
+                        .as_deref()
+                        .is_some_and(|value| same_asset_serial(value, serial))
+                }) {
+                    if !hits
+                        .iter()
+                        .any(|(known, _)| known.epandian_id == item.epandian_id)
+                    {
+                        hits.push((item, serial.clone()));
+                    }
                 }
             }
         }
