@@ -354,6 +354,10 @@ pub fn router(state: AppState) -> Router {
             "/software-baselines",
             get(list_software_baselines).post(create_software_baseline),
         )
+        .route(
+            "/software-baselines/results",
+            get(software_baseline_results),
+        )
         .route("/software-baselines/{id}", delete(delete_software_baseline))
         .route("/alerts/{client_id}/{kind}/ack", post(acknowledge_alert))
         .route("/audit", get(audit_log))
@@ -1432,6 +1436,109 @@ async fn list_software_baselines(State(state): State<AppState>) -> Result<Json<V
     }).await?;
     Ok(Json(json!({"items":items})))
 }
+
+/// 规则名称匹配采用“规范化后的完整名称相等”，不会把“火绒”误判为
+/// “火绒安全软件”。旧版快照没有软件清单或采集该项目失败时，结果明确标记为
+/// `unknown`，避免把“未采集”当成“未安装”。
+fn normalized_program_name(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn baseline_outcome(
+    mode: &str,
+    expected_name: &str,
+    expected_version: &str,
+    inventory_present: bool,
+    collection_failed: bool,
+    programs: &[(String, String)],
+) -> (&'static str, &'static str, Vec<String>) {
+    if !inventory_present || collection_failed {
+        return ("unknown", "软件清单未采集或采集失败", Vec::new());
+    }
+    let expected = normalized_program_name(expected_name);
+    let matching = programs
+        .iter()
+        .filter(|(name, _)| normalized_program_name(name) == expected)
+        .map(|(_, version)| version.trim().to_owned())
+        .collect::<Vec<_>>();
+    let expected_version = expected_version.trim();
+    let version_match = !expected_version.is_empty()
+        && matching
+            .iter()
+            .any(|version| version.eq_ignore_ascii_case(expected_version));
+    let versions = matching
+        .iter()
+        .filter(|version| !version.is_empty())
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    match mode {
+        "required" if matching.is_empty() => ("noncompliant", "缺少应安装的软件", versions),
+        "required" if expected_version.is_empty() => ("compliant", "已安装", versions),
+        "required" if version_match => ("compliant", "版本符合要求", versions),
+        "required" if matching.iter().any(|version| version.is_empty()) => {
+            ("unknown", "已安装，但版本未采集", versions)
+        }
+        "required" => ("noncompliant", "已安装，但版本不符合要求", versions),
+        "blocked" if matching.is_empty() => ("compliant", "未发现受限软件", versions),
+        "blocked" if expected_version.is_empty() => {
+            ("noncompliant", "发现不应安装的软件", versions)
+        }
+        "blocked" if version_match => ("noncompliant", "发现受限版本", versions),
+        "blocked" if matching.iter().any(|version| version.is_empty()) => {
+            ("unknown", "发现同名软件，但版本未采集", versions)
+        }
+        "blocked" => ("compliant", "已安装版本不在限制范围", versions),
+        _ => ("unknown", "规则类型无效", versions),
+    }
+}
+
+async fn software_baseline_results(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let result = state.with_database(|db| {
+        let mut rules_statement = db.prepare("SELECT id,name,program_name,required_version,mode,created_at FROM software_baselines ORDER BY name")?;
+        let rules = rules_statement.query_map([], |r| Ok((
+            r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+        )))?.collect::<Result<Vec<_>, _>>()?;
+        let mut clients_statement = db.prepare(
+            "SELECT c.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),s.payload_json,s.uploaded_at \
+             FROM clients c LEFT JOIN snapshots s ON s.id=(SELECT MAX(id) FROM snapshots WHERE client_id=c.client_id) \
+             WHERE c.deleted_at IS NULL AND c.client_kind='probe' ORDER BY c.hostname,c.client_id"
+        )?;
+        let clients = clients_statement.query_map([], |r| Ok((
+            r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?,
+        )))?.collect::<Result<Vec<_>, _>>()?;
+        let items = rules.into_iter().map(|(id, name, program_name, required_version, mode, created_at)| {
+            let mut compliant = 0_u64;
+            let mut noncompliant = 0_u64;
+            let mut unknown = 0_u64;
+            let devices = clients.iter().map(|(client_id, client_name, payload_text, uploaded_at)| {
+                let parsed = payload_text.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok());
+                let inventory = parsed.as_ref().and_then(|payload| payload.pointer("/hardware/installed_programs")).and_then(Value::as_array);
+                let inventory_present = inventory.is_some();
+                let collection_failed = parsed.as_ref().and_then(|payload| payload.pointer("/hardware/errors")).and_then(Value::as_array)
+                    .map(|errors| errors.iter().any(|error| error.get("section").and_then(Value::as_str).map(|section| section.contains("已安装程序") || section.to_lowercase().contains("software")).unwrap_or(false)))
+                    .unwrap_or(false);
+                let programs = inventory.map(|programs| programs.iter().filter_map(|program| {
+                    let name = program.get("name").and_then(Value::as_str)?.trim();
+                    if name.is_empty() { return None; }
+                    Some((name.to_owned(), program.get("version").and_then(Value::as_str).unwrap_or("").trim().to_owned()))
+                }).collect::<Vec<_>>()).unwrap_or_default();
+                let (status, reason, versions) = baseline_outcome(&mode, &program_name, &required_version, inventory_present, collection_failed, &programs);
+                match status { "compliant" => compliant += 1, "noncompliant" => noncompliant += 1, _ => unknown += 1 }
+                json!({"client_id":client_id,"name":client_name,"status":status,"reason":reason,"versions":versions,"snapshot_at":uploaded_at})
+            }).collect::<Vec<_>>();
+            json!({"id":id,"name":name,"program_name":program_name,"required_version":required_version,"mode":mode,"created_at":created_at,"summary":{"compliant":compliant,"noncompliant":noncompliant,"unknown":unknown,"total":clients.len()},"devices":devices})
+        }).collect::<Vec<_>>();
+        Ok(json!({"items":items}))
+    }).await?;
+    Ok(Json(result))
+}
 async fn create_software_baseline(
     State(state): State<AppState>,
     Json(request): Json<SoftwareBaselineRequest>,
@@ -1800,6 +1907,31 @@ mod tests {
     const TOKEN: &str = "test-token-1234567890";
     const ADMIN_USER: &str = "admin";
     const ADMIN_PASSWORD: &str = "password-123";
+
+    #[test]
+    fn software_baseline_does_not_confuse_missing_data_with_missing_program() {
+        let programs = vec![("火绒安全软件".to_owned(), "6.0.1".to_owned())];
+        assert_eq!(
+            baseline_outcome("required", "火绒", "", true, false, &programs).0,
+            "noncompliant"
+        );
+        assert_eq!(
+            baseline_outcome("required", "火绒安全软件", "6.0.1", true, false, &programs).0,
+            "compliant"
+        );
+        assert_eq!(
+            baseline_outcome("blocked", "火绒安全软件", "6.0.1", true, false, &programs).0,
+            "noncompliant"
+        );
+        assert_eq!(
+            baseline_outcome("required", "火绒安全软件", "", false, false, &programs).0,
+            "unknown"
+        );
+        assert_eq!(
+            baseline_outcome("required", "火绒安全软件", "", true, true, &programs).0,
+            "unknown"
+        );
+    }
 
     fn telemetry(client_id: &str) -> TelemetryPayload {
         TelemetryPayload {
