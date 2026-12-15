@@ -138,6 +138,7 @@ function App() {
   useEffect(() => {
     if (!selectedId || !credentials) { setDetails(null); return undefined; }
     let cancelled = false;
+    setDetails(null);
     api(`/api/clients/${encodeURIComponent(selectedId)}`)
       .then((result) => { if (!cancelled) setDetails(result); })
       .catch((error) => { if (!cancelled) Toast.error({ content: errorText(error) }); });
