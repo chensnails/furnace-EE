@@ -41,6 +41,8 @@ pub struct ClientSummary {
     pub asset_code: Option<String>,
     pub user_name: Option<String>,
     pub asset_match_state: Option<String>,
+    /// The exact Furnace serial that uniquely matched the external asset record.
+    pub asset_matched_serial: Option<String>,
     pub asset_synced_at: Option<String>,
 }
 
@@ -747,6 +749,7 @@ pub fn clients(connection: &Connection) -> Result<Vec<ClientSummary>, ApiError> 
                 COALESCE(NULLIF(c.asset_code_override,''),a.asset_code),
                 COALESCE(NULLIF(c.user_name_override,''),a.user_name),
                 a.match_state, a.synced_at
+                ,a.matched_serial
          FROM clients c
          LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
          LEFT JOIN client_assets a ON a.client_id = c.client_id
@@ -1258,6 +1261,7 @@ fn client_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientSummary> {
         user_name: row.get(17)?,
         asset_match_state: row.get(18)?,
         asset_synced_at: row.get(19)?,
+        asset_matched_serial: row.get(20)?,
     })
 }
 
@@ -1891,6 +1895,7 @@ fn find_client(
                     COALESCE(NULLIF(c.asset_code_override,''),a.asset_code),
                     COALESCE(NULLIF(c.user_name_override,''),a.user_name),
                     a.match_state, a.synced_at
+                    ,a.matched_serial
              FROM clients c
              LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
              LEFT JOIN client_assets a ON a.client_id = c.client_id
