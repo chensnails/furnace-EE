@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@douyinfe/semi-ui/lib/es/react19-adapter';
 import {
   Badge, Button, ButtonGroup, Card, Checkbox, Collapse, ConfigProvider, Descriptions, Empty, Input,
   Layout, Modal, Nav, RadioGroup, Select, SideSheet, Space, Spin, Switch, Table, Tabs, Tag, Toast, Typography,
