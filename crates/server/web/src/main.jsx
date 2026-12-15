@@ -16,6 +16,8 @@ const { Header, Sider, Content } = Layout;
 const { Title, Text } = Typography;
 const SESSION_KEY = 'furnace-server.credentials';
 const ONLINE_MS = 120_000;
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+const tablePagination = (pageSize = 10) => ({ pageSize, showTotal: true, showSizeChanger: true, pageSizeOpts: PAGE_SIZE_OPTIONS, showQuickJumper: true });
 
 function credentialsRead() { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch { return ''; } }
 function encodeCredentials(user, password) {
@@ -45,6 +47,7 @@ class AppErrorBoundary extends React.Component {
 
 function App() {
   const [credentials, setCredentials] = useState(credentialsRead);
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem('furnace-semi.theme') || 'dark'; } catch { return 'dark'; } });
   const [loginError, setLoginError] = useState('');
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState((location.hash.slice(1) || 'devices') === 'events' ? 'alerts' : location.hash.slice(1) || 'devices');
@@ -112,6 +115,7 @@ function App() {
   }, [api, credentials]);
 
   useEffect(() => { if (credentials) void refresh(); }, [credentials, refresh]);
+  useEffect(() => { document.body.setAttribute('theme-mode', theme); try { localStorage.setItem('furnace-semi.theme', theme); } catch {} }, [theme]);
   useEffect(() => {
     if (!credentials || !query.trim()) { setSnapshotMatches(new Set()); setSearchingSnapshots(false); return undefined; }
     let cancelled = false;
@@ -202,6 +206,7 @@ function App() {
           <Space>
             <Tag color="green" prefixIcon={<i className="online-dot" />}>服务已连接</Tag>
             <Text type="tertiary" size="small">{refreshAt ? `更新于 ${humanTime(refreshAt)}` : '读取状态中'}</Text>
+            <Select size="small" value={theme} onChange={setTheme} aria-label="界面主题" optionList={[{value:'dark',label:'深色'},{value:'warm',label:'暖灰'},{value:'glass',label:'玻璃'},{value:'light',label:'浅色'}]} />
             <Button icon={<IconRefresh />} theme="borderless" onClick={() => void refresh()} loading={loading}>刷新</Button>
             <Button theme="borderless" onClick={logout}>退出</Button>
           </Space>
@@ -277,7 +282,7 @@ function DevicesPage({ api, onRefresh, devices, total, online, alerts, groups, t
         <Select value={sort} onChange={setSort} optionList={[{label:'最近上报',value:'recent'},{label:'名称',value:'name'},{label:'在线优先',value:'online'},{label:'快照数',value:'snapshots'},{label:'CPU 使用率',value:'cpu'},{label:'内存使用率',value:'memory'},{label:'收藏优先',value:'favorite'}]}/>
       </Space></div>
       {query && <Text type="tertiary" size="small" className="search-hint">{searching ? '正在搜索历史快照中的软件和序列号…' : '搜索包含当前设备字段及全部历史快照里的程序名称、部件名称和序列号'}</Text>}
-      <Table className="devices-table" columns={columns} dataSource={visible} rowKey="client_id" pagination={{ pageSize: 12, showTotal: true }} onRow={(row) => ({ onClick: () => setSelected(row.client_id), className: selected === row.client_id ? 'selected-row' : '' })} empty={<Empty title="没有匹配设备" description="调整搜索内容或筛选条件后重试。" />} />
+      <Table className="devices-table" columns={columns} dataSource={visible} rowKey="client_id" pagination={tablePagination(20)} onRow={(row) => ({ onClick: () => setSelected(row.client_id), className: selected === row.client_id ? 'selected-row' : '' })} empty={<Empty title="没有匹配设备" description="调整搜索内容或筛选条件后重试。" />} />
     </Card>
     <SideSheet
       visible={Boolean(current)}
@@ -515,7 +520,7 @@ function SoftwareView({ hardware }) {
   const uniqueBy=(items,keyOf)=>[...new Map(items.map((item)=>[keyOf(item),item])).values()];
   const programs=uniqueBy(hardware.installed_programs||[],(item)=>[item.name,item.version,item.publisher].map((v)=>String(v||'').trim().toLocaleLowerCase()).join('|')).map((item,index)=>({id:index,name:item.name||'未命名程序',version:item.version||'—',publisher:item.publisher||'—',installed:item.installed_on||'—'}));
   const hotfixes=uniqueBy(hardware.hotfixes||[],(item)=>String(item.hotfix_id||item.id||item.description||'').trim().toLocaleLowerCase()).map((item,index)=>({id:index,hotfix:item.hotfix_id||item.id||'—',description:item.description||'—',installed:item.installed_on||'—'}));
-  return <><div className="stat-grid software-summary"><Stat label="已安装程序" value={`${programs.length} 项`} icon={<IconDesktop />} /><Stat label="Windows 更新" value={`${hotfixes.length} 项`} tone="green" icon={<IconHistory />} /><Stat label="采集时间" value={hardware.collected_at ? humanTime(hardware.collected_at) : '—'} tone="blue" icon={<IconRefresh />} /></div><Collapse className="software-collapse" defaultActiveKey={['programs','hotfixes']}><Collapse.Panel itemKey="programs" header={`已安装程序 · ${programs.length} 项`}><Table columns={[{title:'程序名称',dataIndex:'name'},{title:'版本',dataIndex:'version'},{title:'发布者',dataIndex:'publisher'},{title:'安装日期',dataIndex:'installed'}]} dataSource={programs} rowKey="id" pagination={{pageSize:15,showTotal:true}} empty={<Empty title="未采集到已安装程序"/>}/></Collapse.Panel><Collapse.Panel itemKey="hotfixes" header={`Windows 更新 · ${hotfixes.length} 项`}><Table columns={[{title:'KB 编号',dataIndex:'hotfix'},{title:'说明',dataIndex:'description'},{title:'安装日期',dataIndex:'installed'}]} dataSource={hotfixes} rowKey="id" pagination={{pageSize:15,showTotal:true}} empty={<Empty title="未采集到 Windows 更新"/>}/></Collapse.Panel></Collapse></>;
+  return <><div className="stat-grid software-summary"><Stat label="已安装程序" value={`${programs.length} 项`} icon={<IconDesktop />} /><Stat label="Windows 更新" value={`${hotfixes.length} 项`} tone="green" icon={<IconHistory />} /><Stat label="采集时间" value={hardware.collected_at ? humanTime(hardware.collected_at) : '—'} tone="blue" icon={<IconRefresh />} /></div><Collapse className="software-collapse" defaultActiveKey={['programs','hotfixes']}><Collapse.Panel itemKey="programs" header={`已安装程序 · ${programs.length} 项`}><Table columns={[{title:'程序名称',dataIndex:'name'},{title:'版本',dataIndex:'version'},{title:'发布者',dataIndex:'publisher'},{title:'安装日期',dataIndex:'installed'}]} dataSource={programs} rowKey="id" pagination={tablePagination(20)} empty={<Empty title="未采集到已安装程序"/>}/></Collapse.Panel><Collapse.Panel itemKey="hotfixes" header={`Windows 更新 · ${hotfixes.length} 项`}><Table columns={[{title:'KB 编号',dataIndex:'hotfix'},{title:'说明',dataIndex:'description'},{title:'安装日期',dataIndex:'installed'}]} dataSource={hotfixes} rowKey="id" pagination={tablePagination(20)} empty={<Empty title="未采集到 Windows 更新"/>}/></Collapse.Panel></Collapse></>;
 }
 function flattenRows(value, prefix = '') {
   if (value == null) return [];
@@ -547,7 +552,7 @@ function EmptyHint({ title, description }) {
 }
 function RecordsTable({ title, columns, records, empty }) {
   if (!records?.length) return <Card className="inner-card compact-empty-card" bordered><div className="card-toolbar"><Title heading={5}>{title}</Title></div><EmptyHint title={empty} /></Card>;
-  return <Card className="inner-card" bordered><div className="card-toolbar"><Title heading={5}>{title}</Title></div><Table columns={columns} dataSource={records} rowKey={(row, index) => row.id ?? `${row.path || row.name || 'row'}-${index}`} pagination={{ pageSize: 10, showTotal: true }} /></Card>;
+  return <Card className="inner-card" bordered><div className="card-toolbar"><Title heading={5}>{title}</Title></div><Table columns={columns} dataSource={records} rowKey={(row, index) => row.id ?? `${row.path || row.name || 'row'}-${index}`} pagination={tablePagination()} /></Card>;
 }
 function OperationsPage({ api, devices }) {
   const [tab,setTab]=useState('tasks');
@@ -612,7 +617,7 @@ function BaselineResults({ items, selectedId, onSelect }) {
       {key:'不符合',value:<Tag color="red">{selected.summary.noncompliant} 台</Tag>},
       {key:'待采集',value:<Tag color="grey">{selected.summary.unknown} 台</Tag>},
     ]}/>
-    <Table className="baseline-result-table" dataSource={selected.devices} rowKey="client_id" pagination={{pageSize:10,showTotal:true}} columns={[
+    <Table className="baseline-result-table" dataSource={selected.devices} rowKey="client_id" pagination={tablePagination()} columns={[
       {title:'设备',dataIndex:'name'},
       {title:'结果',dataIndex:'status',render:(value)=><Tag color={status[value]?.[0]||'grey'}>{status[value]?.[1]||'未知'}</Tag>},
       {title:'说明',dataIndex:'reason'},
@@ -644,7 +649,7 @@ function MonitoringPage({ api, onRefresh, onOpenDevice, alerts, events }) {
     <div className="page-heading"><div><Text className="overline">MONITORING</Text><Title heading={2}>告警</Title><Text type="tertiary">查看待处理风险、状态变化和恢复记录。</Text></div></div>
     <div className="monitoring-summary"><Stat label="待处理告警" value={alerts.length} tone={alerts.length ? 'orange' : 'green'} icon={<IconAlertTriangle />} /><Stat label="近期事件" value={events.length} tone="blue" icon={<IconHistory />} /></div>
     <Card className="data-card" bordered><div className="card-toolbar"><Tabs type="button" size="small" activeKey={view} onChange={setView} tabList={[{itemKey:'all',tab:`全部动态 · ${alerts.length+events.length}`},{itemKey:'alerts',tab:`待处理告警 · ${alerts.length}`},{itemKey:'events',tab:`事件记录 · ${events.length}`}]} /></div>
-      <Table columns={columns} dataSource={rows} rowKey={(row,index)=>`${row.monitorType}-${row.client_id||''}-${row.kind||''}-${row.occurred_at||row.updated_at||index}`} pagination={{pageSize:15,showTotal:true}} empty={<Empty title={view==='alerts'?'当前没有待处理告警':view==='events'?'暂无事件记录':'暂无告警或事件'} />} />
+      <Table columns={columns} dataSource={rows} rowKey={(row,index)=>`${row.monitorType}-${row.client_id||''}-${row.kind||''}-${row.occurred_at||row.updated_at||index}`} pagination={tablePagination(20)} empty={<Empty title={view==='alerts'?'当前没有待处理告警':view==='events'?'暂无事件记录':'暂无告警或事件'} />} />
     </Card>
   </>;
 }
@@ -740,10 +745,12 @@ function LineChart({ title, points = [], series, unit = '', color = '#6bbcff', m
   const chartTimes = axisValues.length ? [axisValues[0].time, axisValues[Math.floor((axisValues.length - 1) / 2)].time, axisValues.at(-1).time] : [];
   const sampleCount = Math.max(...list.map((line) => (line.values || []).length));
   const chartTime = (value) => value ? new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(value)) : '';
-  return <Card className="inner-card chart-card" bordered><div className="chart-heading"><Title heading={5}>{title}</Title><Space wrap>{list.map((line) => <span className="chart-legend" key={line.name}><i style={{ background: line.color }} />{line.name}</span>)}</Space></div>
+  const metrics = list.map((line) => { const values=(line.values||[]).map((point)=>Number(point.value)).filter(Number.isFinite); return { ...line, latest:values.at(-1), min:Math.min(...values), max:Math.max(...values) }; });
+  return <Card className="inner-card chart-card" bordered><div className="chart-heading"><div><Title heading={5}>{title}</Title><Text type="tertiary" size="small">最新 {metrics.map((line)=>`${line.name} ${line.latest.toFixed(1)}${unit}`).join(' · ')}</Text></div><Space wrap>{metrics.map((line) => <span className="chart-legend" key={line.name}><i style={{ background: line.color }} />{line.name} {line.min.toFixed(1)}–{line.max.toFixed(1)}{unit}</span>)}</Space></div>
     <svg className="line-chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={title}>
+      <defs>{metrics.map((line,index)=><linearGradient id={`chart-fill-${index}`} key={line.name} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={line.color} stopOpacity=".28"/><stop offset="1" stopColor={line.color} stopOpacity="0"/></linearGradient>)}</defs>
       {[0, .25, .5, .75, 1].map((t) => <g key={t}><line x1={pad} x2={w - pad} y1={pad + plotHeight * t} y2={pad + plotHeight * t} /><text x="0" y={pad + plotHeight * t + 4}>{`${Math.round(cap * (1 - t))}${unit}`}</text></g>)}
-      {list.map((line) => { const values = line.values || []; const coords = values.map((point, i) => `${pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))},${plotBottom - plotHeight * Math.max(0, Math.min(1, Number(point.value) / cap))}`).join(' '); return <g key={line.name}><polyline points={coords} fill="none" stroke={line.color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />{values.length <= 48 && values.map((point, i) => <circle key={`${point.time}-${i}`} cx={pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))} cy={plotBottom - plotHeight * Math.max(0, Math.min(1, Number(point.value) / cap))} r="3.5" fill={line.color}><title>{`${humanTime(point.time)} · ${point.value}${unit}`}</title></circle>)}</g>; })}
+      {list.map((line,index) => { const values = line.values || []; const coords = values.map((point, i) => `${pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))},${plotBottom - plotHeight * Math.max(0, Math.min(1, Number(point.value) / cap))}`).join(' '); const area=`${pad},${plotBottom} ${coords} ${w-pad},${plotBottom}`; return <g key={line.name}><polygon points={area} fill={`url(#chart-fill-${index})`} /><polyline points={coords} fill="none" stroke={line.color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />{values.length <= 48 && values.map((point, i) => <circle key={`${point.time}-${i}`} cx={pad + (w - pad * 2) * (values.length < 2 ? .5 : i / (values.length - 1))} cy={plotBottom - plotHeight * Math.max(0, Math.min(1, Number(point.value) / cap))} r="3.5" fill={line.color}><title>{`${humanTime(point.time)} · ${point.value}${unit}`}</title></circle>)}</g>; })}
       {chartTimes.map((time, index) => <text className="axis-time" key={`${time}-${index}`} x={[pad, w / 2, w - pad][index]} y={h - 2} textAnchor={index === 0 ? 'start' : index === 2 ? 'end' : 'middle'}>{chartTime(time)}</text>)}
     </svg><Text type="tertiary" size="small">采样 {sampleCount} 次 · 缺失数据保留为空档</Text>
   </Card>;
@@ -773,7 +780,7 @@ function RecordsPage({ api, onRefresh, onOpenDevice, title, description, records
   ];
   return <><div className="page-heading"><div><Text className="overline">MONITORING</Text><Title heading={2}>{title}</Title><Text type="tertiary">{description}</Text></div></div>
     <Card className="data-card" bordered><div className="card-toolbar"><Title heading={5}>{title} <Text type="tertiary">{records.length}</Text></Title><Select value={kindFilter} onChange={setKindFilter} optionList={[{ label: '全部类型', value: 'all' }, { label: 'offline', value: 'offline' }, { label: 'disk', value: 'disk' }, { label: 'ping', value: 'ping' }, { label: 'online', value: 'online' }]} /></div>
-      <Table columns={columns} dataSource={filtered} rowKey={(row, index) => `${row.client_id || ''}-${row.kind || ''}-${row.occurred_at || row.updated_at || index}`} pagination={{ pageSize: 15, showTotal: true }} empty={<Empty title={empty} />} />
+      <Table columns={columns} dataSource={filtered} rowKey={(row, index) => `${row.client_id || ''}-${row.kind || ''}-${row.occurred_at || row.updated_at || index}`} pagination={tablePagination(20)} empty={<Empty title={empty} />} />
     </Card></>;
 }
 

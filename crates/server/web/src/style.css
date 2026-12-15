@@ -224,3 +224,27 @@ button,input,textarea,select{font:inherit}
 .main-nav{width:100%!important}
 @media(max-width:640px){.main-nav .semi-navigation-item{padding:0!important;justify-content:center!important}.main-nav .semi-navigation-item-icon{margin:0!important}}
 .monitoring-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:18px}.device-memberships{display:inline-flex;align-items:center;gap:4px;max-width:240px;overflow:hidden}.device-memberships .semi-tag{flex:0 0 auto;margin:0}@media(max-width:700px){.monitoring-summary{grid-template-columns:1fr}.device-memberships{max-width:120px}}
+
+/* 主题只替换设计令牌；组件仍沿用 Semi 的状态、焦点与无障碍样式。 */
+body[theme-mode=warm]{
+  --app-bg:#1b1816;--app-panel:#211d1a;--app-surface:#28221f;--app-surface-2:#302924;--app-surface-3:#201c1a;--app-surface-4:#342b26;
+  --app-border:#4a3d35;--app-border-2:#382f2a;--app-border-3:#57473d;--app-text-0:#fff8f2;--app-text-1:#eee4dc;--app-text-2:#cbbdb2;--app-text-3:#a5968b;--app-text-4:#a09288;--app-accent:#e0a06b;--app-accent-2:#f0b57d;--app-success:#77c69e;--app-warning:#efbc72;
+}
+body[theme-mode=glass]{
+  --app-bg:#18202c;--app-panel:#202b3bcc;--app-surface:#273448b8;--app-surface-2:#2b3a50b8;--app-surface-3:#1d2838c9;--app-surface-4:#30415bbb;
+  --app-border:#778ca34d;--app-border-2:#71849b3d;--app-border-3:#9cacbf55;--app-text-0:#f7faff;--app-text-1:#e7eff9;--app-text-2:#c3d1e0;--app-text-3:#9dacc0;--app-text-4:#a2b2c5;--app-accent:#8ecbff;--app-accent-2:#b0dcff;--app-success:#6ed7b0;--app-warning:#ffd08b;
+  background:radial-gradient(circle at 15% 0,#3d607e 0,transparent 34%),radial-gradient(circle at 92% 22%,#493d67 0,transparent 30%),#18202c;
+}
+body[theme-mode=glass] .shell,body[theme-mode=glass] .topbar,body[theme-mode=glass] .sider{background:transparent!important;backdrop-filter:blur(20px) saturate(125%)}
+body[theme-mode=glass] .inner-card,body[theme-mode=glass] .data-card,body[theme-mode=glass] .detail-card,body[theme-mode=glass] .stat-card{backdrop-filter:blur(18px) saturate(120%)}
+body[theme-mode=light]{
+  --app-bg:#f4f6f8;--app-panel:#ffffff;--app-surface:#ffffff;--app-surface-2:#f8fafc;--app-surface-3:#f5f7fa;--app-surface-4:#ffffff;
+  --app-border:#dbe2ea;--app-border-2:#e6ebf0;--app-border-3:#ccd6e0;--app-text-0:#17212d;--app-text-1:#263544;--app-text-2:#526273;--app-text-3:#6e7d8e;--app-text-4:#718195;--app-accent:#3179c8;--app-accent-2:#3d87d5;--app-success:#259a70;--app-warning:#c98421;
+}
+body[theme-mode=light] .semi-input-wrapper,body[theme-mode=light] .semi-select{background:#fff!important;border-color:#cbd5df!important}
+body[theme-mode=light] .semi-table-thead .semi-table-row-head{background:#f1f5f9!important}
+body[theme-mode=light] .semi-table-tbody .semi-table-row,body[theme-mode=light] .ops-device-grid{background:var(--app-surface)!important}
+body[theme-mode=light] .semi-table-tbody .semi-table-row:hover{background:#eef6ff!important}
+body[theme-mode=light] .device-side-sheet .semi-sidesheet-inner,body[theme-mode=light] .device-side-sheet .semi-sidesheet-body{background:#f8fafc!important}
+body[theme-mode=light] .device-side-sheet .semi-sidesheet-header{background:#fff!important}
+body[theme-mode=light] .semi-modal-content,body[theme-mode=light] .semi-modal-header,body[theme-mode=light] .semi-modal-footer{background:#fff!important}
