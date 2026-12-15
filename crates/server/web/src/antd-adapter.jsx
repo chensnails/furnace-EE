@@ -2,12 +2,19 @@ import React from 'react';
 import {
   Badge as AntBadge, Button as AntButton, Card as AntCard, Checkbox as AntCheckbox,
   Collapse as AntCollapse, ConfigProvider, Descriptions as AntDescriptions, Drawer,
-  Empty as AntEmpty, Input as AntInput, Layout, Menu, Modal, Radio, Select as AntSelect,
+  Empty as AntEmpty, Input as AntInput, Layout, Menu, Modal as AntModal, Radio, Select as AntSelect,
   Space, Spin, Switch as AntSwitch, Table as AntTable, Tabs as AntTabs, Tag as AntTag,
   Typography as AntTypography, message, theme as AntTheme,
 } from 'antd';
 
-export { ConfigProvider, Layout, Modal, Space, Spin, AntTheme };
+export { ConfigProvider, Layout, Space, Spin, AntTheme };
+
+// Preserve the former `visible` prop while delegating rendering and confirmation
+// handling to Ant Design. This keeps destructive-action confirmations functional.
+export function Modal({ visible, open, ...props }) {
+  return <AntModal open={open ?? visible} {...props} />;
+}
+Modal.confirm = (options) => AntModal.confirm(options);
 
 function Text({ type, ...props }) {
   return <AntTypography.Text type={type === 'tertiary' ? 'secondary' : type} {...props} />;
@@ -34,7 +41,15 @@ export function Input({ onChange, ...props }) { return <AntInput {...props} onCh
 Input.Password = AntInput.Password;
 export function Select({ optionList, onChange, ...props }) { return <AntSelect options={optionList} {...props} onChange={(value, option) => onChange?.(value, option)} />; }
 export function RadioGroup({ options, onChange, ...props }) { return <Radio.Group options={options} {...props} onChange={(event) => onChange?.(event.target.value, event)} />; }
-export function Tabs({ tabList, ...props }) { return <AntTabs items={(tabList || []).map((item) => ({ key: item.itemKey, label: item.tab, children: item.children }))} {...props} activeKey={props.activeKey} onChange={props.onChange} />; }
+export function Tabs({ tabList, type, ...props }) {
+  return <AntTabs
+    items={(tabList || []).map((item) => ({ key: item.itemKey, label: item.tab, children: item.children }))}
+    {...props}
+    type={type === 'button' ? 'card' : type}
+    activeKey={props.activeKey}
+    onChange={props.onChange}
+  />;
+}
 export function Collapse({ children, defaultActiveKey, ...props }) { return <AntCollapse defaultActiveKey={defaultActiveKey} {...props}>{children}</AntCollapse>; }
 Collapse.Panel = function Panel({ itemKey, header, children, ...props }) { return <AntCollapse.Panel key={itemKey} header={header} {...props}>{children}</AntCollapse.Panel>; };
 export function Tag({ prefixIcon, children, ...props }) { return <AntTag icon={prefixIcon} {...props}>{children}</AntTag>; }
