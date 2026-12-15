@@ -1165,11 +1165,26 @@ async fn all_events(State(state): State<AppState>) -> Result<Json<Value>, ApiErr
 
 async fn software_inventory(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let items = state.with_database(|db| {
-        let mut statement = db.prepare("SELECT s.payload_json FROM snapshots s JOIN (SELECT client_id,MAX(id) id FROM snapshots GROUP BY client_id) x ON x.id=s.id JOIN clients c ON c.client_id=s.client_id WHERE c.deleted_at IS NULL")?;
-        let texts=statement.query_map([],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
-        let mut counts=std::collections::BTreeMap::<(String,String,String),i64>::new();
-        for text in texts { if let Ok(payload)=serde_json::from_str::<UploadPayload>(&text) { for program in payload.hardware.installed_programs { let name=program.name.unwrap_or_default().trim().to_owned(); if !name.is_empty() { *counts.entry((name,program.version.unwrap_or_default(),program.publisher.unwrap_or_default())).or_default()+=1; } } } }
-        Ok(counts.into_iter().map(|((name,version,publisher),devices)|json!({"name":name,"version":version,"publisher":publisher,"devices":devices})).collect::<Vec<_>>())
+        let mut statement = db.prepare("SELECT s.client_id,s.payload_json FROM snapshots s JOIN (SELECT client_id,MAX(id) id FROM snapshots GROUP BY client_id) x ON x.id=s.id JOIN clients c ON c.client_id=s.client_id WHERE c.deleted_at IS NULL")?;
+        let rows=statement.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+        let mut inventory=std::collections::BTreeMap::<(String,String),(String,String,std::collections::BTreeSet<String>,std::collections::BTreeSet<String>)>::new();
+        for (client_id,text) in rows {
+            if let Ok(payload)=serde_json::from_str::<UploadPayload>(&text) {
+                let mut seen=std::collections::HashSet::new();
+                for program in payload.hardware.installed_programs {
+                    let name=program.name.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                    let publisher=program.publisher.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                    if name.is_empty() { continue; }
+                    let key=(name.to_lowercase(),publisher.to_lowercase());
+                    let version=program.version.unwrap_or_default().trim().to_owned();
+                    if !seen.insert((key.clone(),version.clone())) { continue; }
+                    let entry=inventory.entry(key).or_insert_with(||(name,publisher,std::collections::BTreeSet::new(),std::collections::BTreeSet::new()));
+                    entry.2.insert(client_id.clone());
+                    if !version.is_empty() { entry.3.insert(version); }
+                }
+            }
+        }
+        Ok(inventory.into_values().map(|(name,publisher,devices,versions)|json!({"name":name,"version":if versions.len()>1 { format!("{} 个版本",versions.len()) } else { versions.iter().next().cloned().unwrap_or_default() },"versions":versions,"publisher":publisher,"devices":devices.len()})).collect::<Vec<_>>())
     }).await?;
     Ok(Json(json!({"items":items})))
 }
@@ -1257,7 +1272,9 @@ async fn delete_group(
 ) -> Result<Json<Value>, ApiError> {
     state
         .with_database(move |db| {
-            db.execute("DELETE FROM device_groups WHERE id=?1", params![id])?;
+            if db.execute("DELETE FROM device_groups WHERE id=?1", params![id])? == 0 {
+                return Err(ApiError::not_found("分组不存在或已删除"));
+            }
             audit(db, "group_delete", &id.to_string(), "")
         })
         .await?;
@@ -1344,7 +1361,9 @@ async fn delete_tag(
 ) -> Result<Json<Value>, ApiError> {
     state
         .with_database(move |db| {
-            db.execute("DELETE FROM device_tags WHERE id=?1", params![id])?;
+            if db.execute("DELETE FROM device_tags WHERE id=?1", params![id])? == 0 {
+                return Err(ApiError::not_found("标签不存在或已删除"));
+            }
             audit(db, "tag_delete", &id.to_string(), "")
         })
         .await?;
@@ -1661,13 +1680,14 @@ async fn network_statistics_samples(
     JsonPath(id): JsonPath<String>,
     JsonQuery(query): JsonQuery<StatisticsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let days = match query.period.as_str() {
-        "day" => 1,
-        "week" => 7,
-        "month" => 30,
+    let hours = match query.period.as_str() {
+        "point" => 1,
+        "day" => 24,
+        "week" => 24 * 7,
+        "month" => 24 * 30,
         _ => return Err(ApiError::bad_request("invalid period")),
     };
-    let since = (chrono::Utc::now() - chrono::Duration::days(days))
+    let since = (chrono::Utc::now() - chrono::Duration::hours(hours))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let stats = state
         .with_database(move |db| db::network_statistics(db, &id, &since))
