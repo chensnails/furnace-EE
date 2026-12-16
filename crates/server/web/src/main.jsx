@@ -315,7 +315,7 @@ function DevicesPage({ api, onRefresh, devices, total, online, alerts, groups, t
       onCancel={() => setSelected('')}
       width="min(1040px, calc(100vw - 72px))"
       className="device-side-sheet"
-      title={current && <div className="side-sheet-title"><span className={`state-dot ${isOnline(current) ? 'online' : ''}`} /><div><b>{current.note || current.hostname || '未命名设备'}</b><small>{current.manufacturer} {current.model} · {current.client_id}</small></div><Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '在线' : '离线'}</Tag></div>}
+      title={current && <div className="side-sheet-title"><span className={`state-dot ${isOnline(current) ? 'online' : ''}`} /><div><b>{current.note || current.hostname || '未命名设备'}</b><small>{[current.manufacturer, current.model].filter(Boolean).join(' ') || '设备信息待采集'}</small></div><Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '在线' : '离线'}</Tag></div>}
     >
       {current && <DeviceDetail api={api} onRefresh={onRefresh} onDeleted={() => setSelected('')} current={current} details={details} />}
     </SideSheet>
@@ -467,7 +467,7 @@ function statusTone(value) {
   if (/(disk|^警告$)/.test(key)) return 'orange';
   return 'blue';
 }
-function InfoCard({ title, description, items, column = 2, className = '', layout = 'horizontal', bordered = false }) {
+function InfoCard({ title, description, items, column = 2, className = '', layout = 'vertical', bordered = false }) {
   const data = items.filter(Boolean).map(([key, value, span]) => ({ key, value: value ?? '—', ...(span ? { span } : {}) }));
   const responsiveColumn = typeof column === 'number' ? { xs: 1, sm: 2, md: column } : column;
   return <Card className={`inner-card info-card ${className}`} bordered><div className="card-toolbar"><div><Title heading={5}>{title}</Title>{description && <Text type="tertiary" size="small">{description}</Text>}</div></div><Descriptions className="info-descriptions" size="small" layout={layout} bordered={bordered} align="left" column={responsiveColumn} data={data} /></Card>;
@@ -531,8 +531,8 @@ function HardwareView({ hardware }) {
   const audioRows=(hardware.audio||[]).map((item,index)=>({id:index,name:item.name||`音频设备 ${index+1}`}));
   return <>
     <SectionHeading title="硬件配置" description="摘要、计算平台、存储与外设按类别展开" />
-    <InfoCard title="硬件摘要" items={overview} className="hardware-summary" />
-    <div className="hardware-two-col"><InfoCard title="处理器" column={1} items={[['型号',cpu.name||'—'],['核心 / 线程',`${cpu.cores||'—'} / ${cpu.threads||'—'}`],['基础 / 最大频率',`${cpu.base_mhz?`${cpu.base_mhz} MHz`:'—'} / ${cpu.max_mhz?`${cpu.max_mhz} MHz`:'—'}`],['插槽',cpu.socket||'—']]} /><InfoCard title="主板与 BIOS" column={1} items={[['主板',[board.manufacturer,board.product].filter(Boolean).join(' ')||'—'],['BIOS 厂商',board.bios_vendor||'—'],['BIOS 版本',board.bios_version||'—'],['BIOS 日期',board.bios_date||'—']]} /></div>
+    <InfoCard title="硬件摘要" items={overview} column={3} bordered className="hardware-summary structured-card" />
+    <div className="hardware-two-col"><InfoCard title="处理器" column={2} bordered className="structured-card" items={[['型号',cpu.name||'—'],['核心 / 线程',`${cpu.cores||'—'} / ${cpu.threads||'—'}`],['基础 / 最大频率',`${cpu.base_mhz?`${cpu.base_mhz} MHz`:'—'} / ${cpu.max_mhz?`${cpu.max_mhz} MHz`:'—'}`],['插槽',cpu.socket||'—']]} /><InfoCard title="主板与 BIOS" column={2} bordered className="structured-card" items={[['主板',[board.manufacturer,board.product].filter(Boolean).join(' ')||'—'],['BIOS 厂商',board.bios_vendor||'—'],['BIOS 版本',board.bios_version||'—'],['BIOS 日期',board.bios_date||'—']]} /></div>
     <RecordsTable title={`内存 · ${memoryRows.length} 条`} columns={[{title:'插槽',dataIndex:'slot'},{title:'规格',dataIndex:'spec'},{title:'厂商',dataIndex:'vendor'}]} records={memoryRows} empty="未采集到内存条明细" />
     <RecordsTable title={`磁盘 · ${diskRows.length} 块`} columns={[{title:'型号',dataIndex:'name'},{title:'类型 / 总线',dataIndex:'kind'},{title:'容量',dataIndex:'capacity'},{title:'健康',dataIndex:'health',render:(v)=><Tag color={v==='健康'?'green':v==='警告'?'orange':'grey'}>{v}</Tag>},{title:'分区使用量',dataIndex:'partitions'}]} records={diskRows} empty="未采集到磁盘信息" />
     <RecordsTable title={`显卡 · ${gpuRows.length} 块`} columns={[{title:'名称',dataIndex:'name'},{title:'厂商',dataIndex:'vendor'},{title:'显存',dataIndex:'vram'},{title:'驱动',dataIndex:'driver'}]} records={gpuRows} empty="未采集到显卡信息" />
@@ -547,7 +547,7 @@ function HardwareView({ hardware }) {
       {title:'接口 / EDID',dataIndex:'iface'},
     ]} records={displayRows} empty="未采集到显示器信息" />
     <RecordsTable title={`网络适配器 · ${networkRows.length} 个`} columns={[{title:'名称',dataIndex:'name'},{title:'状态',dataIndex:'state',render:(v)=><Tag color={v==='已连接'?'green':'grey'}>{v}</Tag>},{title:'MAC',dataIndex:'mac'},{title:'IP 地址',dataIndex:'address'},{title:'Wi-Fi',dataIndex:'wifi'},{title:'无线详情',dataIndex:'wireless'},{title:'链路速率',dataIndex:'speed'}]} records={networkRows} empty="未采集到物理网卡" />
-    <div className="hardware-two-col"><RecordsTable title={`音频设备 · ${audioRows.length} 个`} columns={[{title:'名称',dataIndex:'name'}]} records={audioRows} empty="未采集到音频设备" /><Card className="inner-card" bordered><Title heading={5}>采集信息</Title><Descriptions className="info-descriptions" size="small" column={1} align="left" data={[['采集时间', hardware.collected_at ? humanTime(hardware.collected_at) : '—'],['采集耗时',hardware.elapsed_ms ? `${hardware.elapsed_ms} ms` : '—'],['采集异常',(hardware.errors||[]).length ? `${hardware.errors.length} 项` : '无']].map(([key,value])=>({key,value}))} />{(hardware.errors||[]).length>0&&<Collapse className="hardware-collapse"><Collapse.Panel itemKey="errors" header="查看采集异常">{hardware.errors.map((item,index)=><div className="collect-error" key={index}><b>{item.section||'未知项目'}</b><span>{item.message||'采集失败'}</span></div>)}</Collapse.Panel></Collapse>}</Card></div>
+    <div className="hardware-two-col"><RecordsTable title={`音频设备 · ${audioRows.length} 个`} columns={[{title:'名称',dataIndex:'name'}]} records={audioRows} empty="未采集到音频设备" /><Card className="inner-card structured-card" bordered><Title heading={5}>采集信息</Title><Descriptions className="info-descriptions" size="small" layout="vertical" bordered column={{xs:1,sm:3}} align="left" data={[['采集时间', hardware.collected_at ? humanTime(hardware.collected_at) : '—'],['采集耗时',hardware.elapsed_ms ? `${hardware.elapsed_ms} ms` : '—'],['采集异常',(hardware.errors||[]).length ? `${hardware.errors.length} 项` : '无']].map(([key,value])=>({key,value}))} />{(hardware.errors||[]).length>0&&<Collapse className="hardware-collapse"><Collapse.Panel itemKey="errors" header="查看采集异常">{hardware.errors.map((item,index)=><div className="collect-error" key={index}><b>{item.section||'未知项目'}</b><span>{item.message||'采集失败'}</span></div>)}</Collapse.Panel></Collapse>}</Card></div>
   </>;
 }
 function SoftwareView({ hardware }) {
@@ -656,7 +656,7 @@ function BaselineResults({ items, selectedId, onSelect }) {
   const status = { compliant: ['green', '符合'], noncompliant: ['red', '不符合'], unknown: ['grey', '待采集'] };
   return <Card className="inner-card" bordered>
     <div className="card-toolbar"><div><Title heading={5}>基线核验结果</Title><Text type="tertiary">依据每台 agnet 最新的软件清单核验；可在设备中心查看对应设备详情。</Text></div><Select value={String(selected?.id)} onChange={onSelect} optionList={items.map((item)=>({value:String(item.id),label:item.name}))}/></div>
-    {selected && <><Descriptions size="small" column={4} align="left" data={[
+    {selected && <><Descriptions className="structured-descriptions" size="small" layout="vertical" bordered column={{xs:1,sm:2,md:4}} align="left" data={[
       {key:'规则',value:`${selected.mode==='required'?'应安装':'不应安装'} · ${selected.program_name}${selected.required_version?` · ${selected.required_version}`:''}`},
       {key:'符合',value:<Tag color="green">{selected.summary.compliant} 台</Tag>},
       {key:'不符合',value:<Tag color="red">{selected.summary.noncompliant} 台</Tag>},

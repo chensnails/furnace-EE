@@ -88,6 +88,14 @@ button, input, textarea, select { font: inherit; }
 .overview-card .ant-descriptions-row > th,
 .overview-card .ant-descriptions-row > td { min-width: 0; }
 .overview-card .ant-descriptions-item-content { font-weight: 500; }
+.structured-card .ant-descriptions-view,
+.structured-descriptions .ant-descriptions-view { overflow: hidden; border-radius: var(--ant-border-radius); }
+.structured-card .ant-descriptions-row > th,
+.structured-card .ant-descriptions-row > td,
+.structured-descriptions .ant-descriptions-row > th,
+.structured-descriptions .ant-descriptions-row > td { min-width: 0; }
+.structured-card .ant-descriptions-item-content,
+.structured-descriptions .ant-descriptions-item-content { overflow-wrap: anywhere; }
 .hardware-collapse, .software-collapse, .raw-data-collapse { margin-bottom: 16px; }
 .collect-error { display: grid; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--ant-color-border-secondary); }
 .collect-error:last-child { border-bottom: 0; }
