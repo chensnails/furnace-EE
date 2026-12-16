@@ -81,7 +81,11 @@ export function Table({ empty, pagination, ...props }) {
       pagination?.onChange?.(nextPage, nextPageSize);
     },
   };
-  return <AntTable {...props} scroll={props.scroll ?? { x: 'max-content' }} pagination={next} locale={empty ? { emptyText: empty } : undefined} />;
+  // Do not force every table to max-content. Hardware names and long version
+  // strings then widened the entire detail drawer and created a page-level
+  // horizontal scrollbar. Tables now fit their container and wrap values;
+  // callers may still opt into a local scroll area with `scroll` explicitly.
+  return <AntTable {...props} tableLayout={props.tableLayout ?? 'fixed'} scroll={props.scroll} pagination={next} locale={empty ? { emptyText: empty } : undefined} />;
 }
 export function SideSheet({ visible, onCancel, closable, ...props }) { return <Drawer open={visible} onClose={onCancel} closable={closable} {...props} />; }
 export function Nav({ items, selectedKeys, onSelect, ...props }) {

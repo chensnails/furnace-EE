@@ -57,9 +57,11 @@ button, input, textarea, select { font: inherit; }
 .device-memberships { display: inline-flex; max-width: 240px; align-items: center; gap: 4px; overflow: hidden; }
 .device-memberships .ant-tag { flex: 0 0 auto; margin-inline-end: 0; }
 
-/* Ant Table owns scrolling. Cells stay compact and page pagination cannot force horizontal overflow. */
-.ant-table-wrapper { max-width: 100%; }
-.ant-table-cell { white-space: nowrap; }
+/* Tables stay inside the drawer: headers are compact, values may wrap instead of widening the page. */
+.ant-table-wrapper { max-width: 100%; min-width: 0; }
+.ant-table-container { max-width: 100%; overflow-x: auto; }
+.ant-table-cell { min-width: 0; overflow-wrap: break-word; word-break: normal; white-space: normal; }
+.ant-table-thead .ant-table-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ant-pagination { display: flex; flex-wrap: wrap; align-items: center; row-gap: 8px; margin-inline: 0 !important; }
 .ant-pagination-total-text { margin-inline-end: auto; white-space: nowrap; }
 .ant-table-row.selected-row > .ant-table-cell { background: color-mix(in srgb, var(--ant-color-primary) 10%, transparent); }
@@ -95,7 +97,9 @@ button, input, textarea, select { font: inherit; }
 .structured-descriptions .ant-descriptions-row > th,
 .structured-descriptions .ant-descriptions-row > td { min-width: 0; }
 .structured-card .ant-descriptions-item-content,
-.structured-descriptions .ant-descriptions-item-content { overflow-wrap: anywhere; }
+.structured-descriptions .ant-descriptions-item-content { overflow-wrap: break-word; word-break: normal; }
+.structured-card .ant-descriptions-table,
+.structured-descriptions .ant-descriptions-table { table-layout: fixed; }
 .hardware-collapse, .software-collapse, .raw-data-collapse { margin-bottom: 16px; }
 .collect-error { display: grid; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--ant-color-border-secondary); }
 .collect-error:last-child { border-bottom: 0; }
@@ -106,11 +110,12 @@ button, input, textarea, select { font: inherit; }
 .side-sheet-title b, .side-sheet-title small { display: block; }
 .side-sheet-title small { overflow: hidden; color: var(--ant-color-text-description); text-overflow: ellipsis; white-space: nowrap; }
 .side-sheet-title > .ant-tag { margin-left: auto; }
-.device-command-bar { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(340px, 1.2fr) auto; align-items: end; gap: 12px; padding: 14px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius-lg); }
+.device-command-bar { display: grid; grid-template-columns: minmax(180px, .7fr) minmax(280px, 1.2fr) auto; align-items: end; gap: 12px; padding: 14px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius-lg); }
 .device-command-field { display: grid; min-width: 0; gap: 6px; }
 .device-command-field .ant-space-compact { display: flex; width: 100%; }
 .device-command-field .ant-input { min-width: 0; flex: 1; }
 .device-command-actions { flex: 0 0 auto; }
+.device-command-actions.ant-space-compact { max-width: 100%; }
 
 .ops-tabs { margin-bottom: 16px; }
 .ops-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }

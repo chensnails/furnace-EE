@@ -313,7 +313,7 @@ function DevicesPage({ api, onRefresh, devices, total, online, alerts, groups, t
     <SideSheet
       visible={Boolean(current)}
       onCancel={() => setSelected('')}
-      width="min(1040px, calc(100vw - 72px))"
+      width="min(1120px, calc(100vw - 24px))"
       className="device-side-sheet"
       title={current && <div className="side-sheet-title"><span className={`state-dot ${isOnline(current) ? 'online' : ''}`} /><div><b>{current.note || current.hostname || '未命名设备'}</b><small>{[current.manufacturer, current.model].filter(Boolean).join(' ') || '设备信息待采集'}</small></div><Tag color={isOnline(current) ? 'green' : 'grey'}>{isOnline(current) ? '在线' : '离线'}</Tag></div>}
     >
