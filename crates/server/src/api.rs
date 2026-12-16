@@ -1,10 +1,10 @@
 use crate::config::{admin_hash_for, sha256};
-use crate::db::{self, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
+use crate::db::{self, AssetSuggestion, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
 use crate::error::{ApiError, error_body};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -20,6 +20,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tower_http::compression::CompressionLayer;
+
+mod ant_assets {
+    include!(concat!(env!("OUT_DIR"), "/ant_assets.rs"));
+}
 
 pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
@@ -115,7 +120,39 @@ struct AssetSearchItem {
 }
 
 fn same_asset_serial(left: &str, right: &str) -> bool {
-    left.trim().eq_ignore_ascii_case(right.trim())
+    let left = canonical_asset_serial(left);
+    let right = canonical_asset_serial(right);
+    !left.is_empty() && left == right
+}
+
+fn canonical_asset_serial(value: &str) -> String {
+    value.chars().filter(|character| character.is_ascii_alphanumeric()).flat_map(char::to_uppercase).collect()
+}
+
+fn serial_similarity(left: &str, right: &str) -> i64 {
+    let left = canonical_asset_serial(left);
+    let right = canonical_asset_serial(right);
+    if left.is_empty() || right.is_empty() { return 0; }
+    if left == right { return 100; }
+    let short = left.len().min(right.len());
+    if short < 8 { return 0; }
+    let common_prefix = left.bytes().zip(right.bytes()).take_while(|(a,b)| a == b).count();
+    let common_suffix = left.bytes().rev().zip(right.bytes().rev()).take_while(|(a,b)| a == b).count();
+    let distance = levenshtein(&left, &right);
+    let base = ((1.0 - distance as f64 / left.len().max(right.len()) as f64) * 100.0).round() as i64;
+    if common_prefix >= 6 || common_suffix >= 6 { base.max(80) } else { base }
+}
+
+fn levenshtein(left: &str, right: &str) -> usize {
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    for (i, a) in left.bytes().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, b) in right.bytes().enumerate() {
+            current.push((previous[j + 1] + 1).min(current[j] + 1).min(previous[j] + usize::from(a != b)));
+        }
+        previous = current;
+    }
+    previous[right.len()]
 }
 
 #[derive(Deserialize)]
@@ -410,6 +447,7 @@ pub fn router(state: AppState) -> Router {
             "/clients/{id}/asset-overrides",
             put(admin_set_asset_overrides),
         )
+        .route("/clients/{id}/asset-suggestion/accept", post(admin_accept_asset_suggestion))
         .route("/assets/sync", post(sync_assets_now))
         .route("/update/install", post(crate::update::install))
         .fallback(not_found)
@@ -433,11 +471,11 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/v1", v1)
         .nest("/api/admin", admin)
         .route("/", get(index))
-        .route("/ant/app.js", get(ant_script))
-        .route("/ant/app.css", get(ant_styles))
+        .route("/ant/{*path}", get(ant_asset))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         .with_state(state)
+        .layer(CompressionLayer::new())
 }
 
 async fn openapi() -> Json<Value> {
@@ -1921,13 +1959,21 @@ async fn admin_set_asset_overrides(
     Ok(Json(json!({"updated": true})))
 }
 
+async fn admin_accept_asset_suggestion(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    state.with_database(move |connection| db::accept_asset_suggestion(connection, &id)).await?;
+    Ok(Json(json!({"updated": true})))
+}
+
 async fn sync_assets_now(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let summary = sync_assets(&state).await?;
     Ok(Json(summary))
 }
 
-/// Hourly read-only asset lookup.  Only exact serial-number matches become associations.
-/// A duplicate match is deliberately recorded as ambiguous instead of guessing.
+/// Hourly read-only asset lookup. Canonical serial equality is safe to associate;
+/// fuzzy serial similarity is saved only as a reviewable suggestion.
 pub fn start_asset_sync(state: AppState) {
     if state.asset_api.is_none() {
         return;
@@ -1957,26 +2003,27 @@ async fn sync_assets(state: &AppState) -> Result<Value, ApiError> {
     let mut matched = 0usize;
     let mut ambiguous = 0usize;
     let mut unmatched = 0usize;
+    let mut suggested = 0usize;
     for (client_id, serials) in candidates {
         if serials.is_empty() {
             let stamp = now.clone();
             state
                 .with_database(move |db| {
-                    db::save_asset_match(db, &client_id, None, None, None, "no_serial", 0, &stamp)
+                    db::save_asset_match(db, &client_id, None, None, None, "no_serial", 0, &stamp, None)
                 })
                 .await?;
             continue;
         }
-        let mut hits: Vec<(AssetSearchItem, String)> = Vec::new();
+        let mut exact_hits: Vec<(AssetSearchItem, String)> = Vec::new();
+        let mut fuzzy_hits: Vec<(AssetSearchItem, String, i64)> = Vec::new();
         for serial in &serials {
-            // The remote search implementation may itself be case-sensitive. Query both
-            // the collected value and its ASCII-normalized form, then compare exactly.
+            // The remote search may be case-sensitive and may preserve separators.
+            // Ask using original, uppercase and canonical forms, then decide locally.
             let normalized = serial.trim().to_ascii_uppercase();
-            let queries = if normalized == serial.trim() {
-                vec![serial.clone()]
-            } else {
-                vec![serial.clone(), normalized]
-            };
+            let canonical = canonical_asset_serial(serial);
+            let mut queries = vec![serial.clone(), normalized];
+            if !canonical.is_empty() { queries.push(canonical); }
+            queries.sort(); queries.dedup();
             for query in queries {
                 let mut endpoint = reqwest::Url::parse(&format!("{}/api/assets", config.url))
                     .map_err(|_| ApiError::internal("资产系统地址无效"))?;
@@ -1998,32 +2045,41 @@ async fn sync_assets(state: &AppState) -> Result<Value, ApiError> {
                     .json()
                     .await
                     .map_err(|_| ApiError::internal("资产系统返回了无效数据"))?;
-                for item in result.items.into_iter().filter(|item| {
-                    item.serial_no
-                        .as_deref()
-                        .is_some_and(|value| same_asset_serial(value, serial))
-                }) {
-                    if !hits
-                        .iter()
-                        .any(|(known, _)| known.epandian_id == item.epandian_id)
-                    {
-                        hits.push((item, serial.clone()));
+                for item in result.items {
+                    let Some(remote_serial) = item.serial_no.as_deref() else { continue; };
+                    if same_asset_serial(remote_serial, serial) {
+                        if !exact_hits.iter().any(|(known, _)| known.epandian_id == item.epandian_id) {
+                            exact_hits.push((item, serial.clone()));
+                        }
+                    } else {
+                        let score = serial_similarity(remote_serial, serial);
+                        if score >= 85 {
+                            if let Some(existing) = fuzzy_hits.iter_mut().find(|(known, _, _)| known.epandian_id == item.epandian_id) {
+                                if score > existing.2 { *existing = (item, serial.clone(), score); }
+                            } else { fuzzy_hits.push((item, serial.clone(), score)); }
+                        }
                     }
                 }
             }
         }
-        let count = hits.len();
+        let count = exact_hits.len();
         let stamp = now.clone();
-        let (code, user, serial, state_name) = if count == 1 {
+        let (code, user, serial, state_name, suggestion) = if count == 1 {
             matched += 1;
-            let (item, serial) = hits.remove(0);
-            (item.asset_code, item.user_name, Some(serial), "matched")
+            let (item, serial) = exact_hits.remove(0);
+            (item.asset_code, item.user_name, Some(serial), "matched", None)
         } else if count > 1 {
             ambiguous += 1;
-            (None, None, None, "ambiguous")
+            (None, None, None, "ambiguous", None)
         } else {
-            unmatched += 1;
-            (None, None, None, "unmatched")
+            fuzzy_hits.sort_by(|left, right| right.2.cmp(&left.2));
+            let decisive = fuzzy_hits.first().filter(|top| fuzzy_hits.get(1).is_none_or(|next| top.2 - next.2 >= 8));
+            if let Some((item, serial, score)) = decisive {
+                if let Some(asset_code) = item.asset_code.clone().filter(|value| !value.trim().is_empty()) {
+                    suggested += 1;
+                    (None, None, None, "suggested", Some(AssetSuggestion { asset_code, user_name: item.user_name.clone(), serial: serial.clone(), score: *score }))
+                } else { unmatched += 1; (None, None, None, "unmatched", None) }
+            } else { unmatched += 1; (None, None, None, "unmatched", None) }
         };
         state
             .with_database(move |db| {
@@ -2036,11 +2092,12 @@ async fn sync_assets(state: &AppState) -> Result<Value, ApiError> {
                     state_name,
                     count,
                     &stamp,
+                    suggestion.as_ref(),
                 )
             })
             .await?;
     }
-    Ok(json!({"matched":matched,"ambiguous":ambiguous,"unmatched":unmatched,"synced_at":now}))
+    Ok(json!({"matched":matched,"suggested":suggested,"ambiguous":ambiguous,"unmatched":unmatched,"synced_at":now}))
 }
 
 async fn health() -> Json<Value> {
@@ -2060,30 +2117,54 @@ async fn index() -> impl IntoResponse {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
-        include_str!("../static/ant/index.html"),
+        ant_assets::INDEX_HTML,
     )
 }
 
-async fn ant_styles() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        include_str!("../static/ant/app.css"),
-    )
-}
-
-async fn ant_script() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        include_str!("../static/ant/app.js"),
-    )
+// 前端产物由 build.rs 内嵌：带哈希的入口/chunk 使用 immutable 长缓存，
+// 其余（如 theme-init.js）保持 no-cache；响应由 CompressionLayer 按 Accept-Encoding 压缩。
+async fn ant_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    let Some(asset) = ant_assets::ASSETS.iter().find(|asset| asset.name == path) else {
+        return not_found().await.into_response();
+    };
+    let hashed = asset.name.starts_with("app.") || asset.name.starts_with("chunk-");
+    let cache_control = if hashed {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|candidate| candidate.trim() == asset.etag)
+        });
+    let mut response = if not_modified {
+        Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()))
+    } else {
+        Response::builder()
+            .header(header::CONTENT_TYPE, asset.content_type)
+            .body(axum::body::Body::from(asset.body))
+            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()))
+    };
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static(cache_control),
+    );
+    if let Ok(etag) = header::HeaderValue::from_str(asset.etag) {
+        response_headers.insert(header::ETAG, etag);
+    }
+    response_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response
 }
 
 async fn not_found() -> (StatusCode, Json<Value>) {
@@ -2099,6 +2180,15 @@ mod tests {
         TelemetryPayload,
     };
     use hwinfo::{HardwareInfo, Os, SerialInfo};
+
+    #[test]
+    fn canonical_asset_serial_ignores_case_and_separators() {
+        assert!(same_asset_serial("XQ1S-9HA 001179", "xq1s9ha001179"));
+        assert!(!same_asset_serial("---", "   "));
+        assert_eq!(serial_similarity("33231Z0176107", "33231Z0176108"), 92);
+        assert_eq!(serial_similarity("ABC", "ABC"), 100);
+        assert_eq!(serial_similarity("ABC", "XYZ"), 0);
+    }
     use tower::ServiceExt;
 
     const TOKEN: &str = "test-token-1234567890";
@@ -2996,6 +3086,91 @@ mod tests {
             .oneshot(authorized("/api/clients/client-1"))
             .await
             .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn index_references_hashed_assets_and_theme_bootstrap() {
+        let (app, _dir) = test_app();
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-cache")
+        );
+        let body = String::from_utf8(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("/ant/theme-init.js"));
+        assert!(body.contains("/ant/app."));
+        assert!(body.contains("type=\"module\""));
+    }
+
+    #[tokio::test]
+    async fn hashed_assets_are_immutable_compressible_and_revalidate_by_etag() {
+        let (app, _dir) = test_app();
+        let script = ant_assets::ASSETS
+            .iter()
+            .find(|asset| asset.name.starts_with("app.") && asset.name.ends_with(".js"))
+            .expect("应存在带哈希的入口脚本");
+        let request = axum::http::Request::builder()
+            .uri(format!("/ant/{}", script.name))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("public, max-age=31536000, immutable")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|value| value.to_str().ok()),
+            Some("gzip")
+        );
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("应返回 ETag")
+            .to_string();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(body.len() < script.body.len(), "gzip 响应应小于原文");
+
+        let request = axum::http::Request::builder()
+            .uri(format!("/ant/{}", script.name))
+            .header(header::IF_NONE_MATCH, &etag)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+        let request = axum::http::Request::builder()
+            .uri("/ant/missing.js")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

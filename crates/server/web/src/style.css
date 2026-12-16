@@ -1,8 +1,12 @@
 :root {
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-  background: #141820;
+  /* 色板由 src/theme/tokens.ts 在运行时写入，这里的取值仅作首屏脚本执行前的兜底。 */
+  --furnace-bg: #141820;
+  background: var(--furnace-bg);
   color-scheme: dark;
 }
+html[data-theme="light"] { --furnace-bg: #f5f7fa; }
+html[data-theme="warm"] { --furnace-bg: #1f1b18; }
 
 * { box-sizing: border-box; }
 body { min-width: 320px; margin: 0; }
@@ -20,13 +24,29 @@ button, input, textarea, select { font: inherit; }
 .main-nav { flex: 1; width: 100%; border-inline-end: 0 !important; }
 .main-nav .ant-menu-item { width: calc(100% - 16px); margin-inline: 8px; }
 .sider-bottom { padding: 16px 20px; border-top: 1px solid var(--ant-color-border-secondary); }
-.main-layout { min-height: 100vh; margin-left: 224px; }
-.topbar { position: sticky; top: 0; z-index: 9; display: flex; height: 60px; align-items: center; justify-content: space-between; padding: 0 28px; border-bottom: 1px solid var(--ant-color-border-secondary); }
-.crumb { font-weight: 600; }
+.main-layout { min-height: 100vh; margin-left: 224px; transition: margin-left .2s ease; }
+.nav-collapsed .main-layout { margin-left: 64px; }
+.topbar { position: sticky; top: 0; z-index: 9; display: flex; height: 60px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 28px; border-bottom: 1px solid var(--ant-color-border-secondary); }
+.topbar-actions { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.topbar-desktop { display: flex; align-items: center; gap: 8px; }
+.topbar-mobile { display: none !important; }
+.connection-tag.is-error { cursor: default; }
+.crumb { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .crumb span { margin: 0 8px; color: var(--ant-color-text-description); }
 .page-content { width: 100%; max-width: 1760px; margin: 0 auto; padding: 28px clamp(16px, 2.2vw, 36px); }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-.page-heading h2 { margin: 4px 0 !important; }
+.page-heading h2, .page-heading h1 { margin: 4px 0 !important; }
+.page-title.ant-typography { font-size: 24px; line-height: 1.3; }
+.login-title.ant-typography { margin: 6px 0 8px !important; font-size: 24px; }
+.card-title { display: block; font-size: 15px; font-weight: 600; }
+.card-title-inline { display: flex; align-items: baseline; gap: 8px; }
+.skip-link { position: fixed; top: -48px; left: 12px; z-index: 100; padding: 8px 14px; border-radius: 6px; background: var(--ant-color-primary); color: var(--ant-color-text-light-solid); transition: top .15s ease; }
+.skip-link:focus { top: 8px; }
+.page-skeleton .stat-grid { margin-top: 16px; }
+.state-card { margin-bottom: 16px; }
+.empty-state { display: grid; justify-items: center; gap: 8px; padding: 12px 0; }
+.chart-legends { display: inline-flex; flex-wrap: wrap; gap: 10px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .overline { color: var(--ant-color-primary) !important; font-size: 11px !important; font-weight: 700; letter-spacing: .12em; }
 .online-dot, .state-dot { display: inline-block; width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: var(--ant-color-text-quaternary); }
 .online-dot, .state-dot.online { background: var(--ant-color-success); }
@@ -150,28 +170,65 @@ button, input, textarea, select { font: inherit; }
 .chart-legend i { width: 8px; height: 8px; border-radius: 50%; }
 
 /* Glass only changes the canvas; component contrast remains governed by Ant tokens. */
-body[theme-mode=glass] { background: radial-gradient(circle at 15% 0, #385777 0, transparent 35%), radial-gradient(circle at 90% 20%, #493d67 0, transparent 28%), #141820; }
-body[theme-mode=glass] .topbar, body[theme-mode=glass] .sider { backdrop-filter: blur(18px) saturate(120%); }
-body[theme-mode=light] { color-scheme: light; }
+html[theme-mode=glass] body { background: var(--furnace-glass-bg, #141820); }
+html[theme-mode=glass] .topbar, html[theme-mode=glass] .sider { backdrop-filter: blur(18px) saturate(120%); }
+html[theme-mode=light] { color-scheme: light; }
 
-@media (max-width: 1180px) {
-  .devices-table .ant-table-thead th:nth-child(2), .devices-table .ant-table-tbody td:nth-child(2), .devices-table .ant-table-thead th:nth-child(5), .devices-table .ant-table-tbody td:nth-child(5) { display: none; }
-}
+/* 筛选区：主筛选一行 + 已选条件 Chip，窄屏自动换行。 */
+.filter-toolbar .ant-input-affix-wrapper { width: min(320px, 60vw); }
+.filter-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.filter-chips .ant-tag { margin-inline-end: 0; }
+.search-hint { display: block; margin-bottom: 10px; }
+.drawer-actions { display: flex; width: 100%; justify-content: space-between; margin-top: 20px; }
+
+/* 移动端设备卡片列表，替代窄屏下难以阅读的固定列宽表格。 */
+.device-card-list { display: grid; gap: 10px; }
+.device-mobile-card { cursor: pointer; }
+.device-mobile-card .ant-card-body { display: grid; gap: 8px; padding: 12px !important; }
+.device-mobile-card.selected-row { border-color: var(--ant-color-primary); }
+.device-mobile-head { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.device-mobile-head b { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-mobile-meta { display: grid; gap: 3px; color: var(--ant-color-text-secondary); font-size: 12px; }
+
+/* 图表悬停提示：十字准线与数值气泡，触摸屏同样可用。 */
+.chart-canvas { position: relative; }
+.chart-hover line { stroke: var(--ant-color-text-description); stroke-dasharray: 4 4; }
+.chart-tooltip { position: absolute; top: 8px; z-index: 2; min-width: 140px; padding: 8px 10px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius); background: var(--ant-color-bg-elevated); box-shadow: var(--ant-box-shadow-secondary); color: var(--ant-color-text); font-size: 12px; pointer-events: none; transform: translateX(-50%); }
+.chart-tooltip-time { margin-bottom: 4px; color: var(--ant-color-text-description); }
+.chart-tooltip-row { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.chart-tooltip-row i { width: 8px; height: 8px; border-radius: 50%; }
+.chart-tooltip-row span { flex: 1; color: var(--ant-color-text-secondary); }
+.chart-tooltip-row b { font-variant-numeric: tabular-nums; }
+
+/* 设备详情信息条：常驻信息只读展示，编辑收敛到弹层。 */
+.device-info-bar { align-items: center; }
+.device-info-item { display: grid; min-width: 0; gap: 4px; }
+.device-info-item b { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 折叠侧栏：Ant Menu 自带提示气泡，文字隐藏由 collapsed 状态驱动。 */
+.ant-layout-sider-collapsed .brand { justify-content: center; padding: 0 10px; }
+.ant-layout-sider-collapsed .brand > div:nth-child(2),
+.ant-layout-sider-collapsed .sider-caption,
+.ant-layout-sider-collapsed .sider-bottom { display: none; }
+.ant-layout-sider-collapsed .main-nav .ant-menu-item { padding-inline: 0 !important; }
+
 @media (max-width: 1000px) {
-  .sider { width: 190px !important; min-width: 190px !important; max-width: 190px !important; }
-  .main-layout { margin-left: 190px; }
   .page-content { padding: 22px 18px; }
   .stat-grid, .network-summary-grid, .telemetry-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hardware-two-col, .ops-two-col, .ops-software-layout { grid-template-columns: 1fr; }
   .ops-device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .topbar { height: 54px; padding-inline: 14px; }
-  .topbar .ant-space > :nth-child(2) { display: none; }
+  .topbar-meta { display: none; }
+  .topbar-desktop { display: none; }
+  .topbar-mobile { display: inline-flex !important; }
   .page-content { padding: 18px 14px; }
   .page-heading, .card-toolbar, .chart-heading, .picker-actions, .section-heading { align-items: flex-start; flex-direction: column; }
   .card-toolbar > .ant-space, .card-toolbar .ant-input { width: 100%; }
-  .card-toolbar .ant-select { flex: 1; }
+  .card-toolbar .ant-select { flex: 1; min-width: 120px; }
+  .filter-toolbar { width: 100%; }
+  .filter-toolbar .ant-input-affix-wrapper { width: 100%; }
   .device-command-bar { grid-template-columns: 1fr; align-items: stretch; }
   .device-command-actions { justify-self: start; }
   .detail-tabs .ant-tabs-nav, .identity-tabs .ant-tabs-nav { overflow-x: auto; }
@@ -179,12 +236,7 @@ body[theme-mode=light] { color-scheme: light; }
   .line-chart { height: 190px; }
 }
 @media (max-width: 640px) {
-  .sider { width: 56px !important; min-width: 56px !important; max-width: 56px !important; }
   .brand { height: 60px; padding: 0 10px; }
-  .brand > div:nth-child(2), .sider-caption, .sider-bottom, .main-nav .ant-menu-title-content { display: none; }
-  .main-nav .ant-menu-item { display: grid; place-items: center; padding-inline: 0 !important; }
-  .main-layout { margin-left: 56px; }
-  .topbar .ant-space > :nth-child(n + 2) { display: none; }
   .page-content { padding: 14px 10px; }
   .stat-grid, .network-summary-grid, .telemetry-summary, .telemetry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .software-summary { grid-template-columns: 1fr; }

@@ -1,0 +1,56 @@
+import { useEffect, useRef } from 'react';
+
+export interface PollingOptions {
+  intervalMs?: number;
+  maxIntervalMs?: number;
+  enabled?: boolean;
+  /** 页面不可见时暂停轮询，重新可见时立即补一次 */
+  pauseWhenHidden?: boolean;
+}
+
+/**
+ * 通用轮询：任务返回 true 表示成功（恢复基础间隔），false 表示失败（指数退避）。
+ * 组件卸载或禁用时自动清理定时器。
+ */
+export function usePolling(task: () => Promise<boolean>, options: PollingOptions = {}): void {
+  const { intervalMs = 30_000, maxIntervalMs = 120_000, enabled = true, pauseWhenHidden = true } = options;
+  const taskRef = useRef(task);
+  taskRef.current = task;
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    let cancelled = false;
+    let timer: number | undefined;
+    let delay = intervalMs;
+
+    const schedule = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(run, delay);
+    };
+    const run = async () => {
+      if (cancelled) return;
+      if (pauseWhenHidden && document.hidden) {
+        schedule();
+        return;
+      }
+      let ok = false;
+      try { ok = await taskRef.current(); } catch { ok = false; }
+      if (cancelled) return;
+      delay = ok ? intervalMs : Math.min(delay * 2, maxIntervalMs);
+      schedule();
+    };
+    const onVisible = () => {
+      if (cancelled || document.hidden) return;
+      window.clearTimeout(timer);
+      delay = intervalMs;
+      void run();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    schedule();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [enabled, intervalMs, maxIntervalMs, pauseWhenHidden]);
+}

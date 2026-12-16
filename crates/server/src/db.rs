@@ -44,6 +44,19 @@ pub struct ClientSummary {
     /// The exact Furnace serial that uniquely matched the external asset record.
     pub asset_matched_serial: Option<String>,
     pub asset_synced_at: Option<String>,
+    /// Fuzzy serial results remain suggestions until an administrator confirms them.
+    pub asset_suggestion_code: Option<String>,
+    pub asset_suggestion_user: Option<String>,
+    pub asset_suggestion_serial: Option<String>,
+    pub asset_suggestion_score: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AssetSuggestion {
+    pub asset_code: String,
+    pub user_name: Option<String>,
+    pub serial: String,
+    pub score: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,6 +237,18 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         );
         CREATE INDEX IF NOT EXISTS idx_client_assets_state ON client_assets(match_state);",
     )?;
+    let asset_columns = connection
+        .prepare("PRAGMA table_info(client_assets)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !asset_columns.iter().any(|column| column == "suggested_asset_code") {
+        connection.execute_batch(
+            "ALTER TABLE client_assets ADD COLUMN suggested_asset_code TEXT;
+             ALTER TABLE client_assets ADD COLUMN suggested_user_name TEXT;
+             ALTER TABLE client_assets ADD COLUMN suggested_serial TEXT;
+             ALTER TABLE client_assets ADD COLUMN suggested_score INTEGER;",
+        )?;
+    }
     for table in ["snapshots", "telemetry"] {
         let columns = connection
             .prepare(&format!("PRAGMA table_info({table})"))?
@@ -748,8 +773,8 @@ pub fn clients(connection: &Connection) -> Result<Vec<ClientSummary>, ApiError> 
                 c.client_kind,
                 COALESCE(NULLIF(c.asset_code_override,''),a.asset_code),
                 COALESCE(NULLIF(c.user_name_override,''),a.user_name),
-                a.match_state, a.synced_at
-                ,a.matched_serial
+                a.match_state, a.synced_at, a.matched_serial,
+                a.suggested_asset_code, a.suggested_user_name, a.suggested_serial, a.suggested_score
          FROM clients c
          LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
          LEFT JOIN client_assets a ON a.client_id = c.client_id
@@ -1262,6 +1287,10 @@ fn client_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientSummary> {
         asset_match_state: row.get(18)?,
         asset_synced_at: row.get(19)?,
         asset_matched_serial: row.get(20)?,
+        asset_suggestion_code: row.get(21)?,
+        asset_suggestion_user: row.get(22)?,
+        asset_suggestion_serial: row.get(23)?,
+        asset_suggestion_score: row.get(24)?,
     })
 }
 
@@ -1789,6 +1818,16 @@ pub fn asset_serial_candidates(
                             }
                         }
                     }
+                    if let Some(displays) = value.pointer("/serials/displays").and_then(Value::as_array) {
+                        for display in displays {
+                            if let Some(serial) = display.get("serial").and_then(Value::as_str) {
+                                let serial = serial.trim();
+                                if !serial.is_empty() && !values.iter().any(|known: &String| known.eq_ignore_ascii_case(serial)) {
+                                    values.push(serial.to_string());
+                                }
+                            }
+                        }
+                    }
                 }
             }
             (client_id, values)
@@ -1805,12 +1844,36 @@ pub fn save_asset_match(
     match_state: &str,
     matched_count: usize,
     synced_at: &str,
+    suggestion: Option<&AssetSuggestion>,
 ) -> Result<(), ApiError> {
     connection.execute(
-        "INSERT INTO client_assets(client_id,asset_code,user_name,matched_serial,match_state,matched_count,synced_at) VALUES(?1,?2,?3,?4,?5,?6,?7)
-         ON CONFLICT(client_id) DO UPDATE SET asset_code=excluded.asset_code,user_name=excluded.user_name,matched_serial=excluded.matched_serial,match_state=excluded.match_state,matched_count=excluded.matched_count,synced_at=excluded.synced_at",
-        params![client_id, asset_code, user_name, matched_serial, match_state, matched_count as i64, synced_at],
+        "INSERT INTO client_assets(client_id,asset_code,user_name,matched_serial,match_state,matched_count,synced_at,suggested_asset_code,suggested_user_name,suggested_serial,suggested_score) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(client_id) DO UPDATE SET
+           asset_code=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.asset_code ELSE excluded.asset_code END,
+           user_name=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.user_name ELSE excluded.user_name END,
+           matched_serial=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.matched_serial ELSE excluded.matched_serial END,
+           match_state=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.match_state ELSE excluded.match_state END,
+           matched_count=excluded.matched_count,synced_at=excluded.synced_at,
+           suggested_asset_code=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_asset_code END,
+           suggested_user_name=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_user_name END,
+           suggested_serial=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_serial END,
+           suggested_score=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_score END",
+        params![client_id, asset_code, user_name, matched_serial, match_state, matched_count as i64, synced_at, suggestion.map(|item| item.asset_code.as_str()), suggestion.and_then(|item| item.user_name.as_deref()), suggestion.map(|item| item.serial.as_str()), suggestion.map(|item| item.score)],
     )?;
+    Ok(())
+}
+
+pub fn accept_asset_suggestion(connection: &mut Connection, client_id: &str) -> Result<(), ApiError> {
+    let suggestion = connection.query_row(
+        "SELECT suggested_asset_code,suggested_user_name,suggested_serial FROM client_assets WHERE client_id=?1 AND match_state='suggested'",
+        params![client_id],
+        |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)),
+    ).optional()?;
+    let Some((Some(code), user, Some(serial))) = suggestion else { return Err(ApiError::bad_request("没有可确认的智能匹配候选")); };
+    let transaction = connection.transaction()?;
+    transaction.execute("UPDATE clients SET asset_code_override=?2,user_name_override=?3 WHERE client_id=?1 AND deleted_at IS NULL", params![client_id, code, user.clone().unwrap_or_default()])?;
+    transaction.execute("UPDATE client_assets SET asset_code=?2,user_name=?3,matched_serial=?4,match_state='confirmed_suggestion',suggested_asset_code=NULL,suggested_user_name=NULL,suggested_serial=NULL,suggested_score=NULL WHERE client_id=?1", params![client_id, code, user, serial])?;
+    transaction.commit()?;
     Ok(())
 }
 
@@ -1894,8 +1957,8 @@ fn find_client(
                     c.client_kind,
                     COALESCE(NULLIF(c.asset_code_override,''),a.asset_code),
                     COALESCE(NULLIF(c.user_name_override,''),a.user_name),
-                    a.match_state, a.synced_at
-                    ,a.matched_serial
+                    a.match_state, a.synced_at, a.matched_serial,
+                    a.suggested_asset_code, a.suggested_user_name, a.suggested_serial, a.suggested_score
              FROM clients c
              LEFT JOIN telemetry_latest t ON t.client_id = c.client_id
              LEFT JOIN client_assets a ON a.client_id = c.client_id
