@@ -94,17 +94,20 @@ button, input, textarea, select { font: inherit; }
 .side-sheet-title b, .side-sheet-title small { display: block; }
 .side-sheet-title small { overflow: hidden; color: var(--ant-color-text-description); text-overflow: ellipsis; white-space: nowrap; }
 .side-sheet-title > .ant-tag { margin-left: auto; }
-.device-command-bar { flex-wrap: wrap; padding: 12px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius-lg); }
-.device-command-input { display: flex; min-width: 0; flex: 1; align-items: center; gap: 10px; }
-.device-command-input > .ant-typography { white-space: nowrap; }
-.device-command-input .ant-input { width: min(320px, 36vw); }
+.device-command-bar { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(340px, 1.2fr) auto; align-items: end; gap: 12px; padding: 14px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius-lg); }
+.device-command-field { display: grid; min-width: 0; gap: 6px; }
+.device-command-field .ant-space-compact { display: flex; width: 100%; }
+.device-command-field .ant-input { min-width: 0; flex: 1; }
 .device-command-actions { flex: 0 0 auto; }
 
 .ops-tabs { margin-bottom: 16px; }
-.ops-device-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); max-height: 270px; gap: 10px; overflow: auto; padding: 12px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius-lg); }
-.ops-device-option, .entity-row { display: flex; min-width: 0; align-items: center; gap: 10px; }
-.ops-device-option { justify-content: space-between; padding: 8px 10px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius); }
-.ops-device-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.ops-selection-toolbar > .ant-input-affix-wrapper { width: min(360px, 100%); }
+.ops-selection-toolbar > .ant-select { min-width: 150px; }
+.ops-device-table .ant-table-selection-column { width: 48px; }
+.ops-device-name { display: grid; min-width: 0; gap: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-device-name small { overflow: hidden; color: var(--ant-color-text-description); font-size: 12px; text-overflow: ellipsis; }
+.entity-row { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .entity-row { padding: 12px 0; border-top: 1px solid var(--ant-color-border-secondary); }
 .entity-row > i { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; }
 .entity-row > b { min-width: 90px; }
@@ -152,8 +155,8 @@ body[theme-mode=light] { color-scheme: light; }
   .page-heading, .card-toolbar, .chart-heading, .picker-actions, .section-heading { align-items: flex-start; flex-direction: column; }
   .card-toolbar > .ant-space, .card-toolbar .ant-input { width: 100%; }
   .card-toolbar .ant-select { flex: 1; }
-  .device-command-bar, .device-command-input { align-items: stretch; flex-direction: column; }
-  .device-command-input .ant-input { width: 100%; }
+  .device-command-bar { grid-template-columns: 1fr; align-items: stretch; }
+  .device-command-actions { justify-self: start; }
   .detail-tabs .ant-tabs-nav, .identity-tabs .ant-tabs-nav { overflow-x: auto; }
   .detail-tabs .ant-tabs-tab, .identity-tabs .ant-tabs-tab { flex: 0 0 auto; white-space: nowrap; }
   .line-chart { height: 190px; }
@@ -167,7 +170,7 @@ body[theme-mode=light] { color-scheme: light; }
   .topbar .ant-space > :nth-child(n + 2) { display: none; }
   .page-content { padding: 14px 10px; }
   .stat-grid, .network-summary-grid, .telemetry-summary, .telemetry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .software-summary, .ops-device-grid { grid-template-columns: 1fr; }
+  .software-summary { grid-template-columns: 1fr; }
   .inline-create, .number-field { grid-template-columns: 1fr; }
   .device-side-sheet .ant-drawer-body { padding: 14px 12px; }
   .entity-row { flex-wrap: wrap; }

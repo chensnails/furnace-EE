@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Badge as AntBadge, Button as AntButton, Card as AntCard, Checkbox as AntCheckbox,
   Collapse as AntCollapse, ConfigProvider, Descriptions as AntDescriptions, Drawer,
@@ -56,8 +56,15 @@ export function Tag({ prefixIcon, children, ...props }) { return <AntTag icon={p
 export function Empty({ title, description, ...props }) { return <AntEmpty description={<span><b>{title}</b>{description && <small className="empty-description">{description}</small>}</span>} {...props} />; }
 export function Descriptions({ data, column, ...props }) { return <AntDescriptions column={column} items={(data || []).map((item) => ({ key: item.key, label: item.key, children: item.value, span: item.span }))} {...props} />; }
 export function Table({ empty, pagination, ...props }) {
+  // Keep pagination state in the adapter. Passing a fixed pageSize without an
+  // onChange handler makes Ant reset the user's page-size choice on every
+  // parent render, which was the reason the "每页数量" control appeared inert.
+  const [page, setPage] = useState(pagination?.current || 1);
+  const [pageSize, setPageSize] = useState(pagination?.pageSize || 10);
   const next = pagination === false ? false : {
     ...(pagination || {}),
+    current: page,
+    pageSize,
     pageSizeOptions: pagination?.pageSizeOpts,
     showSizeChanger: pagination?.showSizeChanger,
     // Ant 的响应式分页会在窄屏收敛页码；保留每页数量选择，移除易溢出的“跳至”输入框。
@@ -65,6 +72,14 @@ export function Table({ empty, pagination, ...props }) {
     responsive: true,
     showLessItems: true,
     showTotal: pagination?.showTotal ? (total, range) => `显示第 ${range[0]}-${range[1]} 条，共 ${total} 条` : undefined,
+    onChange: (nextPage, nextPageSize) => {
+      setPage(nextPage);
+      if (nextPageSize !== pageSize) {
+        setPageSize(nextPageSize);
+        setPage(1);
+      }
+      pagination?.onChange?.(nextPage, nextPageSize);
+    },
   };
   return <AntTable {...props} scroll={props.scroll ?? { x: 'max-content' }} pagination={next} locale={empty ? { emptyText: empty } : undefined} />;
 }
