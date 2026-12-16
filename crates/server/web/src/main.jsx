@@ -18,6 +18,8 @@ const { Title, Text } = Typography;
 const SESSION_KEY = 'furnace-server.credentials';
 const ONLINE_MS = 120_000;
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+const THEME_KEY = 'furnace-ui.theme';
+const FAVORITES_KEY = 'furnace-ui.favorites';
 const tablePagination = (pageSize = 10) => ({ pageSize, showTotal: true, showSizeChanger: true, pageSizeOpts: PAGE_SIZE_OPTIONS, showQuickJumper: true });
 
 function credentialsRead() { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch { return ''; } }
@@ -48,7 +50,7 @@ class AppErrorBoundary extends React.Component {
 
 function App() {
   const [credentials, setCredentials] = useState(credentialsRead);
-  const [theme, setTheme] = useState(() => { try { return localStorage.getItem('furnace-semi.theme') || 'glass'; } catch { return 'glass'; } });
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem(THEME_KEY) || localStorage.getItem('furnace-semi.theme') || 'glass'; } catch { return 'glass'; } });
   const [loginError, setLoginError] = useState('');
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState((location.hash.slice(1) || 'devices') === 'events' ? 'alerts' : location.hash.slice(1) || 'devices');
@@ -116,7 +118,7 @@ function App() {
   }, [api, credentials]);
 
   useEffect(() => { if (credentials) void refresh(); }, [credentials, refresh]);
-  useEffect(() => { document.body.setAttribute('theme-mode', theme); try { localStorage.setItem('furnace-semi.theme', theme); } catch {} }, [theme]);
+  useEffect(() => { document.body.setAttribute('theme-mode', theme); try { localStorage.setItem(THEME_KEY, theme); } catch {} }, [theme]);
   useEffect(() => {
     if (!credentials || !query.trim()) { setSnapshotMatches(new Set()); setSearchingSnapshots(false); return undefined; }
     let cancelled = false;
@@ -194,9 +196,27 @@ function App() {
   ];
 
   const darkTheme = theme !== 'light';
-  const palette = theme === 'warm' ? { primary: '#d98c4a', success: '#5bbd93', warning: '#dca15d' } : { primary: '#5d9eea', success: '#54c899', warning: '#e9a657' };
+  const palette = theme === 'warm'
+    ? { primary: '#d8965b', success: '#5cbf8a', warning: '#e7b15d', background: '#1f1b18', container: '#29231e', elevated: '#312a24', text: '#f6eee7', border: '#4a3f35' }
+    : theme === 'light'
+      ? { primary: '#1677ff', success: '#1f9d70', warning: '#d48806', background: '#f5f7fa', container: '#ffffff', elevated: '#ffffff', text: '#1f2329', border: '#d9dfe7' }
+      : { primary: '#5d9eea', success: '#54c899', warning: '#e9a657', background: '#141820', container: '#1d2430', elevated: '#252f3d', text: '#f2f5f9', border: '#344152' };
   return <ConfigProvider
-    theme={{ algorithm: darkTheme ? AntTheme.darkAlgorithm : AntTheme.defaultAlgorithm, token: { colorPrimary: palette.primary, colorSuccess: palette.success, colorWarning: palette.warning, borderRadius: 8, fontFamily: 'Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif' } }}
+    theme={{
+      cssVar: true,
+      algorithm: darkTheme ? AntTheme.darkAlgorithm : AntTheme.defaultAlgorithm,
+      token: {
+        colorPrimary: palette.primary, colorSuccess: palette.success, colorWarning: palette.warning,
+        colorBgBase: palette.background, colorBgContainer: palette.container, colorBgElevated: palette.elevated,
+        colorText: palette.text, colorBorder: palette.border, borderRadius: 8,
+        fontFamily: 'Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif',
+      },
+      components: {
+        Layout: { headerBg: palette.container, siderBg: palette.container, bodyBg: palette.background },
+        Card: { headerBg: 'transparent' },
+        Table: { headerBg: palette.elevated },
+      },
+    }}
     getPopupContainer={(trigger) => trigger?.parentElement || document.body}
   >
     <Layout className="shell">
@@ -247,7 +267,7 @@ function Login({ onSubmit, error, busy }) {
 
 function DevicesPage({ api, onRefresh, devices, total, online, alerts, groups, tags, groupFilter, setGroupFilter, tagFilter, setTagFilter, query, setQuery, searching, status, setStatus, selected, setSelected, current, details }) {
   const [osFilter,setOsFilter]=useState('all'); const [changeFilter,setChangeFilter]=useState('all'); const [sort,setSort]=useState('recent');
-  const [favorites,setFavorites]=useState(()=>{try{return new Set(JSON.parse(localStorage.getItem('furnace-semi.favorites')||'[]'));}catch{return new Set();}});
+  const [favorites,setFavorites]=useState(()=>{try{return new Set(JSON.parse(localStorage.getItem(FAVORITES_KEY)||localStorage.getItem('furnace-semi.favorites')||'[]'));}catch{return new Set();}});
   const osOptions=[...new Set(devices.map((v)=>v.os_name).filter(Boolean))].sort();
   const visible=devices.filter((v)=>(osFilter==='all'||v.os_name===osFilter)&&(changeFilter==='all'||(changeFilter==='changed'?v.part_change_versions>0:v.part_change_versions===0))).slice();
   if(sort==='name')visible.sort((a,b)=>(a.note||a.hostname||'').localeCompare(b.note||b.hostname||'','zh-CN'));
@@ -256,7 +276,7 @@ function DevicesPage({ api, onRefresh, devices, total, online, alerts, groups, t
   else if(sort==='cpu')visible.sort((a,b)=>(b.cpu_percent||0)-(a.cpu_percent||0));
   else if(sort==='memory')visible.sort((a,b)=>(b.memory_percent||0)-(a.memory_percent||0));
   if(sort==='favorite')visible.sort((a,b)=>Number(favorites.has(b.client_id))-Number(favorites.has(a.client_id)));
-  function toggleFavorite(id){setFavorites((old)=>{const next=new Set(old);next.has(id)?next.delete(id):next.add(id);localStorage.setItem('furnace-semi.favorites',JSON.stringify([...next]));return next;});}
+  function toggleFavorite(id){setFavorites((old)=>{const next=new Set(old);next.has(id)?next.delete(id):next.add(id);localStorage.setItem(FAVORITES_KEY,JSON.stringify([...next]));return next;});}
   const columns = [
     { title: '设备', dataIndex: 'hostname', render: (_, row) => <div className="device-row">
       <button className="device-cell" onClick={() => setSelected(row.client_id)}><span className={`state-dot ${isOnline(row) ? 'online' : ''}`} /><span><b>{row.note || row.hostname || '未命名设备'}</b><small>{row.manufacturer} {row.model}</small></span></button>

@@ -60,10 +60,13 @@ export function Table({ empty, pagination, ...props }) {
     ...(pagination || {}),
     pageSizeOptions: pagination?.pageSizeOpts,
     showSizeChanger: pagination?.showSizeChanger,
-    showQuickJumper: pagination?.showQuickJumper,
+    // Ant 的响应式分页会在窄屏收敛页码；保留每页数量选择，移除易溢出的“跳至”输入框。
+    showQuickJumper: false,
+    responsive: true,
+    showLessItems: true,
     showTotal: pagination?.showTotal ? (total, range) => `显示第 ${range[0]}-${range[1]} 条，共 ${total} 条` : undefined,
   };
-  return <AntTable {...props} pagination={next} locale={empty ? { emptyText: empty } : undefined} />;
+  return <AntTable {...props} scroll={props.scroll ?? { x: 'max-content' }} pagination={next} locale={empty ? { emptyText: empty } : undefined} />;
 }
 export function SideSheet({ visible, onCancel, closable, ...props }) { return <Drawer open={visible} onClose={onCancel} closable={closable} {...props} />; }
 export function Nav({ items, selectedKeys, onSelect, ...props }) {
