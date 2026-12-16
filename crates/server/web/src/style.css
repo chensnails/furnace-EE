@@ -84,6 +84,10 @@ button, input, textarea, select { font: inherit; }
 .software-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .info-descriptions .ant-descriptions-item-label { color: var(--ant-color-text-secondary); }
 .info-descriptions .ant-descriptions-item-content { overflow-wrap: anywhere; }
+.overview-card .ant-descriptions-view { overflow: hidden; border-radius: var(--ant-border-radius); }
+.overview-card .ant-descriptions-row > th,
+.overview-card .ant-descriptions-row > td { min-width: 0; }
+.overview-card .ant-descriptions-item-content { font-weight: 500; }
 .hardware-collapse, .software-collapse, .raw-data-collapse { margin-bottom: 16px; }
 .collect-error { display: grid; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--ant-color-border-secondary); }
 .collect-error:last-child { border-bottom: 0; }

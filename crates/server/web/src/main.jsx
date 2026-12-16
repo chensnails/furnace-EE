@@ -467,10 +467,10 @@ function statusTone(value) {
   if (/(disk|^警告$)/.test(key)) return 'orange';
   return 'blue';
 }
-function InfoCard({ title, description, items, column = 2, className = '' }) {
+function InfoCard({ title, description, items, column = 2, className = '', layout = 'horizontal', bordered = false }) {
   const data = items.filter(Boolean).map(([key, value, span]) => ({ key, value: value ?? '—', ...(span ? { span } : {}) }));
   const responsiveColumn = typeof column === 'number' ? { xs: 1, sm: 2, md: column } : column;
-  return <Card className={`inner-card info-card ${className}`} bordered><div className="card-toolbar"><div><Title heading={5}>{title}</Title>{description && <Text type="tertiary" size="small">{description}</Text>}</div></div><Descriptions className="info-descriptions" size="small" align="left" column={responsiveColumn} data={data} /></Card>;
+  return <Card className={`inner-card info-card ${className}`} bordered><div className="card-toolbar"><div><Title heading={5}>{title}</Title>{description && <Text type="tertiary" size="small">{description}</Text>}</div></div><Descriptions className="info-descriptions" size="small" layout={layout} bordered={bordered} align="left" column={responsiveColumn} data={data} /></Card>;
 }
 function SectionHeading({ title, description, extra }) {
   return <div className="section-heading"><div><Title heading={5}>{title}</Title>{description && <Text type="tertiary" size="small">{description}</Text>}</div>{extra}</div>;
@@ -479,10 +479,9 @@ function OverviewView({ current, snapshots, agnetStatus, telemetry }) {
   const identity = [
     ['设备名称', current.note || current.hostname || '未命名设备'],
     ['主机名', current.hostname || '—'],
-    ['设备标识', current.client_id, 2],
+    ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'],
     ['厂商 / 型号', [current.manufacturer,current.model].filter(Boolean).join(' ') || '—'],
     ['操作系统', current.os_name || '—'],
-    ['设备类型', current.client_kind === 'probe' ? 'agnet 后台节点' : '桌面客户端'],
     ['使用人', current.user_name || '—'],
     ['资产编码', current.asset_code || '—'],
     ['资产匹配', current.asset_match_state === 'matched' ? '序列号已匹配' : current.asset_match_state === 'ambiguous' ? '存在多个匹配，待确认' : current.asset_match_state === 'unmatched' ? '未匹配到资产' : current.asset_match_state === 'no_serial' ? '未采集整机序列号' : '未同步'],
@@ -504,9 +503,9 @@ function OverviewView({ current, snapshots, agnetStatus, telemetry }) {
   ] : [];
   return <>
     <SectionHeading title="设备概况" description="身份、连接状态与采集覆盖，一屏内完成核对" />
-    <InfoCard title="设备身份" description="用于识别这台终端的固定信息" items={identity} />
-    <InfoCard title="运行状态" description="最近一次连接与客户端版本" items={runtime} />
-    {telemetry && <InfoCard title="最近遥测" description="最后一次采集到的资源状态" items={telemetryItems} column={2} />}
+    <InfoCard title="设备身份" description="用于识别终端与核对资产归属" items={identity} column={3} layout="vertical" bordered className="overview-card" />
+    <InfoCard title="运行状态" description="最近连接、客户端和采集状态" items={runtime} column={3} layout="vertical" bordered className="overview-card" />
+    {telemetry && <InfoCard title="最近遥测" description="最后一次采集到的资源状态" items={telemetryItems} column={3} layout="vertical" bordered className="overview-card" />}
   </>;
 }
 function HardwareView({ hardware }) {
