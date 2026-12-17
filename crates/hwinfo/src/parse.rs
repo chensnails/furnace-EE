@@ -697,31 +697,26 @@ pub fn nvme_health(log: &[u8]) -> Option<crate::DiskHealth> {
 }
 
 /// 解析 SMART READ DATA 返回的 512 字节属性表(SATA SSD / 机械盘通用)。
-/// 只认能对应到具体 SMART 属性的字段,厂商自定义的原始计数只在明显合理时采用,
-/// 拿不到就留 `None`,避免把位数不同的原始值显示成天文数字。
+/// 只解析常见基础属性；厂商自定义寿命和读写量未能确定单位时留空。
 pub fn ata_health(data: &[u8], is_ssd: bool) -> Option<crate::DiskHealth> {
     if data.len() < 512 {
         return None;
     }
-    // 前两字节是结构和属性数量;属性项固定 12 字节,最多 30 项
-    let count = usize::from(data[2]);
-    if count == 0 || count > 30 || 2 + count * 12 > 512 {
-        return None;
-    }
+    // 前两字节是修订号，后面是 30 个固定长度属性槽；ID 为 0 表示空槽。
     let mut health = crate::DiskHealth {
         source: Some(if is_ssd { "SATA SSD" } else { "HDD" }.into()),
         ..Default::default()
     };
     // SMART 属性:ID、标志、当前值、最差值、6 字节原始值(小端)
     let mut found = false;
-    let mut written_lba: Option<u64> = None;
-    let mut read_lba: Option<u64> = None;
-    for i in 0..count {
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..30 {
         let entry = &data[2 + i * 12..2 + (i + 1) * 12];
         let id = entry[0];
-        let current = entry[3];
+        if id == 0 { continue; }
+        if !seen.insert(id) { return None; }
         let raw = u64::from_le_bytes([
-            entry[4], entry[5], entry[6], entry[7], entry[8], entry[9], 0, 0,
+            entry[5], entry[6], entry[7], entry[8], entry[9], entry[10], 0, 0,
         ]);
         // 16 位计数器:低两字节就是值;部分厂商把高位塞进原始值,取低 16 位更稳
         let raw16 = || raw & 0xFFFF;
@@ -743,8 +738,10 @@ pub fn ata_health(data: &[u8], is_ssd: bool) -> Option<crate::DiskHealth> {
                 found = true;
             }
             194 => {
-                health.temperature_celsius = Some(u8::try_from(raw16()).unwrap_or(255));
-                found = true;
+                if let Ok(value) = u8::try_from(raw16()) && value <= 100 {
+                    health.temperature_celsius = Some(value);
+                    found = true;
+                }
             }
             197 => {
                 health.pending_sectors = Some(raw16());
@@ -754,30 +751,12 @@ pub fn ata_health(data: &[u8], is_ssd: bool) -> Option<crate::DiskHealth> {
                 health.uncorrectable_sectors = Some(raw16());
                 found = true;
             }
-            // 常见 SSD 剩余寿命属性:归一化当前值就是百分比
-            0xB1 | 0xCA | 0xE9 if is_ssd && (1..=100).contains(&current) => {
-                health.life_left_percent = Some(current);
-                found = true;
-            }
-            // Intel 230/231、部分厂商 241/242:累计 LBA 数,乘 512 得字节
-            230 | 241 => {
-                written_lba = Some(raw);
-                found = true;
-            }
-            231 | 242 => {
-                read_lba = Some(raw);
-                found = true;
-            }
             _ => {}
         }
     }
     if !found {
         return None;
     }
-    // 低于 2^40 个 LBA(约 500 TB)才当真,避免把厂商打包格式当字节数
-    let bytes = |lba: u64| (lba < (1u64 << 40)).then(|| lba.saturating_mul(512));
-    health.written_bytes = written_lba.and_then(bytes);
-    health.read_bytes = read_lba.and_then(bytes);
     health.media_errors = health.uncorrectable_sectors;
     Some(health)
 }
@@ -1386,17 +1365,17 @@ mod tests {
         assert_eq!(nvme_health(&log), None);
     }
 
-    /// 造一份 SMART 属性表:每项 12 字节(编号、标志、当前值、最差值、6 字节原始值)
+    /// SMART READ DATA：修订号 + 30 个属性槽（ID、双字节标志、当前值、最差值、6 字节原始值、保留字节）。
     fn sample_smart(attributes: &[(u8, u8, u64)]) -> Vec<u8> {
         let mut data = vec![0u8; 512];
-        data[2] = attributes.len() as u8;
+        data[0] = 1;
         for (i, &(id, current, raw)) in attributes.iter().enumerate() {
             let entry = &mut data[2 + i * 12..2 + (i + 1) * 12];
             entry[0] = id;
             entry[1] = 0x32;
-            entry[2] = current;
             entry[3] = current;
-            entry[4..10].copy_from_slice(&raw.to_le_bytes()[..6]);
+            entry[4] = current;
+            entry[5..11].copy_from_slice(&raw.to_le_bytes()[..6]);
         }
         data
     }
@@ -1417,7 +1396,7 @@ mod tests {
     }
 
     #[test]
-    fn ata_固态盘寿命与写入量() {
+    fn ata_厂商自定义寿命与写入量保持未知() {
         let data = sample_smart(&[
             (9, 100, 500),
             (0xB1, 87, 0), // 剩余寿命 87%
@@ -1426,17 +1405,25 @@ mod tests {
         ]);
         let h = ata_health(&data, true).expect("应解析成功");
         assert_eq!(h.source.as_deref(), Some("SATA SSD"));
-        assert_eq!(h.life_left_percent, Some(87));
-        assert_eq!(h.written_bytes, Some(4_000_000 * 512));
-        assert_eq!(h.read_bytes, Some(8_000_000 * 512));
+        assert_eq!(h.life_left_percent, None);
+        assert_eq!(h.written_bytes, None);
+        assert_eq!(h.read_bytes, None);
+    }
+
+    #[test]
+    fn ata_异常温度保持未知() {
+        let data = sample_smart(&[(9, 100, 10), (194, 100, 1000)]);
+        assert_eq!(ata_health(&data, false).unwrap().temperature_celsius, None);
     }
 
     #[test]
     fn ata_属性表无效() {
         assert_eq!(ata_health(&[0u8; 100], false), None);
         let mut data = sample_smart(&[(9, 100, 1)]);
-        data[2] = 0;
+        data[2..14].fill(0);
         assert_eq!(ata_health(&data, false), None);
+        let duplicate = sample_smart(&[(9, 100, 1), (9, 100, 2)]);
+        assert_eq!(ata_health(&duplicate, false), None);
         // 没有认识的属性,不当作读到健康数据
         let data = sample_smart(&[(199, 100, 1)]);
         assert_eq!(ata_health(&data, false), None);

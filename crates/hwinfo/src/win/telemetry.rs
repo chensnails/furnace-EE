@@ -17,6 +17,21 @@ struct OhwSensorRow {
     value: Option<f32>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DiskIoRow {
+    disk_read_bytes_persec: Option<u64>,
+    disk_write_bytes_persec: Option<u64>,
+}
+
+/// System-wide physical disk throughput in bytes/s. An unavailable counter is unknown.
+pub fn disk_io() -> Option<(u64, u64)> {
+    let con = util::wmi("ROOT\\CIMV2").ok()?;
+    let rows: Vec<DiskIoRow> = util::query(&con, "SELECT DiskReadBytesPersec, DiskWriteBytesPersec FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk WHERE Name = '_Total'").ok()?;
+    let row = rows.into_iter().next()?;
+    Some((row.disk_read_bytes_persec?, row.disk_write_bytes_persec?))
+}
+
 /// Windows GPU Engine 计数器按 LUID 聚合，返回 (显示名, 使用率 0~100)。
 /// 多引擎（3D / Compute / Copy）相加后封顶 100，避免同一张卡重复算成 300%。
 pub fn gpu_usage() -> Vec<(String, f32)> {
@@ -108,5 +123,6 @@ mod tests {
     fn 采集接口不崩溃() {
         let _ = gpu_usage();
         let _ = cpu_temperature();
+        let _ = disk_io();
     }
 }

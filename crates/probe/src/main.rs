@@ -1,5 +1,6 @@
 //! 无界面agnet。安装命令保存配置，服务进程只从受保护文件读取令牌。
 mod collect;
+mod backfill;
 #[cfg(windows)]
 mod connectivity;
 mod service;
@@ -244,8 +245,12 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
         .build()
         .map_err(|e| e.to_string())?;
     let mut sampler = collect::Sampler::new();
-    #[cfg(windows)]
-    let mut pending_connectivity = Vec::new();
+    let pending_dir = config_dir().ok();
+    let (mut pending, persist_pending) = match pending_dir.as_deref().map(backfill::Pending::load) {
+        Some(Ok(value)) => (value, true),
+        Some(Err(error)) => { log(&format!("补传缓存不可用：{error}")); (backfill::Pending::default(), false) },
+        None => (backfill::Pending::default(), false),
+    };
     let mut inventory_due = std::time::Instant::now();
     let mut telemetry_due = std::time::Instant::now() + Duration::from_secs(1);
     let mut failures = 0u32;
@@ -280,27 +285,30 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
             #[allow(unused_mut)]
             if let Some(mut payload) = sampler.collect(&id) {
                 payload.recent_errors = recent_errors();
+                pending.prune();
                 #[cfg(windows)]
                 {
-                    pending_connectivity.extend(connectivity::collect(&settings.server_url));
-                    if pending_connectivity.len() > 720 {
-                        pending_connectivity.drain(..pending_connectivity.len() - 720);
-                    }
-                    payload.connectivity = pending_connectivity.clone();
+                    pending.connectivity.extend(connectivity::collect(&settings.server_url));
+                    pending.prune();
                 }
-                match post(&client, &settings, "telemetry", &payload).await {
-                    Ok(()) => {
+                payload.connectivity = pending.connectivity.clone();
+                payload.backfill = pending.summaries.clone();
+                match post_telemetry(&client, &settings, &payload).await {
+                    Ok(response) => {
                         telemetry_failures = 0;
-                        #[cfg(windows)]
-                        pending_connectivity.clear();
+                        pending.connectivity.clear();
+                        if response.backfill_accepted { pending.summaries.clear(); }
                     }
                     Err(error) => {
                         telemetry_failures = telemetry_failures.saturating_add(1);
+                        pending.summaries.push(furnace_protocol::TelemetrySummary { collected_at: payload.collected_at.clone(), cpu_percent: payload.cpu.usage_percent, memory_percent: payload.memory.usage_percent });
+                        pending.prune();
                         log(&format!(
                             "遥测心跳失败（第 {telemetry_failures} 次）：{error}"
                         ));
                     }
                 }
+                if persist_pending && let Some(dir) = pending_dir.as_deref() && let Err(error) = pending.save(dir) { log(&format!("保存补传缓存失败：{error}")); }
             } else {
                 log("CPU 或内存数据不可用，本次遥测未上报");
             }
@@ -384,6 +392,15 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     Ok(())
+}
+
+async fn post_telemetry(client: &reqwest::Client, settings: &Config, payload: &furnace_protocol::TelemetryPayload) -> Result<furnace_protocol::TelemetryResponse, String> {
+    let url = format!("{}/api/telemetry", settings.server_url.trim_end_matches('/'));
+    let response = client.post(url).bearer_auth(&settings.token).json(payload).send().await.map_err(|error| format!("连接失败：{}", error.without_url()))?;
+    if !response.status().is_success() { return Err(format!("服务器返回 {}", response.status())); }
+    let result: furnace_protocol::TelemetryResponse = response.json().await.map_err(|_| "服务器返回了无效遥测响应")?;
+    if !result.accepted { return Err("服务器未确认遥测".into()); }
+    Ok(result)
 }
 
 async fn post(

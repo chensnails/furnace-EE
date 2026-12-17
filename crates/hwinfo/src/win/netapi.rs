@@ -18,6 +18,31 @@ const INITIAL_BUFFER: u32 = 16 * 1024;
 const MAX_RETRIES: usize = 3;
 
 pub fn collect() -> SectionResult<Vec<NetAdapter>> {
+    let raw = collect_raw()?;
+    let wifi_by_mac = with_timeout(
+        super::devices::collect_wifi_by_mac,
+        std::time::Duration::from_secs(2),
+    ).and_then(Result::ok).unwrap_or_default();
+    Ok(raw.into_iter().map(|item| NetAdapter {
+        name: item.name,
+        interface_index: item.interface_index,
+        connected: item.connected,
+        speed_mbps: item.speed_mbps,
+        wifi: item.mac_address.as_deref().and_then(|mac| wifi_by_mac.get(&mac.to_ascii_uppercase()).cloned()),
+        mac_address: item.mac_address,
+        ip_addresses: item.ip_addresses,
+    }).collect())
+}
+
+pub fn collect_live() -> SectionResult<Vec<NetAdapter>> {
+    Ok(collect_raw()?.into_iter().map(|item| NetAdapter {
+        name: item.name, interface_index: item.interface_index, connected: item.connected,
+        speed_mbps: item.speed_mbps, mac_address: item.mac_address,
+        ip_addresses: item.ip_addresses, wifi: None,
+    }).collect())
+}
+
+fn collect_raw() -> SectionResult<Vec<RawAdapter>> {
     let mut buffer = vec![0u8; INITIAL_BUFFER as usize];
     let mut size = INITIAL_BUFFER;
     let mut raw = Vec::new();
@@ -51,30 +76,7 @@ pub fn collect() -> SectionResult<Vec<NetAdapter>> {
     if raw.is_empty() {
         return Err("系统接口没有返回任何物理网卡".into());
     }
-    // Wi-Fi 的 SSID/信道由 WLAN API 采集,键是接口 GUID;WMI 网卡行能把 GUID 对上,
-    // 但它可能查询失败,因此只拿它做补充,失败时网卡基础数据照常返回。
-    // 这条路要走 WMI,单独限时,避免 WMI 卡住把整块网卡数据一起拖死。
-    let wifi_by_mac = with_timeout(
-        super::devices::collect_wifi_by_mac,
-        std::time::Duration::from_secs(2),
-    )
-    .and_then(Result::ok)
-    .unwrap_or_default();
-    let adapters = raw
-        .into_iter()
-        .map(|item| NetAdapter {
-            name: item.name,
-            connected: item.connected,
-            speed_mbps: item.speed_mbps,
-            wifi: item
-                .mac_address
-                .as_deref()
-                .and_then(|mac| wifi_by_mac.get(&mac.to_ascii_uppercase()).cloned()),
-            mac_address: item.mac_address,
-            ip_addresses: item.ip_addresses,
-        })
-        .collect();
-    Ok(adapters)
+    Ok(raw)
 }
 
 /// 在独立线程里跑一段可能卡住的可选采集,超时就当没有。线程不杀,自己跑完即退出。
@@ -83,15 +85,20 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) { return None; }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(task());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+        RUNNING.store(false, std::sync::atomic::Ordering::Release);
+        if let Ok(value) = result { let _ = tx.send(value); }
     });
     rx.recv_timeout(budget).ok()
 }
 
 struct RawAdapter {
     name: Option<String>,
+    interface_index: Option<u32>,
     connected: bool,
     speed_mbps: Option<u64>,
     mac_address: Option<String>,
@@ -117,6 +124,7 @@ fn read_adapters(mut current: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<RawAdapter>
             if mac.is_some() && !is_virtual {
                 result.push(RawAdapter {
                     name: parse::clean_opt(Some(name)),
+                    interface_index: (unsafe { adapter.Anonymous1.Anonymous.IfIndex } != 0).then_some(unsafe { adapter.Anonymous1.Anonymous.IfIndex }),
                     connected: adapter.OperStatus == IfOperStatusUp,
                     speed_mbps: parse::link_speed_mbps(adapter.ReceiveLinkSpeed),
                     mac_address: mac,

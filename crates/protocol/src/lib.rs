@@ -98,6 +98,9 @@ pub struct TelemetryPayload {
     #[serde(default)]
     pub sampling_interval_seconds: Option<u32>,
     pub disks: Vec<DiskTelemetry>,
+    /// Aggregate physical disk throughput, not per-partition activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_io: Option<DiskIoTelemetry>,
     pub network: Vec<NetworkTelemetry>,
     /// 当前已连接 Wi-Fi 的链路指标；仅采集当前关联网络，不扫描周边热点。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,12 +111,22 @@ pub struct TelemetryPayload {
     /// 最近的 agnet 运行错误；只保留本机日志末尾的少量非敏感行。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_errors: Vec<String>,
+    /// 断网期间的轻量摘要；仅在服务端确认接收后删除本地副本。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backfill: Vec<TelemetrySummary>,
     /// 本次采样时活动网卡的地址，仅用于 Dashboard 检索。
     /// IP 可能被 DHCP 回收后分给别的机器，MAC 也可能随机化，不能当作设备身份。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ip_addresses: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mac_addresses: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct TelemetrySummary {
+    pub collected_at: String,
+    pub cpu_percent: f32,
+    pub memory_percent: f32,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
@@ -188,14 +201,30 @@ pub struct DiskTelemetry {
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct DiskIoTelemetry {
+    pub read_bytes_per_second: u64,
+    pub write_bytes_per_second: u64,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 pub struct NetworkTelemetry {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_addresses: Vec<String>,
     pub interface_index: u32,
+    /// 已确认的系统接口索引；旧版客户端缺失此字段时为未知。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_index_value: Option<u32>,
     pub received_bytes_total: u64,
     pub sent_bytes_total: u64,
     pub receive_bytes_per_second: u64,
     pub send_bytes_per_second: u64,
     pub link_speed_bps: u64,
+    /// 已确认的链路速率；未知与真实的零速率分开表示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_speed_bps_value: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
@@ -212,6 +241,8 @@ pub struct WifiTelemetry {
 pub struct TelemetryResponse {
     pub accepted: bool,
     pub received_at: String,
+    #[serde(default)]
+    pub backfill_accepted: bool,
 }
 
 /// 只比较序列号：资产是否更换零部件由各部件序列号决定，其他硬件字段不再进入历史。
@@ -655,6 +686,8 @@ mod tests {
         second.serials.disks = vec![disk("WD", "D2"), disk("Samsung", "D1")];
         second.serials.collected_at = "2027-01-01 00:00:00".into();
         second.serials.elapsed_ms = 999;
+        second.serials.collection_status.push(hwinfo::CollectionStatus { section: "显示器序列号".into(), state: "timeout".into(), detail: Some("读取超时".into()) });
+        second.serials.serial_evidence.push(hwinfo::SerialEvidence { section: "整机".into(), source: "WMI".into(), serial: "other-source".into(), selected: false });
         assert_eq!(serials_fingerprint(&first), serials_fingerprint(&second));
         assert!(diff_serials(&first, &second).is_empty());
 
