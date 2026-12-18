@@ -44,8 +44,8 @@ export function OverviewView({ current, snapshots, agnetStatus, onOpenAssets }: 
         <Stat label="内存使用率" value={<UsageValue value={current.memory_percent} />} />
       </div>
       {!isOnline(current) && <Alert type="warning" showIcon title="设备离线" description={`资源使用率来自最近一次上报：${humanTime(current.last_seen)}`} />}
-      <InfoCard title="设备身份" description="用于识别终端与核对资产归属" items={identity} column={3} layout="vertical" className="overview-card identity-properties" />
-      <InfoCard title="运行状态" description="最近连接、客户端和采集状态" items={runtime} column={3} layout="vertical" className="overview-card identity-properties" />
+      <InfoCard title="设备身份" description="用于识别终端与核对资产归属" items={identity} column={{ xs: 1, sm: 2, md: 3, lg: 4 }} layout="vertical" className="overview-card identity-properties" />
+      <InfoCard title="运行状态" description="最近连接、客户端和采集状态" items={runtime} column={{ xs: 1, sm: 2, md: 3, lg: 4 }} layout="vertical" className="overview-card identity-properties" />
     </>
   );
 }
