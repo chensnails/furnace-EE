@@ -2,15 +2,11 @@
 // 该文件为经典脚本，由 index.html 在 <head> 中同步加载（CSP script-src 'self' 允许）。
 (function () {
   try {
-    var THEMES = ['dark', 'warm', 'glass', 'light'];
-    var META_COLOR = { dark: '#141820', warm: '#1f1b18', glass: '#141820', light: '#f5f7fa' };
-    var pref = localStorage.getItem('furnace-ui.theme') || 'glass';
-    var resolved = pref;
-    if (pref === 'system') {
-      var prefersLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
-      resolved = prefersLight ? 'light' : 'dark';
-    }
-    if (THEMES.indexOf(resolved) < 0) resolved = 'glass';
+    var THEMES = ['dark', 'light'];
+    var META_COLOR = { dark: '#101010', light: '#edf3fb' };
+    // 仅保留暗黑/浅色两套主题；旧偏好（glass/warm/system 等）统一回退到暗黑。
+    var pref = localStorage.getItem('furnace-ui.theme') || localStorage.getItem('furnace-semi.theme') || 'dark';
+    var resolved = THEMES.indexOf(pref) >= 0 ? pref : 'dark';
     var root = document.documentElement;
     root.setAttribute('data-theme', resolved);
     root.setAttribute('theme-mode', resolved);

@@ -20,3 +20,5 @@ docker/updates/
 .workbuddy/
 
 /release/
+test-results/
+playwright-report/

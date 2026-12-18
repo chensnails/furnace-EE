@@ -70,7 +70,7 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
         asset_api,
     );
     monitor::start(state.clone());
-    api::start_asset_sync(state.clone());
+    // 旧设备级匹配保留为历史；新的部件关联由管理员核对确认。
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await

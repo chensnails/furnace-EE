@@ -54,7 +54,9 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
+          cache-dependency-path: |
+            app/pnpm-lock.yaml
+            crates/server/web/pnpm-lock.yaml
 
       - name: 前端依赖
         working-directory: app
@@ -63,6 +65,20 @@ jobs:
       - name: 前端构建
         working-directory: app
         run: pnpm build
+
+      - name: 服务端前端依赖
+        working-directory: crates/server/web
+        run: pnpm install --frozen-lockfile
+
+      # lint + typecheck + vitest + 生产构建与 gzip 体积预算
+      - name: 服务端前端校验
+        working-directory: crates/server/web
+        run: pnpm verify
+
+      # Playwright 冒烟与 axe 可访问性扫描（使用系统自带 Edge，无需下载浏览器）
+      - name: 服务端前端端到端测试
+        working-directory: crates/server/web
+        run: pnpm test:e2e
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

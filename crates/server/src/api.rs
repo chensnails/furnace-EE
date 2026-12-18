@@ -1,5 +1,5 @@
 use crate::config::{admin_hash_for, sha256};
-use crate::db::{self, AssetSuggestion, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
+use crate::db::{self, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
 use crate::error::{ApiError, error_body};
 use axum::Json;
 use axum::body::Bytes;
@@ -19,12 +19,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tower_http::compression::CompressionLayer;
 
 mod ant_assets {
     include!(concat!(env!("OUT_DIR"), "/ant_assets.rs"));
 }
+mod asset_links;
 
 pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
@@ -106,41 +106,46 @@ struct AssetOverrideRequest {
     asset_code: String,
     user_name: String,
 }
-#[derive(Deserialize)]
-struct AssetSearchResponse {
-    #[serde(default)]
-    items: Vec<AssetSearchItem>,
-}
-#[derive(Deserialize, Clone)]
-struct AssetSearchItem {
-    epandian_id: String,
-    asset_code: Option<String>,
-    user_name: Option<String>,
-    serial_no: Option<String>,
-}
-
-fn same_asset_serial(left: &str, right: &str) -> bool {
-    let left = canonical_asset_serial(left);
-    let right = canonical_asset_serial(right);
-    !left.is_empty() && left == right
-}
-
 fn canonical_asset_serial(value: &str) -> String {
-    value.chars().filter(|character| character.is_ascii_alphanumeric()).flat_map(char::to_uppercase).collect()
+    value
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_uppercase)
+        .collect()
 }
 
 fn serial_similarity(left: &str, right: &str) -> i64 {
     let left = canonical_asset_serial(left);
     let right = canonical_asset_serial(right);
-    if left.is_empty() || right.is_empty() { return 0; }
-    if left == right { return 100; }
+    if left.is_empty() || right.is_empty() {
+        return 0;
+    }
+    if left == right {
+        return 100;
+    }
     let short = left.len().min(right.len());
-    if short < 8 { return 0; }
-    let common_prefix = left.bytes().zip(right.bytes()).take_while(|(a,b)| a == b).count();
-    let common_suffix = left.bytes().rev().zip(right.bytes().rev()).take_while(|(a,b)| a == b).count();
+    if short < 8 {
+        return 0;
+    }
+    let common_prefix = left
+        .bytes()
+        .zip(right.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let common_suffix = left
+        .bytes()
+        .rev()
+        .zip(right.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
     let distance = levenshtein(&left, &right);
-    let base = ((1.0 - distance as f64 / left.len().max(right.len()) as f64) * 100.0).round() as i64;
-    if common_prefix >= 6 || common_suffix >= 6 { base.max(80) } else { base }
+    let base =
+        ((1.0 - distance as f64 / left.len().max(right.len()) as f64) * 100.0).round() as i64;
+    if common_prefix >= 6 || common_suffix >= 6 {
+        base.max(80)
+    } else {
+        base
+    }
 }
 
 fn levenshtein(left: &str, right: &str) -> usize {
@@ -148,7 +153,11 @@ fn levenshtein(left: &str, right: &str) -> usize {
     for (i, a) in left.bytes().enumerate() {
         let mut current = vec![i + 1];
         for (j, b) in right.bytes().enumerate() {
-            current.push((previous[j + 1] + 1).min(current[j] + 1).min(previous[j] + usize::from(a != b)));
+            current.push(
+                (previous[j + 1] + 1)
+                    .min(current[j] + 1)
+                    .min(previous[j] + usize::from(a != b)),
+            );
         }
         previous = current;
     }
@@ -344,6 +353,40 @@ where
     }
 }
 
+/// 为 GET JSON 响应生成 ETag，并在 If-None-Match 命中时返回 304，减少轮询重复传输。
+fn json_with_etag(headers: &HeaderMap, value: &Value) -> Response {
+    let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    let digest = crate::config::sha256(&body);
+    let etag = format!(
+        "\"{}\"",
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let matched = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|item| {
+                let item = item.trim();
+                item == etag || item == "*" || item.strip_prefix("W/") == Some(etag.as_str())
+            })
+        });
+    if matched {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    (
+        [
+            (header::ETAG, etag),
+            (header::CONTENT_TYPE, "application/json".to_string()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/upload", post(upload))
@@ -382,6 +425,10 @@ pub fn router(state: AppState) -> Router {
         .route("/operations/summary", get(operations_summary))
         .route("/clients", get(clients))
         .route("/clients/{id}", get(client))
+        .route(
+            "/clients/{id}/snapshots/{snapshot_id}",
+            get(client_snapshot),
+        )
         .route("/clients/{id}/telemetry", get(telemetry_history))
         .route("/clients/{id}/events", get(client_events))
         .route(
@@ -391,10 +438,14 @@ pub fn router(state: AppState) -> Router {
         .route("/search", get(search))
         .route("/events", get(all_events))
         .route("/alerts", get(active_alerts))
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            authenticate_v1,
+        ));
 
     let admin = Router::new()
         .route("/operations/summary", get(operations_summary))
+        .route("/collection-quality", get(collection_quality))
         .route("/identity/candidates", get(identity_candidates))
         .route(
             "/identity/distinct",
@@ -408,6 +459,8 @@ pub fn router(state: AppState) -> Router {
         .route("/identity/merges/{id}/undo", post(undo_identity_merge))
         .route("/agnet-proxy", get(get_agnet_proxy).put(set_agnet_proxy))
         .route("/probe-keys", get(list_probe_keys).post(create_probe_key))
+        .route("/api-tokens", get(list_api_tokens).post(create_api_token))
+        .route("/api-tokens/{id}", delete(revoke_api_token))
         .route("/alert-rules", get(alert_rules).put(save_alert_rules))
         .route("/groups", get(list_groups).post(create_group))
         .route("/groups/{id}", delete(delete_group))
@@ -422,6 +475,8 @@ pub fn router(state: AppState) -> Router {
             post(add_tag_member).delete(remove_tag_member),
         )
         .route("/tasks", get(list_tasks).post(create_task))
+        .route("/tasks/{id}/targets", get(task_targets))
+        .route("/tasks/{id}/retry-failed", post(retry_failed_task_targets))
         .route(
             "/software-baselines",
             get(list_software_baselines).post(create_software_baseline),
@@ -432,6 +487,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/software-baselines/{id}", delete(delete_software_baseline))
         .route("/alerts/{client_id}/{kind}/ack", post(acknowledge_alert))
+        .route("/alert-history", get(alert_history))
         .route("/audit", get(audit_log))
         .route("/retention", get(retention).put(save_retention))
         .route(
@@ -447,8 +503,11 @@ pub fn router(state: AppState) -> Router {
             "/clients/{id}/asset-overrides",
             put(admin_set_asset_overrides),
         )
-        .route("/clients/{id}/asset-suggestion/accept", post(admin_accept_asset_suggestion))
-        .route("/assets/sync", post(sync_assets_now))
+        .route("/assets/components", get(asset_links::list))
+        .route("/assets/components/confirm", post(asset_links::confirm))
+        .route("/assets/components/unlink", post(asset_links::unlink))
+        .route("/assets/source-status", get(asset_links::source_status))
+        .route("/assets/source-sync", post(asset_links::source_sync))
         .route("/update/install", post(crate::update::install))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
@@ -478,14 +537,80 @@ pub fn router(state: AppState) -> Router {
         .layer(CompressionLayer::new())
 }
 
+async fn collection_quality(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let result = state.with_database(|db| {
+        let mut stmt = db.prepare("SELECT c.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),c.last_seen,s.app_version,s.payload_json FROM clients c LEFT JOIN snapshots s ON s.id=(SELECT id FROM snapshots WHERE client_id=c.client_id ORDER BY id DESC LIMIT 1) WHERE c.deleted_at IS NULL AND c.client_kind='probe'")?;
+        let mut groups = std::collections::BTreeMap::<String,(u64,u64,u64,u64,u64)>::new();
+        let mut failures = std::collections::BTreeMap::<String,u64>::new();
+        let mut devices = Vec::new();
+        let records = stmt.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?)))?.collect::<Result<Vec<_>,_>>()?;
+        for (id,name,last_seen,version,text) in records {
+            let version = version.unwrap_or_else(|| "未采集".into());
+            let group = groups.entry(version.clone()).or_default(); group.0 += 1;
+            let has_snapshot = text.is_some();
+            let parse_failed = has_snapshot && text.as_deref().is_some_and(|v| serde_json::from_str::<UploadPayload>(v).is_err());
+            let payload = text.and_then(|v| serde_json::from_str::<UploadPayload>(&v).ok());
+            let mut device = json!({"client_id":id,"name":name,"version":version,"last_seen":last_seen,"snapshot_state":if !has_snapshot {"missing"} else if parse_failed {"invalid"} else {"available"}});
+            if parse_failed { group.2 += 1; }
+            if let Some(payload) = payload {
+                group.4 += 1;
+                let statuses = &payload.hardware.collection_status;
+                if !statuses.is_empty() { group.1 += 1; }
+                let mut issue_details = std::collections::BTreeMap::<String, String>::new();
+                for error in payload.hardware.errors.iter().chain(payload.serials.errors.iter()) {
+                    issue_details.insert(error.section.clone(), error.message.clone());
+                }
+                for status in statuses.iter().filter(|status| matches!(status.state.as_str(), "timeout" | "permission_denied" | "failed" | "partial")) {
+                    issue_details.entry(status.section.clone()).or_insert_with(|| status.detail.clone().unwrap_or_else(|| status.state.clone()));
+                }
+                if !issue_details.is_empty() { group.2 += 1; }
+                group.3 = group.3.saturating_add(payload.hardware.elapsed_ms);
+                for section in issue_details.keys() { *failures.entry(section.clone()).or_default() += 1; }
+                let issues: Vec<Value> = issue_details.into_iter().map(|(section,detail)| json!({"section":section,"detail":detail})).collect();
+                device["status_available"] = json!(!statuses.is_empty());
+                device["hardware_errors"] = json!(payload.hardware.errors.len());
+                device["serial_errors"] = json!(payload.serials.errors.len());
+                device["elapsed_ms"] = json!(payload.hardware.elapsed_ms);
+                device["collected_at"] = json!(payload.hardware.collected_at);
+                device["collection_statuses"] = json!(statuses.iter().map(|status| json!({"section":status.section,"state":status.state,"detail":status.detail})).collect::<Vec<_>>());
+                device["collection_issues"] = json!(issues);
+            } else {
+                device["status_available"] = json!(false);
+                device["hardware_errors"] = json!(0);
+                device["serial_errors"] = json!(0);
+                device["collection_statuses"] = json!([]);
+                device["collection_issues"] = json!([]);
+            }
+            if parse_failed { device["collection_issues"] = json!([{"section":"快照","detail":"数据格式无法解析"}]); }
+            devices.push(device);
+        }
+        let versions: Vec<Value> = groups
+            .into_iter()
+            .map(|(version, (total, with_status, errors, elapsed, snapshots))| {
+                json!({
+                    "version": version,
+                    "devices": total,
+                    "with_status": with_status,
+                    "with_errors": errors,
+                    "average_elapsed_ms": elapsed.checked_div(snapshots),
+                })
+            })
+            .collect();
+        let errors: Vec<Value> = failures.into_iter().map(|(section,count)| json!({"section":section,"count":count})).collect();
+        Ok(json!({"versions":versions,"errors":errors,"devices":devices}))
+    }).await?;
+    Ok(Json(result))
+}
+
 async fn openapi() -> Json<Value> {
     Json(json!({
         "openapi":"3.1.0",
-        "info":{"title":"Furnace EE API","version":"v1","description":"使用 Authorization: Bearer <服务器上传令牌> 访问只读资产 API。管理操作仍需管理端 Basic 凭据。"},
+        "info":{"title":"Furnace EE API","version":"v1","description":"使用 Web 中创建的只读 API 令牌访问。管理操作需要管理员凭据。"},
         "servers":[{"url":"/api/v1"}],
         "paths":{
           "/clients":{"get":{"summary":"设备列表","security":[{"bearerAuth":[]}]}},
           "/clients/{id}":{"get":{"summary":"设备详情","security":[{"bearerAuth":[]}]}},
+          "/clients/{id}/snapshots/{snapshot_id}":{"get":{"summary":"完整快照（硬件、序列号、网络及所有采集字段）","security":[{"bearerAuth":[]}]}},
           "/clients/{id}/telemetry":{"get":{"summary":"遥测历史","security":[{"bearerAuth":[]}]}},
           "/clients/{id}/events":{"get":{"summary":"设备事件","security":[{"bearerAuth":[]}]}},
           "/clients/{id}/network-statistics/samples":{"get":{"summary":"网络统计","security":[{"bearerAuth":[]}]}},
@@ -496,6 +621,94 @@ async fn openapi() -> Json<Value> {
         },
         "components":{"securitySchemes":{"bearerAuth":{"type":"http","scheme":"bearer","bearerFormat":"Furnace server token"}}}
     }))
+}
+
+async fn authenticate_v1(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let credential = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, token)| token.to_owned());
+    if let Some(token) = credential {
+        let hash = sha256(token.as_bytes());
+        let valid = state
+            .with_database(move |db| {
+                Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM api_tokens WHERE token_hash=?1 AND revoked_at IS NULL)",
+            params![hash.as_slice()], |row| row.get::<_, bool>(0))?)
+            })
+            .await
+            .unwrap_or(false);
+        if valid {
+            return next.run(request).await;
+        }
+    }
+    // Preserve existing server-token and administrator compatibility.
+    authenticate(State(state), request, next).await
+}
+
+#[derive(Deserialize)]
+struct CreateApiToken {
+    name: String,
+}
+
+async fn list_api_tokens(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let items = state.with_database(|db| {
+        let mut stmt = db.prepare("SELECT id,name,created_at,revoked_at FROM api_tokens ORDER BY id DESC")?;
+        let rows = stmt.query_map([], |row| Ok(json!({"id":row.get::<_, i64>(0)?,"name":row.get::<_, String>(1)?,"created_at":row.get::<_, String>(2)?,"revoked_at":row.get::<_, Option<String>>(3)?})))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }).await?;
+    Ok(Json(json!({"items":items})))
+}
+
+async fn create_api_token(
+    State(state): State<AppState>,
+    Json(request): Json<CreateApiToken>,
+) -> Result<impl IntoResponse, ApiError> {
+    let name = request.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("令牌名称须为 1–80 个字符"));
+    }
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    let token = format!(
+        "furnace_{}",
+        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let hash = sha256(token.as_bytes());
+    let id = state
+        .with_database(move |db| {
+            db.execute(
+                "INSERT INTO api_tokens(name,token_hash,created_at) VALUES(?1,?2,?3)",
+                params![name, hash.as_slice(), chrono::Utc::now().to_rfc3339()],
+            )?;
+            Ok(db.last_insert_rowid())
+        })
+        .await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"id":id,"token":token})),
+    ))
+}
+
+async fn revoke_api_token(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let updated = state
+        .with_database(move |db| {
+            Ok(db.execute(
+                "UPDATE api_tokens SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
+                params![chrono::Utc::now().to_rfc3339(), id],
+            )?)
+        })
+        .await?;
+    if updated == 0 {
+        return Err(ApiError::bad_request("令牌不存在或已撤销"));
+    }
+    Ok(Json(json!({"ok":true})))
 }
 
 async fn api_docs() -> impl IntoResponse {
@@ -1237,15 +1450,21 @@ async fn agent_errors(
     Ok(Json(json!({"errors":errors})))
 }
 
-async fn all_events(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn all_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let events = state.with_database(|db| {
         let mut s = db.prepare("SELECT e.id,e.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),e.kind,e.occurred_at FROM device_events e JOIN clients c ON c.client_id=e.client_id WHERE c.deleted_at IS NULL ORDER BY e.id DESC LIMIT 500")?;
         Ok(s.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"client_id":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"occurred_at":r.get::<_,String>(4)?})))?.collect::<Result<Vec<_>,_>>()?)
     }).await?;
-    Ok(Json(json!({"events":events})))
+    Ok(json_with_etag(&headers, &json!({"events":events})))
 }
 
-async fn software_inventory(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn software_inventory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let items = state.with_database(|db| {
         let mut statement = db.prepare("SELECT s.client_id,s.payload_json FROM snapshots s JOIN (SELECT client_id,MAX(id) id FROM snapshots GROUP BY client_id) x ON x.id=s.id JOIN clients c ON c.client_id=s.client_id WHERE c.deleted_at IS NULL")?;
         let rows=statement.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
@@ -1268,27 +1487,29 @@ async fn software_inventory(State(state): State<AppState>) -> Result<Json<Value>
         }
         Ok(inventory.into_values().map(|(name,publisher,devices,versions)|json!({"name":name,"version":if versions.len()>1 { format!("{} 个版本",versions.len()) } else { versions.iter().next().cloned().unwrap_or_default() },"versions":versions,"publisher":publisher,"devices":devices.len()})).collect::<Vec<_>>())
     }).await?;
-    Ok(Json(json!({"items":items})))
+    Ok(json_with_etag(&headers, &json!({"items":items})))
 }
 
-async fn active_alerts(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn active_alerts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let alerts = state.with_database(|db| {
         // Acknowledging hides this occurrence only. Once the monitor changes the alert
         // state (recovery followed by a new trigger), `updated_at` becomes newer than
         // the acknowledgement and the alert is actionable again.
         let mut s = db.prepare(
-            "SELECT a.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),a.kind,a.updated_at
+            "SELECT a.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),a.kind,a.updated_at,ack.acknowledged_at,ack.note
              FROM device_alerts a
              JOIN clients c ON c.client_id=a.client_id
              LEFT JOIN alert_acknowledgements ack ON ack.client_id=a.client_id AND ack.kind=a.kind
              WHERE a.active=1
                AND c.deleted_at IS NULL
-               AND (ack.acknowledged_at IS NULL OR julianday(ack.acknowledged_at) < julianday(a.updated_at))
              ORDER BY a.updated_at DESC",
         )?;
-        Ok(s.query_map([], |r| Ok(json!({"client_id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"updated_at":r.get::<_,String>(3)?})))?.collect::<Result<Vec<_>,_>>()?)
+        Ok(s.query_map([], |r| { let updated:String=r.get(3)?; let ack:Option<String>=r.get(4)?; let confirmed=ack.as_ref().is_some_and(|v| chrono::DateTime::parse_from_rfc3339(v).ok().zip(chrono::DateTime::parse_from_rfc3339(&updated).ok()).is_some_and(|(a,b)| a>=b)); Ok(json!({"client_id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"updated_at":updated,"status":if confirmed {"acknowledged"} else {"pending"},"acknowledged_at":if confirmed {ack} else {None},"note":if confirmed {r.get::<_,Option<String>>(5)?} else {None}})) })?.collect::<Result<Vec<_>,_>>()?)
     }).await?;
-    Ok(Json(json!({"alerts":alerts})))
+    Ok(json_with_etag(&headers, &json!({"alerts":alerts})))
 }
 
 /// A compact, stable operations summary for dashboards and external tooling.
@@ -1330,7 +1551,10 @@ fn audit(
     Ok(())
 }
 
-async fn list_groups(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn list_groups(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let groups = state.with_database(|db| {
         let mut statement = db.prepare("SELECT id,name,color,created_at FROM device_groups ORDER BY name")?;
         let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)))?.collect::<Result<Vec<_>, _>>()?;
@@ -1342,7 +1566,7 @@ async fn list_groups(State(state): State<AppState>) -> Result<Json<Value>, ApiEr
         }
         Ok(groups)
     }).await?;
-    Ok(Json(json!({"groups":groups})))
+    Ok(json_with_etag(&headers, &json!({"groups":groups})))
 }
 async fn create_group(
     State(state): State<AppState>,
@@ -1419,7 +1643,10 @@ async fn remove_group_member(
     Ok(Json(json!({"saved":true})))
 }
 
-async fn list_tags(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn list_tags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let tags = state.with_database(|db| {
         let mut statement = db.prepare("SELECT id,name,color FROM device_tags ORDER BY name")?;
         let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
@@ -1431,7 +1658,7 @@ async fn list_tags(State(state): State<AppState>) -> Result<Json<Value>, ApiErro
         }
         Ok(tags)
     }).await?;
-    Ok(Json(json!({"tags":tags})))
+    Ok(json_with_etag(&headers, &json!({"tags":tags})))
 }
 async fn create_tag(
     State(state): State<AppState>,
@@ -1509,8 +1736,63 @@ async fn remove_tag_member(
 }
 
 async fn list_tasks(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let tasks=state.with_database(|db|{let mut s=db.prepare("SELECT t.id,t.kind,t.requested_at,t.status,t.detail,COUNT(x.client_id),SUM(x.status='done') FROM probe_tasks t LEFT JOIN probe_task_targets x ON x.task_id=t.id GROUP BY t.id ORDER BY t.id DESC LIMIT 200")?;Ok(s.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"requested_at":r.get::<_,String>(2)?,"status":r.get::<_,String>(3)?,"detail":r.get::<_,String>(4)?,"targets":r.get::<_,i64>(5)?,"done":r.get::<_,Option<i64>>(6)?.unwrap_or(0)})))?.collect::<Result<Vec<_>,_>>()?)}).await?;
+    let tasks = state
+        .with_database(|db| {
+            let mut statement = db.prepare(
+                "SELECT t.id,t.kind,t.requested_at,t.status,t.detail,COUNT(x.client_id),
+                COALESCE(SUM(x.status='done'),0),COALESCE(SUM(x.status='failed'),0),
+                COALESCE(SUM(x.status IN ('queued','issued')),0)
+             FROM probe_tasks t LEFT JOIN probe_task_targets x ON x.task_id=t.id
+             GROUP BY t.id ORDER BY t.id DESC LIMIT 200",
+            )?;
+            Ok(statement
+                .query_map([], |row| {
+                    Ok(json!({
+                        "id":row.get::<_,i64>(0)?,"kind":row.get::<_,String>(1)?,
+                        "requested_at":row.get::<_,String>(2)?,"status":row.get::<_,String>(3)?,
+                        "detail":row.get::<_,String>(4)?,"targets":row.get::<_,i64>(5)?,
+                        "done":row.get::<_,i64>(6)?,"failed":row.get::<_,i64>(7)?,
+                        "pending":row.get::<_,i64>(8)?,
+                    }))
+                })?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
+        .await?;
     Ok(Json(json!({"tasks":tasks})))
+}
+async fn task_targets(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let targets = state.with_database(move |db| {
+        let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM probe_tasks WHERE id=?1)", params![id], |row| row.get(0))?;
+        if !exists { return Err(ApiError::not_found("任务")); }
+        let mut s = db.prepare("SELECT x.client_id, COALESCE(NULLIF(c.note,''), NULLIF(c.hostname,''), x.client_id), x.status, x.result, x.updated_at FROM probe_task_targets x LEFT JOIN clients c ON c.client_id=x.client_id WHERE x.task_id=?1 ORDER BY x.client_id")?;
+        Ok(s.query_map(params![id], |r| Ok(json!({"client_id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?,"result":r.get::<_,String>(3)?,"updated_at":r.get::<_,String>(4)?})))?.collect::<Result<Vec<_>,_>>()?)
+    }).await?;
+    Ok(Json(json!({"targets":targets})))
+}
+async fn retry_failed_task_targets(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let (new_id, target_count) = state.with_database(move |db| {
+        let tx = db.unchecked_transaction()?;
+        let kind: String = tx.query_row("SELECT kind FROM probe_tasks WHERE id=?1", params![id], |row| row.get(0)).optional()?.ok_or_else(|| ApiError::not_found("任务"))?;
+        let failed: i64 = tx.query_row("SELECT COUNT(*) FROM probe_task_targets WHERE task_id=?1 AND status='failed'", params![id], |row| row.get(0))?;
+        if failed == 0 { return Err(ApiError::new(StatusCode::CONFLICT,"任务没有可重试的失败设备")); }
+        tx.execute("INSERT INTO probe_tasks(kind,requested_at,detail) VALUES(?1,?2,?3)", params![kind,chrono::Utc::now().to_rfc3339(),format!("重试任务 #{id} 的失败设备")])?;
+        let new_id = tx.last_insert_rowid();
+        tx.execute("INSERT INTO probe_task_targets(task_id,client_id,updated_at) SELECT ?1,x.client_id,?2 FROM probe_task_targets x JOIN clients c ON c.client_id=x.client_id WHERE x.task_id=?3 AND x.status='failed' AND c.deleted_at IS NULL AND c.client_kind='probe'", params![new_id,chrono::Utc::now().to_rfc3339(),id])?;
+        let target_count: i64 = tx.query_row("SELECT COUNT(*) FROM probe_task_targets WHERE task_id=?1", params![new_id], |row| row.get(0))?;
+        if target_count == 0 { return Err(ApiError::new(StatusCode::CONFLICT,"失败设备已删除或不再是探针，无法重试")); }
+        audit(&tx,"task_retry_failed",&new_id.to_string(),&format!("source_task={id};targets={target_count}"))?;
+        tx.commit()?;
+        Ok((new_id,target_count))
+    }).await?;
+    Ok(Json(
+        json!({"id":new_id,"queued":true,"targets":target_count,"source_task_id":id}),
+    ))
 }
 async fn create_task(
     State(state): State<AppState>,
@@ -1525,9 +1807,14 @@ async fn create_task(
         return Err(ApiError::bad_request("任务或设备列表无效"));
     }
     let kind = request.kind;
-    let ids = request.client_ids;
-    let task=state.with_database(move|db|{let tx=db.unchecked_transaction()?;tx.execute("INSERT INTO probe_tasks(kind,requested_at) VALUES(?1,?2)",params![kind,chrono::Utc::now().to_rfc3339()])?;let id=tx.last_insert_rowid();for client in &ids {tx.execute("INSERT INTO probe_task_targets(task_id,client_id,updated_at) SELECT ?1,client_id,?2 FROM clients WHERE client_id=?3 AND client_kind='probe' AND deleted_at IS NULL",params![id,chrono::Utc::now().to_rfc3339(),client])?;}tx.commit()?;audit(db,"task_create",&id.to_string(),&kind)?;Ok(id)}).await?;
-    Ok(Json(json!({"id":task,"queued":true})))
+    let ids: Vec<String> = request
+        .client_ids
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let task=state.with_database(move|db|{let tx=db.unchecked_transaction()?;tx.execute("INSERT INTO probe_tasks(kind,requested_at) VALUES(?1,?2)",params![kind,chrono::Utc::now().to_rfc3339()])?;let id=tx.last_insert_rowid();for client in &ids {tx.execute("INSERT INTO probe_task_targets(task_id,client_id,updated_at) SELECT ?1,client_id,?2 FROM clients WHERE client_id=?3 AND client_kind='probe' AND deleted_at IS NULL",params![id,chrono::Utc::now().to_rfc3339(),client])?;}let targets:i64=tx.query_row("SELECT COUNT(*) FROM probe_task_targets WHERE task_id=?1",params![id],|row|row.get(0))?;if targets==0{return Err(ApiError::bad_request("所选设备中没有可执行任务的有效探针"));}audit(&tx,"task_create",&id.to_string(),&kind)?;tx.commit()?;Ok((id,targets))}).await?;
+    Ok(Json(json!({"id":task.0,"queued":true,"targets":task.1})))
 }
 async fn list_software_baselines(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let items = state.with_database(|db| {
@@ -1678,11 +1965,27 @@ async fn delete_software_baseline(
 async fn acknowledge_alert(
     State(state): State<AppState>,
     JsonPath((client_id, kind)): JsonPath<(String, String)>,
+    headers: HeaderMap,
     Json(request): Json<AlertAckRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let note = request.note.trim().chars().take(500).collect::<String>();
-    state.with_database(move|db|{db.execute("INSERT INTO alert_acknowledgements(client_id,kind,acknowledged_at,note) VALUES(?1,?2,?3,?4) ON CONFLICT(client_id,kind) DO UPDATE SET acknowledged_at=excluded.acknowledged_at,note=excluded.note",params![client_id,kind,chrono::Utc::now().to_rfc3339(),note])?;audit(db,"alert_ack",&client_id,&kind)}).await?;
+    let actor = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .and_then(|(_, v)| STANDARD.decode(v.trim()).ok())
+        .and_then(|v| String::from_utf8(v).ok())
+        .and_then(|v| v.split_once(':').map(|(user, _)| user.to_owned()))
+        .unwrap_or_default();
+    state.with_database(move|db|{let tx=db.transaction()?; let now=chrono::Utc::now().to_rfc3339(); if tx.execute("UPDATE alert_occurrences SET acknowledged_at=?3,acknowledged_by=?4,acknowledgement_note=?5 WHERE client_id=?1 AND kind=?2 AND recovered_at IS NULL AND acknowledged_at IS NULL",params![client_id,kind,now,actor,note])? == 0 { return Err(ApiError::new(StatusCode::CONFLICT,"告警已恢复或已确认")); } tx.execute("INSERT INTO alert_acknowledgements(client_id,kind,acknowledged_at,note) VALUES(?1,?2,?3,?4) ON CONFLICT(client_id,kind) DO UPDATE SET acknowledged_at=excluded.acknowledged_at,note=excluded.note",params![client_id,kind,now,note])?;audit(&tx,"alert_ack",&client_id,&kind)?;tx.commit()?;Ok(())}).await?;
     Ok(Json(json!({"acknowledged":true})))
+}
+async fn alert_history(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let items = state.with_database(|db| {
+        let mut s = db.prepare("SELECT o.id,o.client_id,COALESCE(NULLIF(c.note,''),NULLIF(c.hostname,''),o.client_id),o.kind,o.started_at,o.recovered_at,o.acknowledged_at,o.acknowledged_by,o.acknowledgement_note FROM alert_occurrences o LEFT JOIN clients c ON c.client_id=o.client_id ORDER BY o.started_at DESC,o.id DESC LIMIT 500")?;
+        Ok(s.query_map([], |r| Ok(json!({"id":r.get::<_,i64>(0)?,"client_id":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"kind":r.get::<_,String>(3)?,"started_at":r.get::<_,String>(4)?,"recovered_at":r.get::<_,Option<String>>(5)?,"acknowledged_at":r.get::<_,Option<String>>(6)?,"acknowledged_by":r.get::<_,Option<String>>(7)?,"note":r.get::<_,String>(8)?})))?.collect::<Result<Vec<_>,_>>()?)
+    }).await?;
+    Ok(Json(json!({"items":items})))
 }
 async fn audit_log(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let entries=state.with_database(|db|{let mut s=db.prepare("SELECT id,action,subject,detail,created_at FROM admin_audit_log ORDER BY id DESC LIMIT 500")?;Ok(s.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"action":r.get::<_,String>(1)?,"subject":r.get::<_,String>(2)?,"detail":r.get::<_,String>(3)?,"created_at":r.get::<_,String>(4)?})))?.collect::<Result<Vec<_>,_>>()?)}).await?;
@@ -1807,11 +2110,11 @@ async fn identity_candidates(State(state): State<AppState>) -> Result<Json<Value
     ))
 }
 
-async fn clients(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+async fn clients(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let clients = state
         .with_database(|connection| db::clients(connection))
         .await?;
-    Ok(Json(json!({ "clients": clients })))
+    Ok(json_with_etag(&headers, &json!({ "clients": clients })))
 }
 
 async fn search(
@@ -1844,6 +2147,19 @@ async fn snapshot(
     let details = state
         .with_database(move |connection| db::snapshot_details(connection, id))
         .await?;
+    Ok(Json(details))
+}
+
+async fn client_snapshot(
+    State(state): State<AppState>,
+    JsonPath((client_id, snapshot_id)): JsonPath<(String, i64)>,
+) -> Result<Json<SnapshotDetails>, ApiError> {
+    let details = state
+        .with_database(move |connection| db::snapshot_details(connection, snapshot_id))
+        .await?;
+    if details.snapshot.client_id != client_id {
+        return Err(ApiError::not_found("设备快照"));
+    }
     Ok(Json(details))
 }
 
@@ -1959,147 +2275,6 @@ async fn admin_set_asset_overrides(
     Ok(Json(json!({"updated": true})))
 }
 
-async fn admin_accept_asset_suggestion(
-    State(state): State<AppState>,
-    JsonPath(id): JsonPath<String>,
-) -> Result<Json<Value>, ApiError> {
-    state.with_database(move |connection| db::accept_asset_suggestion(connection, &id)).await?;
-    Ok(Json(json!({"updated": true})))
-}
-
-async fn sync_assets_now(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let summary = sync_assets(&state).await?;
-    Ok(Json(summary))
-}
-
-/// Hourly read-only asset lookup. Canonical serial equality is safe to associate;
-/// fuzzy serial similarity is saved only as a reviewable suggestion.
-pub fn start_asset_sync(state: AppState) {
-    if state.asset_api.is_none() {
-        return;
-    }
-    tokio::spawn(async move {
-        loop {
-            if let Err(error) = sync_assets(&state).await {
-                eprintln!("资产系统同步失败：{}", error.message);
-            }
-            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
-        }
-    });
-}
-
-async fn sync_assets(state: &AppState) -> Result<Value, ApiError> {
-    let Some(config) = state.asset_api.clone() else {
-        return Err(ApiError::bad_request("尚未配置资产系统连接"));
-    };
-    let candidates = state
-        .with_database(|connection| db::asset_serial_candidates(connection))
-        .await?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|_| ApiError::internal("无法创建资产系统客户端"))?;
-    let now = chrono::Utc::now().to_rfc3339();
-    let mut matched = 0usize;
-    let mut ambiguous = 0usize;
-    let mut unmatched = 0usize;
-    let mut suggested = 0usize;
-    for (client_id, serials) in candidates {
-        if serials.is_empty() {
-            let stamp = now.clone();
-            state
-                .with_database(move |db| {
-                    db::save_asset_match(db, &client_id, None, None, None, "no_serial", 0, &stamp, None)
-                })
-                .await?;
-            continue;
-        }
-        let mut exact_hits: Vec<(AssetSearchItem, String)> = Vec::new();
-        let mut fuzzy_hits: Vec<(AssetSearchItem, String, i64)> = Vec::new();
-        for serial in &serials {
-            // The remote search may be case-sensitive and may preserve separators.
-            // Ask using original, uppercase and canonical forms, then decide locally.
-            let normalized = serial.trim().to_ascii_uppercase();
-            let canonical = canonical_asset_serial(serial);
-            let mut queries = vec![serial.clone(), normalized];
-            if !canonical.is_empty() { queries.push(canonical); }
-            queries.sort(); queries.dedup();
-            for query in queries {
-                let mut endpoint = reqwest::Url::parse(&format!("{}/api/assets", config.url))
-                    .map_err(|_| ApiError::internal("资产系统地址无效"))?;
-                endpoint
-                    .query_pairs_mut()
-                    .append_pair("q", &query)
-                    .append_pair("page", "1")
-                    .append_pair("page_size", "100");
-                let response = client
-                    .get(endpoint)
-                    .header("X-API-Key", &config.key)
-                    .send()
-                    .await
-                    .map_err(|_| ApiError::internal("资产系统暂时不可访问"))?;
-                if !response.status().is_success() {
-                    return Err(ApiError::internal("资产系统拒绝了查询请求"));
-                }
-                let result: AssetSearchResponse = response
-                    .json()
-                    .await
-                    .map_err(|_| ApiError::internal("资产系统返回了无效数据"))?;
-                for item in result.items {
-                    let Some(remote_serial) = item.serial_no.as_deref() else { continue; };
-                    if same_asset_serial(remote_serial, serial) {
-                        if !exact_hits.iter().any(|(known, _)| known.epandian_id == item.epandian_id) {
-                            exact_hits.push((item, serial.clone()));
-                        }
-                    } else {
-                        let score = serial_similarity(remote_serial, serial);
-                        if score >= 85 {
-                            if let Some(existing) = fuzzy_hits.iter_mut().find(|(known, _, _)| known.epandian_id == item.epandian_id) {
-                                if score > existing.2 { *existing = (item, serial.clone(), score); }
-                            } else { fuzzy_hits.push((item, serial.clone(), score)); }
-                        }
-                    }
-                }
-            }
-        }
-        let count = exact_hits.len();
-        let stamp = now.clone();
-        let (code, user, serial, state_name, suggestion) = if count == 1 {
-            matched += 1;
-            let (item, serial) = exact_hits.remove(0);
-            (item.asset_code, item.user_name, Some(serial), "matched", None)
-        } else if count > 1 {
-            ambiguous += 1;
-            (None, None, None, "ambiguous", None)
-        } else {
-            fuzzy_hits.sort_by(|left, right| right.2.cmp(&left.2));
-            let decisive = fuzzy_hits.first().filter(|top| fuzzy_hits.get(1).is_none_or(|next| top.2 - next.2 >= 8));
-            if let Some((item, serial, score)) = decisive {
-                if let Some(asset_code) = item.asset_code.clone().filter(|value| !value.trim().is_empty()) {
-                    suggested += 1;
-                    (None, None, None, "suggested", Some(AssetSuggestion { asset_code, user_name: item.user_name.clone(), serial: serial.clone(), score: *score }))
-                } else { unmatched += 1; (None, None, None, "unmatched", None) }
-            } else { unmatched += 1; (None, None, None, "unmatched", None) }
-        };
-        state
-            .with_database(move |db| {
-                db::save_asset_match(
-                    db,
-                    &client_id,
-                    code.as_deref(),
-                    user.as_deref(),
-                    serial.as_deref(),
-                    state_name,
-                    count,
-                    &stamp,
-                    suggestion.as_ref(),
-                )
-            })
-            .await?;
-    }
-    Ok(json!({"matched":matched,"suggested":suggested,"ambiguous":ambiguous,"unmatched":unmatched,"synced_at":now}))
-}
-
 async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "service": "furnace-server" }))
 }
@@ -2183,8 +2358,11 @@ mod tests {
 
     #[test]
     fn canonical_asset_serial_ignores_case_and_separators() {
-        assert!(same_asset_serial("XQ1S-9HA 001179", "xq1s9ha001179"));
-        assert!(!same_asset_serial("---", "   "));
+        assert_eq!(
+            canonical_asset_serial("XQ1S-9HA 001179"),
+            canonical_asset_serial("xq1s9ha001179")
+        );
+        assert!(canonical_asset_serial("---").is_empty());
         assert_eq!(serial_similarity("33231Z0176107", "33231Z0176108"), 92);
         assert_eq!(serial_similarity("ABC", "ABC"), 100);
         assert_eq!(serial_similarity("ABC", "XYZ"), 0);
@@ -2247,10 +2425,12 @@ mod tests {
                 free_bytes: 40,
                 usage_percent: 60.0,
             }],
+            disk_io: None,
             network: Vec::new(),
             wifi: None,
             connectivity: Vec::new(),
             recent_errors: Vec::new(),
+            backfill: Vec::new(),
             ip_addresses: vec!["192.168.1.10".into()],
             mac_addresses: vec!["AA:BB:CC:DD:EE:FF".into()],
         }
@@ -2300,6 +2480,72 @@ mod tests {
             "Basic {}",
             STANDARD.encode(format!("{ADMIN_USER}:{ADMIN_PASSWORD}"))
         )
+    }
+
+    #[tokio::test]
+    async fn api_token_is_read_only_and_revocation_is_immediate() {
+        let (app, _directory) = test_app();
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/admin/api-tokens")
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"name":"integration"}).to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let token = data["token"].as_str().unwrap();
+        let id = data["id"].as_i64().unwrap();
+        for (path, expected) in [
+            ("/api/v1/clients", StatusCode::OK),
+            ("/api/clients", StatusCode::UNAUTHORIZED),
+            ("/api/admin/api-tokens", StatusCode::UNAUTHORIZED),
+        ] {
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(request).await.unwrap().status(),
+                expected
+            );
+        }
+        let list = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/admin/api-tokens")
+                    .header(header::AUTHORIZATION, admin_header())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let list_body = to_bytes(list.into_body(), usize::MAX).await.unwrap();
+        assert!(!String::from_utf8_lossy(&list_body).contains(token));
+        let revoke = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/admin/api-tokens/{id}"))
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(revoke).await.unwrap().status(),
+            StatusCode::OK
+        );
+        let request = axum::http::Request::builder()
+            .uri("/api/v1/clients")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(request).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     #[test]
@@ -2390,7 +2636,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn acknowledged_alert_is_hidden_until_it_reoccurs() {
+    async fn acknowledged_alert_remains_visible_and_becomes_pending_when_it_reoccurs() {
         let (app, directory) = test_app();
         upload_client(&app, "client-1").await;
         let db = crate::db::open(&directory.path().join("test.db")).unwrap();
@@ -2399,6 +2645,10 @@ mod tests {
             [],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO alert_occurrences(client_id,kind,started_at) VALUES('client-1','disk_low','2000-01-01T00:00:00Z')",
+            [],
+        ).unwrap();
 
         let before = app
             .clone()
@@ -2433,7 +2683,9 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert!(acknowledged["alerts"].as_array().unwrap().is_empty());
+        assert_eq!(acknowledged["alerts"].as_array().unwrap().len(), 1);
+        assert_eq!(acknowledged["alerts"][0]["status"], "acknowledged");
+        assert_eq!(acknowledged["alerts"][0]["note"], "");
 
         db.execute("UPDATE device_alerts SET updated_at='2999-01-01T00:00:00Z' WHERE client_id='client-1' AND kind='disk_low'", []).unwrap();
         let repeated = app.oneshot(authorized("/api/alerts")).await.unwrap();
@@ -2441,6 +2693,83 @@ mod tests {
             serde_json::from_slice(&to_bytes(repeated.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
         assert_eq!(repeated["alerts"].as_array().unwrap().len(), 1);
+        assert_eq!(repeated["alerts"][0]["status"], "pending");
+    }
+
+    #[tokio::test]
+    async fn collection_quality_includes_probes_without_snapshots() {
+        let (app, directory) = test_app();
+        let db = crate::db::open(&directory.path().join("test.db")).unwrap();
+        db.execute("INSERT INTO clients(client_id,hostname,first_seen,last_seen,client_kind) VALUES('probe-empty','probe-empty','now','now','probe')", []).unwrap();
+        let request = axum::http::Request::builder()
+            .uri("/api/admin/collection-quality")
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(data["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(data["devices"][0]["snapshot_state"], "missing");
+        assert_eq!(data["devices"][0]["status_available"], false);
+    }
+
+    #[tokio::test]
+    async fn task_result_and_retry_only_requeue_failed_targets() {
+        let (app, directory) = test_app();
+        let db = crate::db::open(&directory.path().join("test.db")).unwrap();
+        for id in ["probe-ok", "probe-failed", "probe-pending"] {
+            db.execute("INSERT INTO clients(client_id,hostname,first_seen,last_seen,client_kind) VALUES(?1,?1,'now','now','probe')", params![id]).unwrap();
+        }
+        db.execute("INSERT INTO probe_tasks(id,kind,requested_at,status) VALUES(1,'collect','now','failed')", []).unwrap();
+        db.execute("INSERT INTO probe_task_targets(task_id,client_id,status,result,updated_at) VALUES(1,'probe-ok','done','采集成功','now'),(1,'probe-failed','failed','连接超时','now'),(1,'probe-pending','issued','','now')", []).unwrap();
+        let request = axum::http::Request::builder()
+            .uri("/api/admin/tasks/1/targets")
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let results: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(results["targets"].as_array().unwrap().len(), 3);
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/admin/tasks/1/retry-failed")
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let retry: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(retry["targets"], 1);
+        let retry_id = retry["id"].as_i64().unwrap();
+        let request = axum::http::Request::builder()
+            .uri(format!("/api/admin/tasks/{retry_id}/targets"))
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let results: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(results["targets"].as_array().unwrap().len(), 1);
+        assert_eq!(results["targets"][0]["client_id"], "probe-failed");
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/admin/tasks/{retry_id}/retry-failed"))
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(request).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
     }
 
     #[tokio::test]
@@ -3119,6 +3448,45 @@ mod tests {
         assert!(body.contains("/ant/theme-init.js"));
         assert!(body.contains("/ant/app."));
         assert!(body.contains("type=\"module\""));
+    }
+
+    #[tokio::test]
+    async fn list_endpoints_support_etag_revalidation() {
+        let (app, _dir) = test_app();
+        let response = app
+            .clone()
+            .oneshot(authorized("/api/clients"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("列表接口应返回 ETag")
+            .to_string();
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+        let request = axum::http::Request::builder()
+            .uri("/api/clients")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::IF_NONE_MATCH, &etag)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ETAG)
+                .and_then(|value| value.to_str().ok()),
+            Some(etag.as_str())
+        );
+        assert!(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

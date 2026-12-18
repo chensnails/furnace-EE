@@ -172,18 +172,28 @@ fn set_alert(
             |r| r.get(0),
         )
         .ok();
-    db.execute("INSERT INTO device_alerts(client_id,kind,active,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(client_id,kind) DO UPDATE SET active=excluded.active,updated_at=CASE WHEN active != excluded.active THEN excluded.updated_at ELSE updated_at END", params![id,kind,active,now])?;
+    let tx = db.unchecked_transaction()?;
+    tx.execute("INSERT INTO device_alerts(client_id,kind,active,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(client_id,kind) DO UPDATE SET active=excluded.active,updated_at=CASE WHEN active != excluded.active THEN excluded.updated_at ELSE updated_at END", params![id,kind,active,now])?;
     if (previous.is_some_and(|old| old != active)) || (previous.is_none() && active) {
         let event = if active {
             format!("alert_{kind}")
         } else {
             format!("alert_{kind}_cleared")
         };
-        db.execute(
+        if active {
+            tx.execute(
+                "INSERT INTO alert_occurrences(client_id,kind,started_at) VALUES(?1,?2,?3)",
+                params![id, kind, now],
+            )?;
+        } else {
+            tx.execute("UPDATE alert_occurrences SET recovered_at=?3 WHERE client_id=?1 AND kind=?2 AND recovered_at IS NULL", params![id,kind,now])?;
+        }
+        tx.execute(
             "INSERT INTO device_events(client_id,kind,occurred_at) VALUES(?1,?2,?3)",
             params![id, event, now],
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 

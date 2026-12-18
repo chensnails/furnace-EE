@@ -8,6 +8,7 @@ export default defineConfig({
     globals: true,
     setupFiles: './src/test/setup.js',
     css: false,
+    include: ['src/**/*.test.{js,jsx,ts,tsx}'],
     restoreMocks: true,
   },
 });

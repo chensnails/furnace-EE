@@ -9,6 +9,8 @@ export default defineConfig({
     emptyOutDir: true,
     assetsDir: '.',
     cssCodeSplit: false,
+    // antd 单独成 vendor chunk 体积较大但长期缓存命中，预算由 scripts/check-bundle.mjs 把关。
+    chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
         // 文件名带内容哈希，配合服务端 immutable 长缓存；入口仍以 app.* 命名便于排查。

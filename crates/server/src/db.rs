@@ -51,14 +51,6 @@ pub struct ClientSummary {
     pub asset_suggestion_score: Option<i64>,
 }
 
-#[derive(Debug, Clone)]
-pub struct AssetSuggestion {
-    pub asset_code: String,
-    pub user_name: Option<String>,
-    pub serial: String,
-    pub score: i64,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotSummary {
     pub id: i64,
@@ -99,6 +91,8 @@ pub struct StoredTelemetry {
 pub struct TelemetryHistory {
     pub latest: Option<StoredTelemetry>,
     pub samples: Vec<StoredTelemetry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub backfill: Vec<furnace_protocol::TelemetrySummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,6 +173,13 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS api_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            token_hash BLOB NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            revoked_at TEXT
+        );
         CREATE TABLE IF NOT EXISTS probe_keys (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
@@ -237,11 +238,22 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         );
         CREATE INDEX IF NOT EXISTS idx_client_assets_state ON client_assets(match_state);",
     )?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS component_asset_links (
+        client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        part_kind TEXT NOT NULL, serial TEXT NOT NULL, asset_id TEXT NOT NULL,
+        asset_code TEXT, user_name TEXT, asset_serial TEXT, confirmed_at TEXT NOT NULL,
+        PRIMARY KEY(client_id, part_kind, serial)
+    );",
+    )?;
     let asset_columns = connection
         .prepare("PRAGMA table_info(client_assets)")?
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<Result<Vec<_>, _>>()?;
-    if !asset_columns.iter().any(|column| column == "suggested_asset_code") {
+    if !asset_columns
+        .iter()
+        .any(|column| column == "suggested_asset_code")
+    {
         connection.execute_batch(
             "ALTER TABLE client_assets ADD COLUMN suggested_asset_code TEXT;
              ALTER TABLE client_assets ADD COLUMN suggested_user_name TEXT;
@@ -332,6 +344,13 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         PRIMARY KEY(origin_client_id, observed_at, target)
     );
     CREATE INDEX IF NOT EXISTS idx_agnet_connectivity_origin_time ON agnet_connectivity(origin_client_id, observed_at);")?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS telemetry_backfill (
+        origin_client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        collected_at TEXT NOT NULL, cpu_percent REAL NOT NULL, memory_percent REAL NOT NULL,
+        PRIMARY KEY(origin_client_id, collected_at)
+    );",
+    )?;
     connection.execute_batch("CREATE TABLE IF NOT EXISTS device_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
@@ -349,6 +368,13 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
         PRIMARY KEY(client_id,kind)
     );",
     )?;
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS alert_occurrences (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id TEXT NOT NULL REFERENCES clients(client_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, started_at TEXT NOT NULL, recovered_at TEXT,
+        acknowledged_at TEXT, acknowledged_by TEXT, acknowledgement_note TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_occurrences_open ON alert_occurrences(client_id,kind) WHERE recovered_at IS NULL;")?;
     // P2: groups, operational task queue, alert acknowledgement and auditable admin actions.
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS device_groups (
@@ -393,6 +419,12 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             note TEXT NOT NULL DEFAULT '', PRIMARY KEY(client_id,kind)
         );",
     )?;
+    connection.execute_batch("INSERT INTO alert_occurrences(client_id,kind,started_at,acknowledged_at,acknowledgement_note)
+        SELECT a.client_id,a.kind,a.updated_at,
+          CASE WHEN julianday(ack.acknowledged_at) >= julianday(a.updated_at) THEN ack.acknowledged_at END,
+          CASE WHEN julianday(ack.acknowledged_at) >= julianday(a.updated_at) THEN ack.note ELSE '' END
+        FROM device_alerts a LEFT JOIN alert_acknowledgements ack ON ack.client_id=a.client_id AND ack.kind=a.kind
+        WHERE a.active=1 AND NOT EXISTS (SELECT 1 FROM alert_occurrences o WHERE o.client_id=a.client_id AND o.kind=a.kind AND o.recovered_at IS NULL);")?;
     // P3: software baselines are intentionally declarative.  They are evaluated
     // against the latest inventory only; the server never installs or removes software.
     connection.execute_batch(
@@ -1391,6 +1423,7 @@ pub fn ingest_telemetry(
 ) -> Result<TelemetryResponse, ApiError> {
     validate_telemetry(&payload)?;
     let mut payload = payload;
+    let backfill = std::mem::take(&mut payload.backfill);
     let raw_id = payload.client_id.clone();
     payload.client_id = resolve_client_id(connection, &payload.client_id)?;
     let origin = manual_origin(connection, &raw_id, &payload.client_id)?;
@@ -1415,6 +1448,14 @@ pub fn ingest_telemetry(
             origin
         ],
     )?;
+    for sample in &backfill {
+        let collected_at = chrono::DateTime::parse_from_rfc3339(&sample.collected_at)
+            .map_err(|_| ApiError::bad_request("补传时间无效"))?
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        transaction.execute("INSERT OR IGNORE INTO telemetry_backfill(origin_client_id,collected_at,cpu_percent,memory_percent) VALUES(?1,?2,?3,?4)", params![origin,collected_at,sample.cpu_percent,sample.memory_percent])?;
+    }
+    transaction.execute("DELETE FROM telemetry_backfill WHERE origin_client_id=?1 AND collected_at NOT IN (SELECT collected_at FROM telemetry_backfill WHERE origin_client_id=?1 ORDER BY collected_at DESC LIMIT ?2)", params![origin,TELEMETRY_HISTORY_LIMIT])?;
     transaction.execute(
         "INSERT INTO telemetry_latest (client_id, received_at, payload_json)
          VALUES (?1, ?2, ?3)
@@ -1494,6 +1535,7 @@ pub fn ingest_telemetry(
     Ok(TelemetryResponse {
         accepted: true,
         received_at: now,
+        backfill_accepted: true,
     })
 }
 
@@ -1621,7 +1663,22 @@ pub fn telemetry_history(
         .map_err(ApiError::from)?;
     let latest = samples.first().cloned();
     samples.reverse();
-    Ok(TelemetryHistory { latest, samples })
+    let mut stmt = connection.prepare("SELECT b.collected_at,b.cpu_percent,b.memory_percent FROM telemetry_backfill b LEFT JOIN client_aliases a ON a.alias=b.origin_client_id WHERE COALESCE(a.client_id,b.origin_client_id)=?1 ORDER BY b.collected_at DESC LIMIT ?2")?;
+    let mut backfill = stmt
+        .query_map(params![client_id, limit], |row| {
+            Ok(furnace_protocol::TelemetrySummary {
+                collected_at: row.get(0)?,
+                cpu_percent: row.get(1)?,
+                memory_percent: row.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    backfill.reverse();
+    Ok(TelemetryHistory {
+        latest,
+        samples,
+        backfill,
+    })
 }
 
 pub fn validate_telemetry(payload: &TelemetryPayload) -> Result<(), ApiError> {
@@ -1632,6 +1689,20 @@ pub fn validate_telemetry(payload: &TelemetryPayload) -> Result<(), ApiError> {
         )));
     }
     validate_client_id(&payload.client_id)?;
+    if payload.backfill.len() > 720
+        || payload.backfill.iter().any(|sample| {
+            !sample.cpu_percent.is_finite()
+                || !(0.0..=100.0).contains(&sample.cpu_percent)
+                || !sample.memory_percent.is_finite()
+                || !(0.0..=100.0).contains(&sample.memory_percent)
+                || !chrono::DateTime::parse_from_rfc3339(&sample.collected_at).is_ok_and(|time| {
+                    time <= Utc::now() + chrono::Duration::minutes(5)
+                        && time >= Utc::now() - chrono::Duration::hours(48)
+                })
+        })
+    {
+        return Err(ApiError::bad_request("遥测补传数据无效"));
+    }
     if payload.connectivity.len() > 720
         || payload.connectivity.iter().any(|entry| {
             !matches!(entry.target.as_str(), "server" | "gateway" | "internet")
@@ -1723,6 +1794,21 @@ pub fn validate_telemetry(payload: &TelemetryPayload) -> Result<(), ApiError> {
     {
         return Err(ApiError::bad_request("网卡名称过长"));
     }
+    if payload.network.iter().any(|network| {
+        network.ip_addresses.len() > 128
+            || network
+                .ip_addresses
+                .iter()
+                .any(|value| value.len() > 64 || value.chars().any(char::is_control))
+            || network
+                .mac_address
+                .as_ref()
+                .is_some_and(|value| value.len() > 32 || value.chars().any(char::is_control))
+            || network.interface_index_value == Some(0)
+            || network.link_speed_bps_value == Some(0)
+    }) {
+        return Err(ApiError::bad_request("网卡明细数据无效"));
+    }
     Ok(())
 }
 
@@ -1787,93 +1873,6 @@ pub fn set_asset_overrides(
     if updated == 0 {
         return Err(ApiError::not_found("设备"));
     }
-    Ok(())
-}
-
-pub fn asset_serial_candidates(
-    connection: &Connection,
-) -> Result<Vec<(String, Vec<String>)>, ApiError> {
-    let rows = connection.prepare(
-        "SELECT c.client_id,s.payload_json FROM clients c LEFT JOIN snapshots s ON s.id=(SELECT id FROM snapshots WHERE client_id=c.client_id ORDER BY id DESC LIMIT 1) WHERE c.deleted_at IS NULL"
-    )?.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?
-      .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|(client_id, text)| {
-            let mut values = Vec::new();
-            if let Some(text) = text {
-                if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                    for key in ["computer", "motherboard", "bios"] {
-                        if let Some(serial) = value
-                            .pointer(&format!("/serials/{key}/serial"))
-                            .and_then(Value::as_str)
-                        {
-                            let serial = serial.trim();
-                            if !serial.is_empty()
-                                && !values
-                                    .iter()
-                                    .any(|known: &String| known.eq_ignore_ascii_case(serial))
-                            {
-                                values.push(serial.to_string());
-                            }
-                        }
-                    }
-                    if let Some(displays) = value.pointer("/serials/displays").and_then(Value::as_array) {
-                        for display in displays {
-                            if let Some(serial) = display.get("serial").and_then(Value::as_str) {
-                                let serial = serial.trim();
-                                if !serial.is_empty() && !values.iter().any(|known: &String| known.eq_ignore_ascii_case(serial)) {
-                                    values.push(serial.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            (client_id, values)
-        })
-        .collect())
-}
-
-pub fn save_asset_match(
-    connection: &mut Connection,
-    client_id: &str,
-    asset_code: Option<&str>,
-    user_name: Option<&str>,
-    matched_serial: Option<&str>,
-    match_state: &str,
-    matched_count: usize,
-    synced_at: &str,
-    suggestion: Option<&AssetSuggestion>,
-) -> Result<(), ApiError> {
-    connection.execute(
-        "INSERT INTO client_assets(client_id,asset_code,user_name,matched_serial,match_state,matched_count,synced_at,suggested_asset_code,suggested_user_name,suggested_serial,suggested_score) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
-         ON CONFLICT(client_id) DO UPDATE SET
-           asset_code=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.asset_code ELSE excluded.asset_code END,
-           user_name=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.user_name ELSE excluded.user_name END,
-           matched_serial=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.matched_serial ELSE excluded.matched_serial END,
-           match_state=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN client_assets.match_state ELSE excluded.match_state END,
-           matched_count=excluded.matched_count,synced_at=excluded.synced_at,
-           suggested_asset_code=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_asset_code END,
-           suggested_user_name=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_user_name END,
-           suggested_serial=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_serial END,
-           suggested_score=CASE WHEN client_assets.match_state='confirmed_suggestion' THEN NULL ELSE excluded.suggested_score END",
-        params![client_id, asset_code, user_name, matched_serial, match_state, matched_count as i64, synced_at, suggestion.map(|item| item.asset_code.as_str()), suggestion.and_then(|item| item.user_name.as_deref()), suggestion.map(|item| item.serial.as_str()), suggestion.map(|item| item.score)],
-    )?;
-    Ok(())
-}
-
-pub fn accept_asset_suggestion(connection: &mut Connection, client_id: &str) -> Result<(), ApiError> {
-    let suggestion = connection.query_row(
-        "SELECT suggested_asset_code,suggested_user_name,suggested_serial FROM client_assets WHERE client_id=?1 AND match_state='suggested'",
-        params![client_id],
-        |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)),
-    ).optional()?;
-    let Some((Some(code), user, Some(serial))) = suggestion else { return Err(ApiError::bad_request("没有可确认的智能匹配候选")); };
-    let transaction = connection.transaction()?;
-    transaction.execute("UPDATE clients SET asset_code_override=?2,user_name_override=?3 WHERE client_id=?1 AND deleted_at IS NULL", params![client_id, code, user.clone().unwrap_or_default()])?;
-    transaction.execute("UPDATE client_assets SET asset_code=?2,user_name=?3,matched_serial=?4,match_state='confirmed_suggestion',suggested_asset_code=NULL,suggested_user_name=NULL,suggested_serial=NULL,suggested_score=NULL WHERE client_id=?1", params![client_id, code, user, serial])?;
-    transaction.commit()?;
     Ok(())
 }
 
@@ -2140,6 +2139,42 @@ mod tests {
         assert_eq!(stats.pings.len(), 1);
         assert_eq!(stats.pings[0].target, "gateway");
         assert!(!stats.pings[0].success);
+    }
+
+    #[test]
+    fn telemetry_backfill_is_idempotent_and_does_not_replace_live_reading() {
+        let (_directory, mut db) = test_database();
+        let now = Utc::now();
+        let payload = TelemetryPayload {
+            schema_version: TELEMETRY_SCHEMA_VERSION,
+            client_id: "backfill-device".into(),
+            agent_version: "2.0.5".into(),
+            collected_at: now.to_rfc3339(),
+            cpu: furnace_protocol::CpuTelemetry {
+                usage_percent: 30.0,
+                logical_cores: 4,
+            },
+            memory: furnace_protocol::MemoryTelemetry {
+                usage_percent: 40.0,
+                ..Default::default()
+            },
+            backfill: vec![furnace_protocol::TelemetrySummary {
+                collected_at: (now - chrono::Duration::minutes(5)).to_rfc3339(),
+                cpu_percent: 80.0,
+                memory_percent: 70.0,
+            }],
+            ..Default::default()
+        };
+        assert!(
+            ingest_telemetry(&mut db, payload.clone())
+                .unwrap()
+                .backfill_accepted
+        );
+        ingest_telemetry(&mut db, payload).unwrap();
+        let history = telemetry_history(&db, "backfill-device", 10).unwrap();
+        assert_eq!(history.backfill.len(), 1);
+        assert_eq!(history.backfill[0].cpu_percent, 80.0);
+        assert_eq!(history.latest.unwrap().payload.cpu.usage_percent, 30.0);
     }
 
     #[test]

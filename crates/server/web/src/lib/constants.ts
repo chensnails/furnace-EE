@@ -45,8 +45,8 @@ export function statusTone(value: unknown): string {
 }
 
 export const DETAIL_TABS: [string, string][] = [
-  ['telemetry', '实时状态'], ['overview', '概况'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
-  ['network', '网络统计'], ['software', '软件更新'], ['events', '事件'], ['history', '快照历史'],
+  ['overview', '概况'], ['telemetry', '实时状态'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
+  ['network', '网络统计'], ['software', '软件清单'], ['events', '事件'], ['history', '快照历史'],
 ];
 
 export const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
@@ -55,6 +55,6 @@ export const THEME_KEY = 'furnace-ui.theme';
 export const FAVORITES_KEY = 'furnace-ui.favorites';
 export const SESSION_KEY = 'furnace-server.credentials';
 
-export function tablePagination(pageSize = 10, resetKey?: string) {
+export function tablePagination(pageSize = 20, resetKey?: string) {
   return { pageSize, showTotal: true, showSizeChanger: true, pageSizeOpts: PAGE_SIZE_OPTIONS, showQuickJumper: false, resetKey };
 }

@@ -12,7 +12,7 @@ mod text;
 mod win;
 
 pub use model::*;
-pub use serial::{DeviceSerial, SerialInfo, collect_serials};
+pub use serial::{DeviceSerial, SerialEvidence, SerialInfo, collect_serials};
 pub use text::to_text;
 
 /// 当前本地时间 `YYYY-MM-DD HH:MM:SS`(非 Windows 返回空串)。
@@ -48,6 +48,12 @@ pub fn collect() -> HardwareInfo {
 /// Windows-only live sensors. Missing sensors remain unknown.
 #[cfg(windows)]
 pub mod live {
+    pub fn disk_io() -> Option<(u64, u64)> {
+        crate::win::telemetry::disk_io()
+    }
+    pub fn network_adapters() -> Vec<crate::NetAdapter> {
+        crate::win::netapi::collect_live().unwrap_or_default()
+    }
     #[derive(Debug, Default)]
     pub struct BatteryReading {
         pub state: String,

@@ -109,8 +109,21 @@ fn read_wmi(active_only: bool) -> SectionResult<Vec<DisplayReading>> {
         let serial = edid
             .as_ref()
             .and_then(|info| info.descriptor_serial.clone())
-            .or(wmi_serial)
+            .or_else(|| wmi_serial.clone())
             .or_else(|| edid.as_ref().and_then(|info| info.serial.clone()));
+        let serial_source = if edid
+            .as_ref()
+            .and_then(|info| info.descriptor_serial.as_ref())
+            .is_some()
+        {
+            Some("edid_text".to_string())
+        } else if serial.is_some() && wmi_serial.is_some() {
+            Some("wmi".to_string())
+        } else if serial.is_some() {
+            Some("edid_numeric".to_string())
+        } else {
+            None
+        };
         if name.is_none() && manufacturer.is_none() && serial.is_none() {
             continue;
         }
@@ -119,6 +132,7 @@ fn read_wmi(active_only: bool) -> SectionResult<Vec<DisplayReading>> {
                 name,
                 manufacturer,
                 serial: serial.clone(),
+                serial_source,
                 product_code,
                 pnp_id: edid
                     .as_ref()
@@ -229,6 +243,18 @@ fn read_attached() -> Vec<DisplayReading> {
                     primary: adapter.StateFlags.contains(DISPLAY_DEVICE_PRIMARY_DEVICE),
                     manufactured: edid.as_ref().and_then(|info| info.manufactured.clone()),
                     serial: serial.clone(),
+                    serial_source: serial.as_ref().map(|_| {
+                        if edid
+                            .as_ref()
+                            .and_then(|info| info.descriptor_serial.as_ref())
+                            .is_some()
+                        {
+                            "edid_text"
+                        } else {
+                            "edid_numeric"
+                        }
+                        .to_string()
+                    }),
                     product_code: edid.as_ref().and_then(|info| info.product_code.clone()),
                     pnp_id: edid
                         .as_ref()
@@ -287,7 +313,16 @@ fn merge_wmi_serials(
     mut attached: Vec<DisplayReading>,
     wmi: Vec<DisplayReading>,
 ) -> Vec<DisplayReading> {
-    for reading in &mut attached {
+    let attached_counts: Vec<usize> = attached
+        .iter()
+        .map(|reading| {
+            attached
+                .iter()
+                .filter(|candidate| same_monitor(&reading.display, &candidate.display))
+                .count()
+        })
+        .collect();
+    for (reading, attached_count) in attached.iter_mut().zip(attached_counts) {
         if reading.serial_from_descriptor {
             continue;
         }
@@ -298,9 +333,10 @@ fn merge_wmi_serials(
             })
             .collect::<Vec<_>>();
         // 同型号多台显示器无法可靠配对时宁可保留原值，避免串号。
-        if candidates.len() == 1 {
+        if attached_count == 1 && candidates.len() == 1 {
             reading.serial = candidates[0].serial.clone();
             reading.display.serial = candidates[0].serial.clone();
+            reading.display.serial_source = candidates[0].display.serial_source.clone();
         }
     }
     attached
@@ -369,5 +405,15 @@ mod tests {
             reading("GSM5B7F", "LG", Some("TWO"), true),
         ];
         assert!(merge_wmi_serials(attached, wmi)[0].serial.is_none());
+        let attached = vec![
+            reading("GSM5B7F", "LG", None, false),
+            reading("GSM5B7F", "LG", None, false),
+        ];
+        let wmi = vec![reading("GSM5B7F", "LG", Some("ONE"), true)];
+        assert!(
+            merge_wmi_serials(attached, wmi)
+                .iter()
+                .all(|item| item.serial.is_none())
+        );
     }
 }

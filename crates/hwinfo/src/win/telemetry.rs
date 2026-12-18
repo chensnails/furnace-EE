@@ -14,7 +14,23 @@ struct GpuEngineRow {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct OhwSensorRow {
+    name: Option<String>,
     value: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DiskIoRow {
+    disk_read_bytes_persec: Option<u64>,
+    disk_write_bytes_persec: Option<u64>,
+}
+
+/// System-wide physical disk throughput in bytes/s. An unavailable counter is unknown.
+pub fn disk_io() -> Option<(u64, u64)> {
+    let con = util::wmi("ROOT\\CIMV2").ok()?;
+    let rows: Vec<DiskIoRow> = util::query(&con, "SELECT DiskReadBytesPersec, DiskWriteBytesPersec FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk WHERE Name = '_Total'").ok()?;
+    let row = rows.into_iter().next()?;
+    Some((row.disk_read_bytes_persec?, row.disk_write_bytes_persec?))
 }
 
 /// Windows GPU Engine 计数器按 LUID 聚合，返回 (显示名, 使用率 0~100)。
@@ -58,37 +74,59 @@ fn luid_of(name: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
-/// CPU / GPU 温度。GPU 没有系统级 API，只有装了 OpenHardwareMonitor / HWiNFO 等
-/// 把传感器写进 WMI 时才读得到；没装就返回 None，界面显示「—」。
+/// CPU / GPU 温度。Windows 没有通用的标准温度接口；优先读取
+/// LibreHardwareMonitor，再兼容 OpenHardwareMonitor 的 WMI 数据源。
 pub fn temperatures() -> (Option<u8>, Option<u8>) {
-    (cpu_temperature(), gpu_temperature())
-}
-
-fn gpu_temperature() -> Option<u8> {
-    let con = util::wmi("ROOT\\OpenHardwareMonitor").ok()?;
-    let rows: Vec<OhwSensorRow> = util::query(
-        &con,
-        "SELECT Value FROM Sensor WHERE SensorType = 'Temperature' AND Name = 'GPU Core'",
+    let rows = temperature_sensors();
+    (
+        max_sensor_value(&rows, is_cpu_sensor),
+        max_sensor_value(&rows, is_gpu_sensor),
     )
-    .ok()?;
-    rows.into_iter()
+}
+
+fn temperature_sensors() -> Vec<OhwSensorRow> {
+    for namespace in ["ROOT\\LibreHardwareMonitor", "ROOT\\OpenHardwareMonitor"] {
+        let Ok(connection) = util::wmi(namespace) else {
+            continue;
+        };
+        let Ok(rows) = util::query(
+            &connection,
+            "SELECT Name, Value FROM Sensor WHERE SensorType = 'Temperature'",
+        ) else {
+            continue;
+        };
+        if !rows.is_empty() {
+            return rows;
+        }
+    }
+    Vec::new()
+}
+
+fn max_sensor_value(rows: &[OhwSensorRow], matches: fn(&str) -> bool) -> Option<u8> {
+    rows.iter()
+        .filter(|row| row.name.as_deref().is_some_and(matches))
         .filter_map(|row| row.value)
-        .filter(|value| value.is_finite() && (0.0..=150.0).contains(value))
+        .filter(|value| value.is_finite() && (1.0..=150.0).contains(value))
         .map(|value| value.round() as u8)
         .max()
 }
 
-/// Only explicitly named CPU temperature sensors are reported as CPU temperature.
-/// ACPI thermal zones may describe the chassis rather than the CPU.
-pub fn cpu_temperature() -> Option<u8> {
-    let con = util::wmi("ROOT\\OpenHardwareMonitor").ok()?;
-    let rows: Vec<OhwSensorRow> = util::query(&con,
-        "SELECT Value FROM Sensor WHERE SensorType = 'Temperature' AND (Name = 'CPU Package' OR Name = 'CPU Core')").ok()?;
-    rows.into_iter()
-        .filter_map(|row| row.value)
-        .filter(|value| value.is_finite() && (0.0..=150.0).contains(value))
-        .map(|value| value.round() as u8)
-        .max()
+fn is_cpu_sensor(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    name == "cpu package"
+        || name == "cpu core"
+        || name.starts_with("cpu core #")
+        || name == "cpu die"
+        || ((name.contains("tctl") || name.contains("tdie"))
+            && (name.contains("cpu") || name.starts_with("core")))
+}
+
+fn is_gpu_sensor(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    name.contains("gpu core")
+        || name.contains("gpu temperature")
+        || name.contains("gpu hotspot")
+        || name.contains("gpu hot spot")
 }
 
 #[cfg(test)]
@@ -107,6 +145,19 @@ mod tests {
     #[test]
     fn 采集接口不崩溃() {
         let _ = gpu_usage();
-        let _ = cpu_temperature();
+        let _ = temperatures();
+        let _ = disk_io();
+        let _ = super::super::disk::sample_temperatures();
+    }
+
+    #[test]
+    fn 温度名称筛选不把机箱温度误标成处理器温度() {
+        assert!(is_cpu_sensor("CPU Package"));
+        assert!(is_cpu_sensor("Core (Tctl/Tdie)"));
+        assert!(!is_cpu_sensor("System 1"));
+        assert!(!is_cpu_sensor("CPU VRM"));
+        assert!(is_gpu_sensor("GPU Core"));
+        assert!(is_gpu_sensor("GPU Hot Spot"));
+        assert!(!is_gpu_sensor("GPU Memory Junction"));
     }
 }

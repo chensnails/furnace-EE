@@ -167,3 +167,30 @@
 - 引入路由库和图表库会增加依赖体积，需配合按需导入与分包，纳入体积预算检查。
 - 轮询策略调整需与后端接口能力对齐（如 ETag 支持、按页面的聚合接口），建议 P1 与后端同学共同评估 `/api/clients` 等大响应是否拆分分页或增量字段。
 - 现有 `static/ant` 产物提交在仓库中，切换为构建产物管理后需明确 `.gitignore` 与发布脚本，避免旧产物误用。
+
+## 六、实施进度（2026-12-16）
+
+P0–P3 已全部落地并通过验证：
+
+- **P0**：`build.rs` 扫描 `static/ant` 生成内嵌资源表（ETag/内容类型）；`/ant/{*path}` 按哈希文件返回 `immutable` 长缓存、其余 `no-cache`，支持 ETag 304 与 gzip/br 压缩；`public/theme-init.js` 在 `<head>` 同步恢复主题；手写路由对未知路径兜底重定向并提示。
+- **P1**：拆分 `app/ pages/ components/ hooks/ lib/ theme/`；页面 `React.lazy` + `Suspense`；按页面 `DATA_NEEDS` 轮询并支持可见性暂停、失败退避；请求支持 `AbortController`；vendor 分包（react / antd 含图标 / 其他）；`LineChart` `React.memo`。
+- **P2**：主题令牌集中在 `src/theme/tokens.ts` 并写入 CSS 变量（后续按需求收敛为暗黑/浅色两套主题，旧 glass/warm/system 偏好回退暗黑）；筛选状态同步 URL 且提供 Chip 与高级筛选 Drawer；窄屏设备卡片列表；图表悬停十字线与触摸提示；详情信息条只读 + 编辑弹层；antd 原生组件替换适配层，`Toast` 绑定 `App.useApp().message`。
+- **P3**：跳过链接、`h1`/`h2` 层级、表格行键盘可达与 `aria-current`、轮询/告警/连接状态 `aria-live`、表单 `aria-invalid`/`role=alert`；`LineChart` 增加虚线/形状区分、可展开数据表与读屏摘要；主题补充 `textSecondary` 提高辅助文字对比度；`prefers-reduced-motion` 覆盖抽屉/弹层/图表动画；`tsconfig.json` 启用 `strict` 并覆盖 `lib/hooks/theme`；新增 `eslint.config.js`、`scripts/check-bundle.mjs` 与 `pnpm lint/typecheck/test/build:check/verify` 脚本；CI 增加服务端前端 `pnpm verify`（lint + typecheck + vitest + 构建与体积预算）。
+
+验证结果：`pnpm verify` 全部通过（ESLint 0 问题、`tsc --noEmit` 0 错误、Vitest 7 文件 29 用例通过、入口 `app.*.js` 9.43 KB gzip、全部 JS 373.18 KB gzip、CSS 4.68 KB gzip）；`cargo fmt --all --check` 通过；`cargo test -p furnace-server` 64 passed（1 ignored）。
+
+### 补充完成项（2026-12-16 第二轮）
+- **路由**：接入 `react-router-dom` 的 `HashRouter`，`useHashRoute` 复用原 `lib/router` 解析逻辑，保持深链与历史书签兼容。
+- **数据层**：`useServerData` / `useThemePreference` / `useHashRoute` 抽出，`App.jsx` 降到约 240 行；`/api/clients`、`/api/alerts`、`/api/events`、`/api/admin/groups`、`/api/admin/tags` 支持 ETag，前端 `api` 客户端带 `If-None-Match` 并在 304 时复用缓存。
+- **长列表**：`DataTable`/`RecordsTable` 支持 `virtual` 虚拟滚动，软件清单超过 200 行时启用。
+- **图表与详情**：`LineChart` 图例可点击隐藏/显示序列；设备详情 9 个标签按“实时 / 资产 / 历史”三段分组（`Segmented`）。
+- **可访问性与主题**：修复登录页未包裹 `ConfigProvider` 导致的默认主题问题；暗黑主题主按钮改深色文字、`overline` 与选中菜单提升对比度；`Tag color="grey"` 改为 antd 原生 `default`；触控设备控件最小高度 40px；修复设备行按钮可访问名称。
+- **测试与 CI**：新增 `playwright.config.js` 与 `tests/e2e/smoke.spec.js`（登录、筛选、详情、告警确认、创建任务、主题切换、移动端视口、axe 扫描），CI 增加 `pnpm test:e2e`；Vitest 仅收集 `src/**/*.test.*`。
+
+### 第三轮收口（2026-12-16）
+- **TypeScript**：`components/`、`pages/`、`app/` 全部迁移为 `.tsx`，`tsc --noEmit` 覆盖整个前端；迁移过程中修正了 antd 无效/弃用属性（`Button type="danger"/"secondary"`、`Tag size`、`Text size`、`Tabs type="button"`、`Descriptions align` 等），对这些真实缺陷做了代码级修复。当前 `strict` 保持开启，`noImplicitAny` 暂设为 false 作为渐进收紧的中间态。
+- **图表**：`LineChart` 支持 `secondary` 右轴序列（右轴刻度按独立量纲计算）与“全部 / 近 60 / 近 20”时间缩放；网络统计页将连通率与延迟合并为双轴图。
+- **布局**：设备详情的“实时 / 资产 / 历史”分段控件改为独立一行，修复与标签页挤在同一行造成的错位。
+- 验证：`pnpm verify`（TS 0 错误、Vitest 33 用例、bundle 预算）、`pnpm test:e2e`（6 通过，axe 0 critical/serious）均通过；线上再次部署后无头浏览器确认详情布局正常、控制台 0 报错。
+
+仍保留的差距：首屏含 vendor 的 JS 合计 gzip 约 389 KB（入口业务约 9.5 KB），未达到原方案“首屏 JS ≤200 KB”的口径；`noImplicitAny` 尚未重新开启。

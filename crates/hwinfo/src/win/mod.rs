@@ -10,7 +10,7 @@ pub(crate) mod disk;
 mod display;
 mod gpu;
 mod memory;
-mod netapi;
+pub(crate) mod netapi;
 mod nvme;
 mod os;
 pub(crate) mod power;
@@ -22,6 +22,7 @@ mod wifi;
 
 use crate::{CollectError, HardwareInfo};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(crate) use serial::collect as collect_serial_info;
@@ -76,6 +77,44 @@ pub fn collect() -> HardwareInfo {
         take("已安装程序", installed_programs, deadline, &mut errors).unwrap_or_default();
     info.hotfixes = take("系统更新", hotfixes, deadline, &mut errors).unwrap_or_default();
 
+    info.collection_status = [
+        ("处理器", info.cpu.is_some()),
+        ("主板", info.motherboard.is_some()),
+        ("内存", info.memory.is_some()),
+        ("显卡", !info.gpus.is_empty()),
+        ("硬盘", !info.disks.is_empty()),
+        ("显示器", !info.displays.is_empty()),
+        ("系统", info.os.is_some()),
+        ("电池", info.battery.is_some()),
+        ("整机", info.computer.is_some()),
+        ("网卡", !info.network.is_empty()),
+        ("声卡", !info.audio.is_empty()),
+        ("已安装程序", !info.installed_programs.is_empty()),
+        ("系统更新", !info.hotfixes.is_empty()),
+    ]
+    .into_iter()
+    .map(|(section, has_data)| crate::model::collection_status(section, has_data, &errors))
+    .collect();
+    let disks_with_health = info
+        .disks
+        .iter()
+        .filter(|disk| disk.health_detail.is_some())
+        .count();
+    let disk_health_state = if info.disks.is_empty() || disks_with_health == 0 {
+        "empty"
+    } else if disks_with_health < info.disks.len() {
+        "partial"
+    } else {
+        "success"
+    };
+    info.collection_status.push(crate::CollectionStatus {
+        section: "硬盘健康数据".into(),
+        state: disk_health_state.into(),
+        detail: Some(format!(
+            "{disks_with_health}/{} 块磁盘提供健康计数；其余磁盘可能受控制器、固件或权限限制",
+            info.disks.len()
+        )),
+    });
     info.errors = errors;
     info.elapsed_ms = start.elapsed().as_millis() as u64;
     info
@@ -84,9 +123,23 @@ pub fn collect() -> HardwareInfo {
 /// 起一个独立线程跑一项采集。超时的线程不等也不杀,放着自己跑完(各自持有 COM,不共享状态)。
 fn spawn<T: Send + 'static>(f: fn() -> SectionResult<T>) -> Receiver<Sent<T>> {
     let (tx, rx) = mpsc::channel();
+    static ACTIVE: OnceLock<Mutex<std::collections::HashSet<usize>>> = OnceLock::new();
+    let active = ACTIVE.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    let key = f as usize;
+    let acquired = active
+        .lock()
+        .map(|mut running| running.insert(key))
+        .unwrap_or(false);
+    if !acquired {
+        let _ = tx.send(Ok(Err("上次采集仍在执行，本次跳过".into())));
+        return rx;
+    }
     std::thread::spawn(move || {
-        // 接收方超时走了的话发送会失败,不用管
-        let _ = tx.send(std::panic::catch_unwind(f));
+        let result = std::panic::catch_unwind(f);
+        if let Ok(mut running) = active.lock() {
+            running.remove(&key);
+        }
+        let _ = tx.send(result);
     });
     rx
 }

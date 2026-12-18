@@ -21,15 +21,16 @@ describe('hash 路由解析', () => {
     expect(route).toMatchObject({ page: 'devices', deviceId: 'client/1', tab: 'hardware' });
   });
 
-  it('默认详情标签为 telemetry，且非设备页忽略设备段', () => {
-    expect(parseRoute('#/devices/abc').tab).toBe('telemetry');
+  it('默认详情标签为概况，且非设备页忽略设备段', () => {
+    expect(parseRoute('#/devices/abc').tab).toBe('overview');
     expect(parseRoute('#/alerts/abc').deviceId).toBe('');
   });
 
   it('routeHref 省略默认值与 all 参数', () => {
     expect(routeHref('devices')).toBe('#/devices');
-    expect(routeHref('devices', { deviceId: 'a b', tab: 'telemetry' })).toBe('#/devices/a%20b');
+    expect(routeHref('devices', { deviceId: 'a b', tab: 'overview' })).toBe('#/devices/a%20b');
     expect(routeHref('devices', { deviceId: 'a', tab: 'hardware' })).toBe('#/devices/a?tab=hardware');
+    expect(routeHref('devices', { deviceId: 'a', params: { q: 'laptop', status: 'online', tab: 'network' } })).toBe('#/devices/a?q=laptop&status=online');
     expect(routeHref('devices', { params: { status: 'all', q: 'x' } })).toBe('#/devices?q=x');
   });
 

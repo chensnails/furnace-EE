@@ -19,6 +19,44 @@ struct PhysicalDisk {
     health_status: Option<u16>,
 }
 
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "PascalCase")]
+struct StorageReliabilityCounter {
+    device_id: Option<String>,
+    temperature: Option<u8>,
+    temperature_max: Option<u8>,
+    wear: Option<u8>,
+    power_on_hours: Option<u16>,
+    read_errors_uncorrected: Option<u64>,
+    write_errors_uncorrected: Option<u64>,
+}
+
+fn read_reliability_counters() -> Vec<StorageReliabilityCounter> {
+    let Ok(con) = util::wmi("ROOT\\Microsoft\\Windows\\Storage") else {
+        return Vec::new();
+    };
+    util::query(
+        &con,
+        "SELECT DeviceId, Temperature, TemperatureMax, Wear, PowerOnHours, ReadErrorsUncorrected, WriteErrorsUncorrected FROM MSFT_StorageReliabilityCounter",
+    ).unwrap_or_default()
+}
+
+fn merge_counter(
+    health: Option<crate::DiskHealth>,
+    counter: Option<&StorageReliabilityCounter>,
+) -> Option<crate::DiskHealth> {
+    let counter = counter.cloned().unwrap_or_default();
+    parse::merge_storage_reliability(
+        health,
+        counter.temperature,
+        counter.temperature_max,
+        counter.wear,
+        counter.power_on_hours,
+        counter.read_errors_uncorrected,
+        counter.write_errors_uncorrected,
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Partition {
@@ -30,40 +68,14 @@ struct Partition {
 /// 只读取每块盘 SMART 里的当前温度，供 30 秒级遥测使用。
 /// 不取分区、序列号和健康详情；休眠的 SATA 盘仍由 ATA 直通的超时逻辑跳过。
 pub fn sample_temperatures() -> Vec<(String, u8)> {
-    let Ok(con) = util::wmi("ROOT\\Microsoft\\Windows\\Storage") else {
-        return Vec::new();
-    };
-    let rows: Vec<PhysicalDisk> = util::query(
-        &con,
-        "SELECT DeviceId, MediaType, BusType FROM MSFT_PhysicalDisk",
-    )
-    .unwrap_or_default();
-    let mut result = Vec::new();
-    for row in rows {
-        let Some(number) = row
-            .device_id
-            .as_deref()
-            .and_then(|d| d.trim().parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let bus = parse::disk_bus(row.bus_type);
-        let media = parse::disk_media(row.media_type, row.bus_type);
-        let health = match bus {
-            Some("NVMe") => Device::physical_drive(number).and_then(|dev| nvme::health(&dev)),
-            Some("SATA") | Some("ATA") | Some("RAID")
-                if media == Some("SSD") || media == Some("HDD") =>
-            {
-                Device::physical_drive_rw(number)
-                    .and_then(|dev| ata::health(&dev, media == Some("SSD")))
-            }
-            _ => None,
-        };
-        if let Some(temp) = health.and_then(|h| h.temperature_celsius) {
-            result.push((format!("Disk {number}"), temp));
-        }
-    }
-    result
+    read_reliability_counters()
+        .into_iter()
+        .filter_map(|counter| {
+            let number = counter.device_id.as_deref()?.trim().parse::<u32>().ok()?;
+            let temperature = merge_counter(None, Some(&counter))?.temperature_celsius?;
+            Some((format!("Disk {number}"), temperature))
+        })
+        .collect()
 }
 
 pub fn collect() -> SectionResult<Vec<Disk>> {
@@ -86,6 +98,9 @@ fn collect_storage() -> SectionResult<Vec<Disk>> {
     // 盘符查不到只是少了这一栏
     let partitions: Vec<Partition> =
         util::query(&con, "SELECT DiskNumber, DriveLetter FROM MSFT_Partition").unwrap_or_default();
+    // Prefer Microsoft's storage provider counters as a broad fallback. The direct
+    // NVMe/ATA readers below still fill richer vendor SMART attributes when exposed.
+    let reliability = read_reliability_counters();
 
     let mut disks: Vec<(Option<u32>, Disk)> = rows
         .into_iter()
@@ -103,7 +118,7 @@ fn collect_storage() -> SectionResult<Vec<Disk>> {
             let bus = parse::disk_bus(r.bus_type);
             // NVMe 日志页不需要额外权限;SATA SSD 和机械盘的 SMART 需要管理员权限。
             // ATA 直通带 DRDY_REQUIRED + 2 秒超时,休眠盘直接跳过,不会被查询唤醒。
-            let health_detail = number.and_then(|n| match bus {
+            let smart = number.and_then(|n| match bus {
                 Some("NVMe") => Device::physical_drive(n).and_then(|dev| nvme::health(&dev)),
                 Some("SATA") | Some("ATA") | Some("RAID")
                     if media == Some("SSD") || media == Some("HDD") =>
@@ -113,6 +128,15 @@ fn collect_storage() -> SectionResult<Vec<Disk>> {
                 }
                 _ => None,
             });
+            let counter = number.and_then(|n| {
+                reliability.iter().find(|item| {
+                    item.device_id
+                        .as_deref()
+                        .and_then(|value| value.trim().parse::<u32>().ok())
+                        == Some(n)
+                })
+            });
+            let health_detail = merge_counter(smart, counter);
             let partitions = letters
                 .iter()
                 .filter_map(|l| {

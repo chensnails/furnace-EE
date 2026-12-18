@@ -35,15 +35,31 @@ export interface ApiOptions extends Omit<RequestInit, 'headers'> {
 
 export type ApiClient = (path: string, options?: ApiOptions) => Promise<any>;
 
+interface EtagEntry {
+  etag: string;
+  data: unknown;
+}
+
+// GET 响应按凭据与路径缓存 ETag 和结果：轮询时带 If-None-Match，服务端返回 304 直接复用上次数据。
+const etagCache = new Map<string, EtagEntry>();
+
+export function clearApiCache(): void {
+  etagCache.clear();
+}
+
 export function createApiClient(credentials: string, onUnauthorized: () => void): ApiClient {
   return async (path, options = {}) => {
     const { json, headers, ...rest } = options;
+    const method = (rest.method || 'GET').toUpperCase();
+    const cacheKey = `${credentials}:${path}`;
+    const cached = method === 'GET' && json === undefined ? etagCache.get(cacheKey) : undefined;
     const init: RequestInit = {
       ...rest,
       cache: 'no-store',
       headers: {
         Authorization: `Basic ${credentials}`,
         ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(cached ? { 'If-None-Match': cached.etag } : {}),
         ...(headers || {}),
       },
     };
@@ -53,8 +69,11 @@ export function createApiClient(credentials: string, onUnauthorized: () => void)
       onUnauthorized();
       throw new ApiError('登录已失效，请重新登录', 401);
     }
+    if (response.status === 304 && cached) return cached.data;
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new ApiError(data.error || `请求失败（HTTP ${response.status}）`, response.status);
+    const etag = response.headers.get('etag');
+    if (method === 'GET' && json === undefined && etag) etagCache.set(cacheKey, { etag, data });
     return data;
   };
 }

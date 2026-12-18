@@ -40,6 +40,9 @@ pub struct HardwareInfo {
     /// 采集失败的项和原因
     #[serde(default)]
     pub errors: Vec<CollectError>,
+    /// 按采集项记录结果；旧快照没有此字段时不推断为成功。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collection_status: Vec<CollectionStatus>,
     /// 采集时间(本地时间,`YYYY-MM-DD HH:MM:SS`)
     #[serde(default)]
     pub collected_at: String,
@@ -55,6 +58,41 @@ pub struct CollectError {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct CollectionStatus {
+    pub section: String,
+    /// success / empty / timeout / permission_denied / failed
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[cfg(windows)]
+pub(crate) fn collection_status(
+    section: &str,
+    has_data: bool,
+    errors: &[CollectError],
+) -> CollectionStatus {
+    let error = errors.iter().find(|item| item.section == section);
+    let state = match error {
+        Some(item) if item.message.contains("超时") => "timeout",
+        Some(item)
+            if item.message.contains("权限")
+                || item.message.to_ascii_lowercase().contains("access denied") =>
+        {
+            "permission_denied"
+        }
+        Some(_) => "failed",
+        None if has_data => "success",
+        None => "empty",
+    };
+    CollectionStatus {
+        section: section.into(),
+        state: state.into(),
+        detail: error.map(|item| item.message.clone()),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Computer {
     pub manufacturer: Option<String>,
     pub model: Option<String>,
@@ -63,6 +101,8 @@ pub struct Computer {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct NetAdapter {
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_index: Option<u32>,
     /// 网线插着 / 无线连着
     pub connected: bool,
     /// 当前连接速率(Mbps),没连上为 None
@@ -246,6 +286,18 @@ pub struct DiskHealth {
     /// 当前温度(°C)
     #[serde(default)]
     pub temperature_celsius: Option<u8>,
+    /// Windows Storage Reliability Counter reported maximum normal operating temperature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_max_celsius: Option<u8>,
+    /// Uncorrected read errors reported by the Windows storage reliability provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_errors_uncorrected: Option<u64>,
+    /// Uncorrected write errors reported by the Windows storage reliability provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_errors_uncorrected: Option<u64>,
+    /// Device wear indicator (0–100%; 100 means the estimated wear limit was reached).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear_percent: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -265,6 +317,9 @@ pub struct Display {
     /// EDID 序列号(文本描述符优先,退回二进制序列号)
     #[serde(default)]
     pub serial: Option<String>,
+    /// 序列号来源：EDID 文本、WMI 或 EDID 数字编号；旧客户端可能不提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_source: Option<String>,
     /// 产品代码,如 `B7F1`
     #[serde(default)]
     pub product_code: Option<String>,

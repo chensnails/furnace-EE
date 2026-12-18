@@ -1,5 +1,5 @@
-export type ThemeName = 'glass' | 'dark' | 'warm' | 'light';
-export type ThemePreference = ThemeName | 'system';
+export type ThemeName = 'dark' | 'light';
+export type ThemePreference = ThemeName;
 
 export interface Palette {
   primary: string;
@@ -9,33 +9,25 @@ export interface Palette {
   container: string;
   elevated: string;
   text: string;
+  /** 次要/辅助文字，保证在容器背景上至少 4.5:1 对比度。 */
+  textSecondary: string;
   border: string;
 }
 
 export const THEME_OPTIONS: { value: ThemePreference; label: string }[] = [
-  { value: 'glass', label: '玻璃' },
-  { value: 'dark', label: '深色' },
-  { value: 'warm', label: '暖灰' },
-  { value: 'light', label: '浅色' },
-  { value: 'system', label: '跟随系统' },
+  { value: 'dark', label: '深色玻璃' },
+  { value: 'light', label: '浅色玻璃' },
 ];
 
 export const THEME_META: Record<ThemeName, string> = {
-  dark: '#141820',
-  warm: '#1f1b18',
-  glass: '#141820',
-  light: '#f5f7fa',
+  dark: '#101010',
+  light: '#edf3fb',
 };
 
 export const PALETTES: Record<ThemeName, Palette> = {
-  glass: { primary: '#5d9eea', success: '#54c899', warning: '#e9a657', background: '#141820', container: '#1d2430', elevated: '#252f3d', text: '#f2f5f9', border: '#344152' },
-  dark: { primary: '#5d9eea', success: '#54c899', warning: '#e9a657', background: '#141820', container: '#1d2430', elevated: '#252f3d', text: '#f2f5f9', border: '#344152' },
-  warm: { primary: '#d8965b', success: '#5cbf8a', warning: '#e7b15d', background: '#1f1b18', container: '#29231e', elevated: '#312a24', text: '#f6eee7', border: '#4a3f35' },
-  light: { primary: '#1677ff', success: '#1f9d70', warning: '#d48806', background: '#f5f7fa', container: '#ffffff', elevated: '#ffffff', text: '#1f2329', border: '#d9dfe7' },
+  dark: { primary: '#aebfd6', success: '#66d4ad', warning: '#f1bd78', background: '#111111', container: 'rgba(29, 29, 29, 0.96)', elevated: 'rgba(45, 45, 45, 0.98)', text: '#f5f5f5', textSecondary: '#bcbcbc', border: 'rgba(255, 255, 255, 0.15)' },
+  light: { primary: '#1d4ed8', success: '#168b72', warning: '#b86a16', background: '#edf3fb', container: 'rgba(255, 255, 255, 0.72)', elevated: 'rgba(255, 255, 255, 0.94)', text: '#172033', textSecondary: '#52627a', border: 'rgba(73, 102, 145, 0.20)' },
 };
-
-/** 玻璃主题仅改变画布背景，组件对比度仍由 antd token 控制。 */
-export const GLASS_BACKGROUND = 'radial-gradient(circle at 15% 0, #385777 0, transparent 35%), radial-gradient(circle at 90% 20%, #493d67 0, transparent 28%), #141820';
 
 /** 间距 / 圆角 / 字号等布局令牌，作为 CSS 变量的唯一来源。 */
 export const LAYOUT_TOKENS = {
@@ -52,9 +44,9 @@ export const LAYOUT_TOKENS = {
   topbarHeight: '60px',
 };
 
-export function resolveTheme(preference: string, prefersLight: boolean): ThemeName {
-  if (preference === 'system') return prefersLight ? 'light' : 'dark';
-  return preference in PALETTES ? (preference as ThemeName) : 'glass';
+/** 仅保留暗黑/浅色两套主题；旧版本存下的 glass / warm / system 等偏好统一回退到暗黑。 */
+export function resolveTheme(preference: string | null | undefined): ThemeName {
+  return preference === 'light' ? 'light' : 'dark';
 }
 
 export const FONT_FAMILY = 'Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif';
@@ -72,7 +64,8 @@ export function applyThemeToDocument(theme: ThemeName): void {
   root.style.setProperty('--furnace-text', palette.text);
   root.style.setProperty('--furnace-border', palette.border);
   root.style.setProperty('--furnace-primary', palette.primary);
-  root.style.setProperty('--furnace-glass-bg', GLASS_BACKGROUND);
+  root.style.setProperty('--furnace-glass-surface', theme === 'light' ? 'rgba(255, 255, 255, 0.72)' : 'rgba(29, 29, 29, 0.96)');
+  root.style.setProperty('--furnace-glass-strong', theme === 'light' ? 'rgba(248, 251, 255, 0.84)' : 'rgba(29, 29, 29, 0.97)');
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme === 'light' ? 'light' : 'dark');
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_META[theme]);
 }
@@ -81,7 +74,7 @@ export function applyThemeToDocument(theme: ThemeName): void {
 export function buildAntdTheme(theme: ThemeName) {
   const palette = PALETTES[theme];
   return {
-    cssVar: true as const,
+    cssVar: {} as const,
     token: {
       colorPrimary: palette.primary,
       colorSuccess: palette.success,
@@ -90,6 +83,10 @@ export function buildAntdTheme(theme: ThemeName) {
       colorBgContainer: palette.container,
       colorBgElevated: palette.elevated,
       colorText: palette.text,
+      colorTextSecondary: palette.textSecondary,
+      // 辅助说明文字统一提亮，避免默认半透明 tertiary 在深色背景上对比度不足。
+      colorTextTertiary: palette.textSecondary,
+      colorTextDescription: palette.textSecondary,
       colorBorder: palette.border,
       borderRadius: 8,
       fontFamily: FONT_FAMILY,
@@ -98,6 +95,9 @@ export function buildAntdTheme(theme: ThemeName) {
       Layout: { headerBg: palette.container, siderBg: palette.container, bodyBg: palette.background },
       Card: { headerBg: 'transparent' },
       Table: { headerBg: palette.elevated },
+      Menu: theme === 'dark' ? { itemBg: 'transparent', itemSelectedBg: '#303030', itemSelectedColor: '#ffffff', itemHoverBg: '#272727' } : {},
+      // 暗黑主题主色较亮，主按钮使用深色文字保证 ≥4.5:1 对比度。
+      Button: theme === 'dark' ? { primaryColor: '#0b1220' } : {},
     },
   };
 }

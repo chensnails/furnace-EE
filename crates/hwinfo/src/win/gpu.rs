@@ -86,7 +86,9 @@ fn from_dxgi(controllers: &[VideoController]) -> SectionResult<Vec<Gpu>> {
         }
 
         let vendor = parse::pci_vendor(desc.VendorId);
-        let (driver_version, driver_date) = driver_info(vendor, matched.first().copied());
+        // 多个候选不能可靠归属时保持未知，避免把同型号不同驱动的资料串到另一张卡。
+        let (driver_version, driver_date) =
+            driver_info(vendor, (matched.len() == 1).then(|| matched[0]));
         gpus.push(Gpu {
             name,
             vendor: vendor.map(String::from),

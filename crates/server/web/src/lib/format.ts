@@ -8,6 +8,19 @@ export function humanTime(value?: string | number | null): string {
   return Number.isNaN(date.valueOf()) ? String(value) : timeFormatter.format(date);
 }
 
+/** 相对时间只用于近期记录；未来时间及较旧记录保留完整日期。 */
+export function relativeTime(value?: string | number | null, now = Date.now()): string {
+  if (value == null || value === '') return '—';
+  const time = new Date(value).getTime();
+  if (!Number.isFinite(time)) return String(value);
+  const seconds = Math.floor((now - time) / 1000);
+  if (seconds < -60 || seconds >= 7 * 86400) return humanTime(value);
+  if (seconds < 60) return '刚刚';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时前`;
+  return `${Math.floor(seconds / 86400)} 天前`;
+}
+
 export function chartTime(value?: string | number | null): string {
   if (!value) return '';
   const date = new Date(value);

@@ -1,8 +1,8 @@
 // 轻量 hash 路由：URL 可直达页面、设备与详情标签，未知路由交给调用方兜底。
 // 格式：#/devices、#/devices/<clientId>?tab=hardware、#/alerts、#/operations、#/agents、#/identity
-export type PageKey = 'devices' | 'alerts' | 'operations' | 'agents' | 'identity';
+export type PageKey = 'devices' | 'alerts' | 'operations' | 'agents' | 'identity' | 'api' | 'assets';
 
-export const PAGE_KEYS: PageKey[] = ['devices', 'alerts', 'operations', 'agents', 'identity'];
+export const PAGE_KEYS: PageKey[] = ['devices', 'alerts', 'operations', 'agents', 'identity', 'api', 'assets'];
 
 const PAGE_ALIASES: Record<string, PageKey> = {
   devices: 'devices',
@@ -11,6 +11,8 @@ const PAGE_ALIASES: Record<string, PageKey> = {
   operations: 'operations',
   agents: 'agents',
   identity: 'identity',
+  api: 'api',
+  assets: 'assets',
 };
 
 export interface AppRoute {
@@ -40,7 +42,7 @@ export function parseRoute(hash: string): AppRoute {
   const params: Record<string, string> = {};
   for (const [key, value] of new URLSearchParams(queryPart)) params[key] = value;
   const deviceId = page === 'devices' && segments.length > 1 ? decodeSegment(segments[1]) : '';
-  const tab = deviceId ? params.tab || 'telemetry' : '';
+  const tab = deviceId ? params.tab || 'overview' : '';
   return { page, deviceId, tab, params, unknown };
 }
 
@@ -55,7 +57,7 @@ export function routeHref(page: PageKey, options: RouteOptions = {}): string {
   if (page === 'devices' && options.deviceId) segments.push(encodeURIComponent(options.deviceId));
   const query = new URLSearchParams();
   const params = options.params || {};
-  if (page === 'devices' && options.deviceId && options.tab && options.tab !== 'telemetry') query.set('tab', options.tab);
+  if (page === 'devices' && options.deviceId && options.tab && options.tab !== 'overview') query.set('tab', options.tab);
   for (const [key, value] of Object.entries(params)) {
     if (value != null && value !== '' && value !== 'all' && !(page === 'devices' && options.deviceId && key === 'tab')) query.set(key, value);
   }

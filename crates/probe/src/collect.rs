@@ -51,11 +51,15 @@ pub struct Sampler {
     #[cfg(windows)]
     gpu: SensorWorker<Vec<(String, f32)>>,
     #[cfg(windows)]
-    temperatures: SensorWorker<(Option<u8>, Option<u8>)>,
+    temperatures: SensorWorker<hwinfo::sampling::TemperatureSample>,
     #[cfg(windows)]
     battery: SensorWorker<Option<hwinfo::live::BatteryReading>>,
     #[cfg(windows)]
     wifi: SensorWorker<Option<hwinfo::WifiInfo>>,
+    #[cfg(windows)]
+    adapters: SensorWorker<Vec<hwinfo::NetAdapter>>,
+    #[cfg(windows)]
+    disk_io: SensorWorker<Option<(u64, u64)>>,
 }
 
 impl Sampler {
@@ -70,10 +74,15 @@ impl Sampler {
             #[cfg(windows)]
             gpu: SensorWorker::new(hwinfo::live::gpu_usage),
             #[cfg(windows)]
-            temperatures: SensorWorker::new(hwinfo::live::temperatures),
+            temperatures: SensorWorker::new(hwinfo::sampling::temperatures),
             #[cfg(windows)]
             battery: SensorWorker::new(hwinfo::live::battery),
+            #[cfg(windows)]
             wifi: SensorWorker::new(hwinfo::live::wifi),
+            #[cfg(windows)]
+            adapters: SensorWorker::new(hwinfo::live::network_adapters),
+            #[cfg(windows)]
+            disk_io: SensorWorker::new(hwinfo::live::disk_io),
         }
     }
 
@@ -115,6 +124,8 @@ impl Sampler {
         let mut ip_addresses = Vec::new();
         let mut mac_addresses = Vec::new();
         let mut network = Vec::new();
+        #[cfg(windows)]
+        let adapters = self.adapters.poll().unwrap_or_default();
         for (name, interface) in &self.networks {
             for network in interface.ip_networks() {
                 if !network.addr.is_loopback() && !network.addr.is_unspecified() {
@@ -127,14 +138,63 @@ impl Sampler {
             if interface.ip_networks().iter().any(|ip| {
                 !ip.addr.is_loopback() && !ip.addr.is_unspecified() && !ip.addr.is_multicast()
             }) {
+                #[cfg(windows)]
+                let adapter = {
+                    let mac = interface.mac_address().to_string();
+                    let mut matches = adapters.iter().filter(|item| {
+                        item.mac_address
+                            .as_deref()
+                            .is_some_and(|value| value.eq_ignore_ascii_case(&mac))
+                    });
+                    let first = matches.next();
+                    let local_count = self
+                        .networks
+                        .iter()
+                        .filter(|(_, other)| {
+                            other.mac_address().to_string().eq_ignore_ascii_case(&mac)
+                        })
+                        .count();
+                    if local_count == 1 && matches.next().is_none() {
+                        first
+                    } else {
+                        None
+                    }
+                };
+                #[cfg(windows)]
+                let (interface_index_value, link_speed_bps_value) = (
+                    adapter.and_then(|item| item.interface_index),
+                    adapter
+                        .filter(|item| item.connected)
+                        .and_then(|item| item.speed_mbps)
+                        .filter(|value| *value > 0)
+                        .and_then(|value| value.checked_mul(1_000_000)),
+                );
+                #[cfg(not(windows))]
+                let (interface_index_value, link_speed_bps_value) = (None, None);
                 network.push(NetworkTelemetry {
                     name: name.to_owned(),
-                    interface_index: 0,
+                    mac_address: {
+                        let mac = interface.mac_address().to_string().to_uppercase();
+                        (mac != "00:00:00:00:00:00").then_some(mac)
+                    },
+                    ip_addresses: interface
+                        .ip_networks()
+                        .iter()
+                        .filter(|ip| {
+                            !ip.addr.is_loopback()
+                                && !ip.addr.is_unspecified()
+                                && !ip.addr.is_multicast()
+                        })
+                        .map(|ip| ip.addr.to_string())
+                        .collect(),
+                    interface_index: interface_index_value.unwrap_or(0),
+                    interface_index_value,
                     received_bytes_total: interface.total_received(),
                     sent_bytes_total: interface.total_transmitted(),
                     receive_bytes_per_second: bytes_per_second(interface.received(), elapsed),
                     send_bytes_per_second: bytes_per_second(interface.transmitted(), elapsed),
-                    link_speed_bps: 0,
+                    link_speed_bps: link_speed_bps_value.unwrap_or(0),
+                    link_speed_bps_value,
                 });
             }
             let mac = interface.mac_address().to_string().to_uppercase();
@@ -155,11 +215,11 @@ impl Sampler {
                     temperature_celsius: None,
                 })
                 .collect();
-            let (cpu_celsius, gpu_celsius) = self.temperatures.poll().unwrap_or_default();
+            let temperatures = self.temperatures.poll().unwrap_or_default();
             let temperatures = furnace_protocol::TemperatureTelemetry {
-                cpu_celsius,
-                gpu_celsius,
-                disk_celsius: None,
+                cpu_celsius: temperatures.cpu_celsius,
+                gpu_celsius: temperatures.gpu_celsius,
+                disk_celsius: temperatures.disk_celsius,
             };
             let battery =
                 self.battery
@@ -201,6 +261,7 @@ impl Sampler {
             schema_version: TELEMETRY_SCHEMA_VERSION,
             connectivity: Vec::new(),
             recent_errors: Vec::new(),
+            backfill: Vec::new(),
             client_id: id.into(),
             agent_version: env!("CARGO_PKG_VERSION").into(),
             collected_at: chrono::Utc::now().to_rfc3339(),
@@ -216,10 +277,23 @@ impl Sampler {
                 usage_percent: (used as f64 * 100.0 / total as f64) as f32,
             },
             disks,
+            #[cfg(windows)]
+            disk_io: self.disk_io.poll().flatten().map(
+                |(read_bytes_per_second, write_bytes_per_second)| {
+                    furnace_protocol::DiskIoTelemetry {
+                        read_bytes_per_second,
+                        write_bytes_per_second,
+                    }
+                },
+            ),
+            #[cfg(not(windows))]
+            disk_io: None,
             network,
             ip_addresses,
             mac_addresses,
-            sampling_interval_seconds: Some(30),
+            sampling_interval_seconds: (1..=86_400)
+                .contains(&elapsed.as_secs())
+                .then_some(elapsed.as_secs() as u32),
         })
     }
 }

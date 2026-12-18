@@ -87,13 +87,66 @@ pub fn collect() -> SerialInfo {
     let memory = spawn(collect_memory);
     let displays = spawn(super::display::collect_serials);
 
-    info.system_uuid = take("?? UUID", system_uuid, deadline, &mut errors).flatten();
-    info.computer = take("整机序列号", computer, deadline, &mut errors).flatten();
+    info.system_uuid = take("系统 UUID", system_uuid, deadline, &mut errors).flatten();
+    if let Some((computer, evidence)) = take("整机序列号", computer, deadline, &mut errors) {
+        info.computer = computer;
+        info.serial_evidence = evidence;
+    }
     info.motherboard = take("主板序列号", motherboard, deadline, &mut errors).flatten();
     info.bios = take("BIOS 序列号", bios, deadline, &mut errors).flatten();
     info.disks = take("硬盘序列号", disks, deadline, &mut errors).unwrap_or_default();
     info.memory = take("内存序列号", memory, deadline, &mut errors).unwrap_or_default();
     info.displays = take("显示器序列号", displays, deadline, &mut errors).unwrap_or_default();
+    info.collection_status = [
+        ("系统 UUID", info.system_uuid.is_some()),
+        (
+            "整机序列号",
+            info.computer
+                .as_ref()
+                .is_some_and(|item| item.serial.is_some()),
+        ),
+        (
+            "主板序列号",
+            info.motherboard
+                .as_ref()
+                .is_some_and(|item| item.serial.is_some()),
+        ),
+        (
+            "BIOS 序列号",
+            info.bios.as_ref().is_some_and(|item| item.serial.is_some()),
+        ),
+        (
+            "硬盘序列号",
+            info.disks.iter().any(|item| item.serial.is_some()),
+        ),
+        (
+            "内存序列号",
+            info.memory.iter().any(|item| item.serial.is_some()),
+        ),
+        (
+            "显示器序列号",
+            info.displays.iter().any(|item| item.serial.is_some()),
+        ),
+    ]
+    .into_iter()
+    .map(|(section, has_data)| crate::model::collection_status(section, has_data, &errors))
+    .collect();
+    for (section, rows) in [
+        ("硬盘序列号", &info.disks),
+        ("内存序列号", &info.memory),
+        ("显示器序列号", &info.displays),
+    ] {
+        if !rows.is_empty()
+            && rows.iter().any(|item| item.serial.is_some())
+            && rows.iter().any(|item| item.serial.is_none())
+            && let Some(status) = info
+                .collection_status
+                .iter_mut()
+                .find(|status| status.section == section && status.state == "success")
+        {
+            status.state = "partial".into();
+        }
+    }
     info.errors = errors;
     info.elapsed_ms = start.elapsed().as_millis() as u64;
     info
@@ -116,7 +169,7 @@ fn valid_system_uuid(value: &str) -> bool {
         && !compact.chars().all(|c| c.eq_ignore_ascii_case(&'f'))
 }
 
-fn collect_computer() -> SectionResult<Option<DeviceSerial>> {
+fn collect_computer() -> SectionResult<(Option<DeviceSerial>, Vec<crate::SerialEvidence>)> {
     let con = util::wmi("ROOT\\CIMV2")?;
     let enclosure: SectionResult<Vec<SystemEnclosure>> = util::query(
         &con,
@@ -145,15 +198,33 @@ fn collect_computer() -> SectionResult<Option<DeviceSerial>> {
     if enclosure.is_err() && product.is_err() {
         return Err(enclosure.err().unwrap());
     }
-    if let Some(serial) = product
+    let enclosure_serial = result.as_ref().and_then(|item| item.serial.clone());
+    let product_serial = product
         .unwrap_or_default()
         .into_iter()
         .filter_map(|row| row.identifying_number)
-        .find_map(|value| parse::clean_serial(&value))
-    {
-        result.get_or_insert_with(DeviceSerial::default).serial = Some(serial);
+        .find_map(|value| parse::clean_serial(&value));
+    if let Some(serial) = product_serial.as_ref() {
+        result.get_or_insert_with(DeviceSerial::default).serial = Some(serial.clone());
     }
-    Ok(result)
+    let mut evidence = Vec::new();
+    if let Some(serial) = product_serial {
+        evidence.push(crate::SerialEvidence {
+            section: "整机".into(),
+            source: "Win32_ComputerSystemProduct".into(),
+            serial,
+            selected: true,
+        });
+    }
+    if let Some(serial) = enclosure_serial {
+        evidence.push(crate::SerialEvidence {
+            section: "整机".into(),
+            source: "Win32_SystemEnclosure".into(),
+            serial,
+            selected: evidence.is_empty(),
+        });
+    }
+    Ok((result, evidence))
 }
 
 fn collect_motherboard() -> SectionResult<Option<DeviceSerial>> {
@@ -281,9 +352,9 @@ fn disk_key(index: Option<u32>, model: Option<String>) -> Option<String> {
 fn strip_disk_match_keys(rows: Vec<DeviceSerial>) -> Vec<DeviceSerial> {
     rows.into_iter()
         .map(|mut row| {
-            row.name = row.name.and_then(|name| match name.split_once(" · ") {
-                Some((prefix, model)) if prefix.starts_with('#') => Some(model.to_string()),
-                _ => Some(name),
+            row.name = row.name.map(|name| match name.split_once(" · ") {
+                Some((prefix, model)) if prefix.starts_with('#') => model.to_string(),
+                _ => name,
             });
             row
         })

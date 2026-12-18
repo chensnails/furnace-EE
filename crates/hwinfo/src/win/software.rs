@@ -29,7 +29,17 @@ pub fn collect_installed_programs() -> SectionResult<Vec<InstalledProgram>> {
     if programs.is_empty() {
         return Err("注册表里没有读到已安装程序".into());
     }
-    programs.sort_by_key(|p| p.name.as_deref().unwrap_or_default().to_ascii_lowercase());
+    // Keep the newest installations at the top. Missing dates are placed last;
+    // ISO formatted dates (`YYYY-MM-DD`) sort correctly as strings.
+    programs.sort_by(|a, b| {
+        b.installed_on.cmp(&a.installed_on).then_with(|| {
+            a.name
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .cmp(&b.name.as_deref().unwrap_or_default().to_ascii_lowercase())
+        })
+    });
     Ok(programs)
 }
 

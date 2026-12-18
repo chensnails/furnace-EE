@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApiClient, encodeCredentials, isAbortError } from './api';
+import { clearApiCache, createApiClient, encodeCredentials, isAbortError } from './api';
 
 describe('API 客户端', () => {
-  afterEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => { vi.unstubAllGlobals(); clearApiCache(); });
 
   it('自动附带 Basic 鉴权并序列化 JSON', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
@@ -29,6 +29,20 @@ describe('API 客户端', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: '参数无效' }), { status: 400 })));
     const api = createApiClient('token', () => {});
     await expect(api('/api/test')).rejects.toThrow('参数无效');
+  });
+
+  it('GET 响应带 ETag 时缓存，并在 304 时复用上次结果', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ clients: [1] }), { status: 200, headers: { ETag: '"abc"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = createApiClient('token', () => {});
+    expect(await api('/api/clients')).toEqual({ clients: [1] });
+    expect(await api('/api/clients')).toEqual({ clients: [1] });
+    const firstInit = fetchMock.mock.calls[0][1] as RequestInit;
+    const secondInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect((firstInit.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+    expect((secondInit.headers as Record<string, string>)['If-None-Match']).toBe('"abc"');
   });
 
   it('识别 AbortError', () => {

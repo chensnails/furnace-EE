@@ -14,8 +14,20 @@ pub struct SerialInfo {
     pub memory: Vec<DeviceSerial>,
     pub displays: Vec<DeviceSerial>,
     pub errors: Vec<CollectError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collection_status: Vec<crate::CollectionStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serial_evidence: Vec<SerialEvidence>,
     pub collected_at: String,
     pub elapsed_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SerialEvidence {
+    pub section: String,
+    pub source: String,
+    pub serial: String,
+    pub selected: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
