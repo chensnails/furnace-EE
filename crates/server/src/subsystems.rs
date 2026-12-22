@@ -29,10 +29,7 @@ fn scalar(db: &Connection, sql: &str) -> Result<i64, ApiError> {
 }
 
 fn load_counts(db: &Connection, asset_configured: bool) -> Result<OverviewCounts, ApiError> {
-    let devices = scalar(
-        db,
-        "SELECT count(*) FROM clients WHERE deleted_at IS NULL AND client_kind='desktop'",
-    )?;
+    let devices = scalar(db, "SELECT count(*) FROM clients WHERE deleted_at IS NULL")?;
     let active_alerts = scalar(db, "SELECT count(*) FROM device_alerts WHERE active=1")?;
     let assets = scalar(db, "SELECT count(*) FROM it_assets")?;
     let last_asset_sync = db
@@ -101,7 +98,7 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
                 "pending": false,
                 "capabilities": ["设备", "告警", "运维", "节点", "身份", "接口"],
                 "metrics": [
-                    {"label": "桌面设备", "value": counts.devices},
+                    {"label": "纳管设备", "value": counts.devices},
                     {"label": "活动告警", "value": counts.active_alerts},
                 ],
             },
