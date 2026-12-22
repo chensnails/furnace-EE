@@ -3,6 +3,7 @@ use crate::config::{admin_hash_for, sha256};
 use crate::db::{self, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
 use crate::error::{ApiError, error_body};
 use crate::ipam;
+use crate::linkage;
 use crate::subsystems;
 use axum::Json;
 use axum::body::Bytes;
@@ -103,7 +104,7 @@ struct AssetOverrideRequest {
     asset_code: String,
     user_name: String,
 }
-fn canonical_asset_serial(value: &str) -> String {
+pub(crate) fn canonical_asset_serial(value: &str) -> String {
     value
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())
@@ -111,7 +112,7 @@ fn canonical_asset_serial(value: &str) -> String {
         .collect()
 }
 
-fn serial_similarity(left: &str, right: &str) -> i64 {
+pub(crate) fn serial_similarity(left: &str, right: &str) -> i64 {
     let left = canonical_asset_serial(left);
     let right = canonical_asset_serial(right);
     if left.is_empty() || right.is_empty() {
@@ -522,6 +523,19 @@ pub fn router(state: AppState) -> Router {
             get(crate::assets::get_sync_settings).put(crate::assets::put_sync_settings),
         )
         .route("/it-assets/sync", post(crate::assets::trigger_sync))
+        .route("/entities/device/{client_id}", get(linkage::device_entity))
+        .route("/entities/asset/{epandian_id}", get(linkage::asset_entity))
+        .route("/search", get(linkage::search))
+        .route("/linkage/reconcile", post(linkage::reconcile_now))
+        .route("/linkage/anomalies", get(linkage::anomalies))
+        .route(
+            "/linkage/device-asset",
+            post(linkage::confirm_link).delete(linkage::release_link),
+        )
+        .route(
+            "/linkage/device-address",
+            post(linkage::bind_address).delete(linkage::release_address),
+        )
         .route("/update/install", post(crate::update::install))
         .route("/ipam/dashboard", get(ipam::dashboard))
         .route(

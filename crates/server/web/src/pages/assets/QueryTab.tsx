@@ -3,8 +3,11 @@ import { Alert, Button, Collapse, Descriptions, Drawer, Input, Select, Skeleton,
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { errorText, isAbortError } from '../../lib/api';
 import { humanTime } from '../../lib/format';
+import { LINK_ANOMALY_LABEL, LINK_SOURCE_LABEL, linkAnomalyText, linkStateMeta } from '../../lib/linkage';
 import { Toast } from '../../lib/toast';
-import type { AssetFilterOptions, AssetRow } from './types';
+import type { AssetFilterOptions, AssetLinkSummary, AssetRow } from './types';
+
+const { Text } = Typography;
 
 const EMPTY_OPTIONS: AssetFilterOptions = {
   categories: [],
@@ -58,11 +61,21 @@ function text(value: unknown) {
   return value == null || value === '' ? '—' : String(value);
 }
 
-export default function QueryTab({ api, version = 0 }: { api: any; version?: number }) {
+interface QueryTabProps {
+  api: any;
+  version?: number;
+  /** 深链关键字（来自 URL q 参数） */
+  initialQuery?: string;
+  /** 深链资产编号（来自 URL asset_id 参数），自动打开详情抽屉 */
+  focusAssetId?: string;
+  onOpenDevice?: (clientId: string) => void;
+}
+
+export default function QueryTab({ api, version = 0, initialQuery = '', focusAssetId = '', onOpenDevice }: QueryTabProps) {
   const [options, setOptions] = useState<AssetFilterOptions>(EMPTY_OPTIONS);
   const [optionsError, setOptionsError] = useState('');
-  const [keyword, setKeyword] = useState('');
-  const [query, setQuery] = useState('');
+  const [keyword, setKeyword] = useState(initialQuery);
+  const [query, setQuery] = useState(initialQuery.trim());
   const [category, setCategory] = useState<string[]>([]);
   const [brand, setBrand] = useState<string[]>([]);
   const [assetStatus, setAssetStatus] = useState<string[]>([]);
@@ -84,6 +97,14 @@ export default function QueryTab({ api, version = 0 }: { api: any; version?: num
     setPage(1);
     setGeneration(null);
   };
+
+  // 深链关键字变化时立即应用（全局搜索或外部跳转），内部输入不会改写该属性。
+  useEffect(() => {
+    setKeyword(initialQuery);
+    setQuery(initialQuery.trim());
+    setPage(1);
+    setGeneration(null);
+  }, [initialQuery]);
 
   // 关键词输入防抖 350ms，变化时回到第一页。
   useEffect(() => {
@@ -161,6 +182,11 @@ export default function QueryTab({ api, version = 0 }: { api: any; version?: num
     }
   }, [api]);
 
+  // 深链指定资产时自动打开详情抽屉（全局搜索或设备“查看资产”）。
+  useEffect(() => {
+    if (focusAssetId) void openDetail(focusAssetId);
+  }, [focusAssetId, openDetail]);
+
   function resetFilters() {
     setKeyword('');
     setQuery('');
@@ -184,6 +210,36 @@ export default function QueryTab({ api, version = 0 }: { api: any; version?: num
     { title: '分类', dataIndex: 'category', width: 110, render: (value: string) => text(value) },
     { title: '品牌 / 型号', width: 150, render: (_: unknown, row: AssetRow) => [row.brand, row.model].filter(Boolean).join(' / ') || '—' },
     { title: '序列号', dataIndex: 'serial_no', width: 150, render: (value: string) => text(value) },
+    {
+      title: '关联设备', width: 150,
+      render: (_: unknown, row: AssetRow) => {
+        const link = row.linkage as AssetLinkSummary | null | undefined;
+        if (!link || !link.client_id) return <span>—</span>;
+        return (
+          <div className="asset-link-cell">
+            <Button type="link" size="small" className="asset-link" onClick={() => onOpenDevice?.(link.client_id)}>
+              {link.device_name || link.client_id}
+            </Button>
+            <span className="asset-link-state">{linkStateMeta(link.state).label}</span>
+          </div>
+        );
+      },
+    },
+    {
+      title: '当前 IP', width: 120,
+      render: (_: unknown, row: AssetRow) => {
+        const link = row.linkage as AssetLinkSummary | null | undefined;
+        return link?.ip ? <Text copyable={{ text: link.ip }}>{link.ip}</Text> : <span>—</span>;
+      },
+    },
+    {
+      title: '在线', width: 80,
+      render: (_: unknown, row: AssetRow) => {
+        const link = row.linkage as AssetLinkSummary | null | undefined;
+        if (!link || !link.client_id) return <span>—</span>;
+        return <Tag color={link.online ? 'green' : 'default'}>{link.online ? '在线' : '离线'}</Tag>;
+      },
+    },
     { title: '使用人', dataIndex: 'user_name', width: 90, render: (value: string) => text(value) },
     { title: '使用部门', dataIndex: 'user_department', width: 130, render: (value: string) => text(value) },
     { title: '资产状态', dataIndex: 'asset_status', width: 100, render: (value: string) => value ? <Tag color="blue">{value}</Tag> : '—' },
@@ -245,7 +301,7 @@ export default function QueryTab({ api, version = 0 }: { api: any; version?: num
         columns={columns}
         dataSource={data?.items || []}
         loading={loading}
-        scroll={{ x: 1320 }}
+        scroll={{ x: 1640 }}
         locale={{ emptyText: '没有符合条件的资产' }}
         pagination={{
           current: page,
@@ -320,6 +376,56 @@ export default function QueryTab({ api, version = 0 }: { api: any; version?: num
                 { key: 'id', label: '易盘点编号', children: text(detail.epandian_id) },
               ]}
             />
+            <Typography.Text strong>设备与网络</Typography.Text>
+            {(() => {
+              const relation = (detail.linkage || {}) as { devices?: any[]; anomalies?: any[] };
+              const relationDevices = relation.devices || [];
+              const relationAnomalies = relation.anomalies || [];
+              return (
+                <>
+                  {relationDevices.length === 0 ? (
+                    <Typography.Text type="secondary">暂无关联设备；设备序列号匹配或人工确认后会显示在这里。</Typography.Text>
+                  ) : (
+                    <ul className="linkage-list">
+                      {relationDevices.map((item: any) => {
+                        const state = linkStateMeta(item.state);
+                        return (
+                          <li className="linkage-item" key={`${item.client_id}:${item.scope}:${item.part_kind}`}>
+                            <div className="linkage-item-head">
+                              <Button type="link" size="small" className="asset-link" onClick={() => onOpenDevice?.(item.client_id)}>
+                                {item.device_name || item.client_id}
+                              </Button>
+                              <Tag color={item.online ? 'green' : 'default'}>{item.online ? '在线' : '离线'}</Tag>
+                              <Tag>{item.scope === 'host' ? '主机资产' : `部件 ${item.part_kind || ''}`}</Tag>
+                              <Tag color={state.color}>{state.label}</Tag>
+                              {item.user_mismatch && <Tag color="orange">使用人与资产不一致</Tag>}
+                            </div>
+                            <div className="linkage-item-meta">
+                              当前 IP {(item.current_ips || []).map((ip: any) => ip.address).join('、') || item.last_ip || '—'}
+                              {' · '}设备登记使用人 {item.user_name || '—'}
+                              {' · '}{LINK_SOURCE_LABEL[item.source] || item.source || '—'}
+                              {' · '}最近上报 {humanTime(item.last_seen)}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {relationAnomalies.length > 0 && (
+                    <ul className="linkage-list">
+                      {relationAnomalies.map((item: any) => (
+                        <li className="linkage-item" key={item.id}>
+                          <div className="linkage-item-head">
+                            <Tag color={item.severity === 'warning' ? 'orange' : 'blue'}>{LINK_ANOMALY_LABEL[item.kind] || item.kind}</Tag>
+                          </div>
+                          <div className="linkage-item-meta">{linkAnomalyText(item) || '—'}</div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              );
+            })()}
             {detail.raw != null && (
               <Collapse
                 items={[{

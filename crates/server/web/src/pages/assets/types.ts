@@ -3,6 +3,16 @@ export interface ChartPoint {
   value: number;
 }
 
+export interface AssetLinkSummary {
+  client_id: string;
+  device_name: string;
+  online: boolean;
+  state: string;
+  source: string;
+  confidence: number;
+  ip?: string | null;
+}
+
 export interface AssetRow {
   epandian_id: string;
   asset?: string;
@@ -26,6 +36,11 @@ export interface AssetRow {
   synced_at?: string;
   last_seen_run_id?: number;
   sync_presence?: string;
+  /**
+   * 后端联动层附带的关联信息：
+   * 列表行为摘要（AssetLinkSummary），详情为 { devices, anomalies } 关系视图。
+   */
+  linkage?: AssetLinkSummary | { devices: any[]; anomalies: any[] } | null;
   raw?: unknown;
 }
 

@@ -7,7 +7,7 @@ import { Toast } from '../../lib/toast';
 import { PAGE_SIZE_OPTIONS } from '../../lib/constants';
 import { humanTime } from '../../lib/format';
 import type { DeviceLite, IpamAddress, IpamConflict, IpamNetwork } from './types';
-import { importReasonLabel, methodLabel, STATUS_OPTIONS, statusMeta } from './types';
+import { BINDING_SOURCE_LABEL, importReasonLabel, methodLabel, STATUS_OPTIONS, statusMeta } from './types';
 
 const { Text } = Typography;
 const { TextArea } = Input;
@@ -21,6 +21,8 @@ interface AddressesTabProps {
   conflicts: IpamConflict[];
   findDevice: (address: string, mac?: string) => DeviceLite | undefined;
   onOpenDevice?: (clientId: string) => void;
+  /** 来自 URL 深链的搜索词（GlobalSearch 或设备详情跳转） */
+  search?: string;
   onChanged: () => void;
 }
 
@@ -33,11 +35,12 @@ export default function AddressesTab({
   conflicts,
   findDevice,
   onOpenDevice,
+  search: externalSearch,
   onChanged,
 }: AddressesTabProps) {
   const [statusFilter, setStatusFilter] = useState('all');
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
+  const [searchInput, setSearchInput] = useState(externalSearch || '');
+  const [search, setSearch] = useState((externalSearch || '').trim());
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [data, setData] = useState<{ items: IpamAddress[]; total: number }>({ items: [], total: 0 });
@@ -65,6 +68,13 @@ export default function AddressesTab({
     ],
     [networks],
   );
+
+  // 深链搜索词变化时立即生效（无需等待输入防抖）；内部输入变化不会回写该值。
+  const linkedSearch = (externalSearch || '').trim();
+  useEffect(() => {
+    setSearchInput(linkedSearch);
+    setSearch(linkedSearch);
+  }, [linkedSearch]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(searchInput.trim()), 300);
@@ -292,8 +302,28 @@ export default function AddressesTab({
     { title: '探测方式', dataIndex: 'probe_method', width: 95, render: (value: string) => methodLabel(value) },
     {
       title: '关联设备',
-      width: 150,
+      width: 230,
       render: (_: unknown, row: IpamAddress) => {
+        const link = row.link;
+        if (link?.client_id) {
+          const meta = [
+            link.asset_user ? `使用人 ${link.asset_user}` : '',
+            link.asset_code ? `资产 ${link.asset_code}` : '',
+            BINDING_SOURCE_LABEL[link.source || ''] || link.source || '',
+            link.last_seen ? humanTime(link.last_seen) : '',
+          ].filter(Boolean).join(' · ');
+          return (
+            <div className="ipam-link-cell">
+              <span className="ipam-link-head">
+                <Button type="link" size="small" className="ipam-device-link" onClick={() => onOpenDevice?.(link.client_id)}>
+                  {link.device_name || link.client_id}
+                </Button>
+                <Tag color={link.online ? 'green' : 'default'}>{link.online ? '在线' : '离线'}</Tag>
+              </span>
+              {meta && <Text type="secondary" className="ipam-link-meta" title={meta}>{meta}</Text>}
+            </div>
+          );
+        }
         const device = findDevice(row.address, row.mac);
         if (!device) return <Text type="secondary">—</Text>;
         return (
@@ -372,7 +402,7 @@ export default function AddressesTab({
         columns={columns}
         dataSource={data.items}
         rowKey="id"
-        scroll={{ x: 1320 }}
+        scroll={{ x: 1460 }}
         rowSelection={{
           selectedRowKeys: selected,
           onChange: (keys: any[]) => setSelected(keys.map(Number)),

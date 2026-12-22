@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, Tabs } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import PageHeader from '../components/PageHeader';
@@ -24,6 +24,22 @@ export default function AssetsPage({ api, devices, onOpenDevice, params = {} }: 
   const [tab, setTab] = useState<TabKey>(() => initialTab(params));
   const [focusClientId, setFocusClientId] = useState(() => String(params?.client_id || ''));
   const [version, setVersion] = useState(0);
+
+  const tabParam = TAB_KEYS.includes(params?.tab) ? (params.tab as TabKey) : null;
+  const clientParam = String(params?.client_id || '');
+  const assetParam = String(params?.asset_id || '');
+  const queryParam = String(params?.q || '');
+  const deepLinkKey = `${tabParam || ''}|${clientParam}|${assetParam}|${queryParam}`;
+
+  // 深链参数变化（全局搜索、设备详情“查看资产”）时切换到目标标签与焦点设备。
+  useEffect(() => {
+    if (clientParam) {
+      setTab('components');
+      setFocusClientId(clientParam);
+    } else if (tabParam) {
+      setTab(tabParam);
+    }
+  }, [deepLinkKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refreshAll = useCallback(() => setVersion((value) => value + 1), []);
 
@@ -52,7 +68,19 @@ export default function AssetsPage({ api, devices, onOpenDevice, params = {} }: 
         onChange={(key) => changeTab(key as TabKey)}
         items={[
           { key: 'dashboard', label: '资产大屏', children: <DashboardTab api={api} version={version} /> },
-          { key: 'query', label: '资产查询', children: <QueryTab api={api} version={version} /> },
+          {
+            key: 'query',
+            label: '资产查询',
+            children: (
+              <QueryTab
+                api={api}
+                version={version}
+                initialQuery={queryParam}
+                focusAssetId={assetParam}
+                onOpenDevice={onOpenDevice}
+              />
+            ),
+          },
           {
             key: 'components',
             label: '部件关联',

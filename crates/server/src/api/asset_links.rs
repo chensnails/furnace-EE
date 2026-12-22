@@ -281,6 +281,16 @@ pub async fn confirm(
                 ],
             )?;
         }
+        crate::linkage::sync_legacy_confirmation(
+            &tx,
+            &request.client_id,
+            &request.part_kind,
+            &request.serial,
+            &request.asset_id,
+            asset["asset_code"].as_str(),
+            asset["user_name"].as_str(),
+            asset["serial_no"].as_str(),
+        )?;
         tx.commit()?;
         Ok(())
     }).await?;
@@ -315,6 +325,12 @@ pub async fn unlink(
             if changed == 0 {
                 return Err(ApiError::not_found("关联"));
             }
+            crate::linkage::release_legacy_confirmation(
+                &tx,
+                &request.client_id,
+                &request.part_kind,
+                &request.serial,
+            )?;
             tx.commit()?;
             Ok(())
         })

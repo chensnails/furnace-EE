@@ -280,9 +280,26 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 | GET | `/it-assets/sync-runs` | 同步记录（`limit` 1–100） |
 | GET/PUT | `/it-assets/sync-settings` | 读取/保存同步计划；PUT `{frequency, weekday, hour, minute}` |
 | POST | `/it-assets/sync` | 立即同步资产；已有同步运行中返回 409 |
+| GET | `/entities/device/{client_id}` | 设备 360 视图：主机资产、部件数量、候选资产、当前/历史 IP、联动异常 |
+| GET | `/entities/asset/{epandian_id}` | 资产 360 视图：关联设备、当前 IP、联动异常 |
+| GET | `/search` | 全局搜索设备、资产与 IP（`q`，分组返回） |
+| POST | `/linkage/reconcile` | 立即执行一次联动对账 |
+| GET | `/linkage/anomalies` | 联动异常列表（`status` 取 `open`/`resolved`/`ignored`，`limit` 1–500） |
+| POST/DELETE | `/linkage/device-asset` | 人工确认/解除设备-资产关联 |
+| POST/DELETE | `/linkage/device-address` | 人工绑定/解除设备-IP 地址 |
 | POST | `/update/install` | 管理端触发更新操作 |
 
 资产确认请求需包含 `client_id`、`part_kind`、`serial`、`asset_id`、`generation`。`generation` 是预览批次标识；候选或采集数据变化时，服务端会拒绝过期确认。模糊匹配只生成候选，确认前不会写入正式关联。
+
+### 5.1 设备 / 资产 / IP 联动接口
+
+联动数据由三张表承载：`device_asset_links`（设备-资产关联）、`device_ip_bindings`（设备-地址绑定）与 `linkage_anomalies`（联动异常）。设备快照与遥测上报时写入地址观测；资产同步与 IP 扫描完成后自动对账；服务端每 5 分钟还会执行一次定时对账。首次启动会回填旧 `component_asset_links`、`client_assets` 与 `asset_code_override` 中的确认关系。
+
+- **人工确认/解除设备-资产**：`POST /api/admin/linkage/device-asset`，请求 `{client_id, epandian_id, scope?, part_kind?, serial?}`；`scope` 为 `host`（默认 `part_kind=computer`）或 `component`。主机确认会同步写入 `asset_code_override` 与 `user_name_override`，并解除同设备其他主机关联。`DELETE` 使用相同字段。
+- **人工绑定/解除地址**：`POST /api/admin/linkage/device-address`，请求 `{client_id, address, network_id?, mac?}`；若该地址已活跃绑定到其他设备返回 409。`DELETE` 请求 `{client_id, address}`。
+- **现有接口追加字段**：`/api/admin/it-assets/assets` 每行追加 `linkage`（单个关联设备摘要：`client_id, device_name, online, state, source, confidence, ip`）；`/api/admin/it-assets/assets/{id}` 追加 `linkage: {devices, anomalies}`；`/api/admin/ipam/addresses` 每行追加 `link: {client_id, device_name, online, mac, source, confidence, state, first_seen, last_seen, asset_epandian_id, asset_code, asset_name, asset_user}`。
+- **匹配与异常规则**：仅当设备硬件序列号（规范化后至少 8 位，过滤占位值）在设备间唯一且精确命中在用资产时生成 `suggested` 关联；人工确认优先且对账不会覆盖；资产缺失时关联变为 `stale`，恢复后回到 `suggested`/`confirmed`。异常类型包括 `asset_missing_online`、`serial_mismatch`、`asset_user_mismatch`、`ip_conflict`，未再检出时自动置为 `resolved`。
+- **兼容投影**：旧 `/api/admin/assets/components/confirm` 与 `/unlink` 会同步写入/解除新关联表，旧接口行为不变。
 
 ## 6. 令牌管理接口
 
@@ -320,6 +337,7 @@ Content-Type: application/json
 
 - 路由、鉴权、OpenAPI：`crates/server/src/api.rs`
 - 内置资产系统与 IP 管理：`crates/server/src/assets.rs`、`crates/server/src/assets/epandian.rs`、`crates/server/src/ipam.rs`
+- 设备 / 资产 / IP 联动：`crates/server/src/linkage.rs`
 - 四大子系统总览：`crates/server/src/subsystems.rs`
 - 请求/响应协议：`crates/protocol/src/lib.rs`
 - 硬件和序列号结构：`crates/hwinfo/src/model.rs`、`crates/hwinfo/src/serial.rs`

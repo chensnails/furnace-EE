@@ -8,6 +8,7 @@ import {
 } from '@ant-design/icons';
 import AppErrorBoundary from './AppErrorBoundary';
 import { ErrorState, PageSkeleton } from '../components/StateViews';
+import GlobalSearch from '../components/GlobalSearch';
 import { bindToast, Toast } from '../lib/toast';
 import { buildAntdTheme, THEME_OPTIONS } from '../theme/tokens';
 import { createApiClient, credentialsRead, encodeCredentials, errorText, isAbortError, SESSION_KEY } from '../lib/api';
@@ -303,6 +304,14 @@ export default function App() {
               <div className="crumb">{subsystemLabels[active] || '桌面运维系统'} <span aria-hidden="true">/</span> {pageLabels[active] || '设备'}</div>
             </div>
             <div className="topbar-actions">
+              <div className="topbar-search">
+                <GlobalSearch
+                  api={api}
+                  onOpenDevice={(id) => navigate('devices', { deviceId: id })}
+                  onOpenAsset={(id) => navigate('assets', { params: { tab: 'query', asset_id: id } })}
+                  onOpenAddress={(address) => navigate('ipam', { params: { tab: 'addresses', search: address } })}
+                />
+              </div>
               <Tag
                 className={`connection-tag${connection === 'error' ? ' is-error' : ''}`}
                 color={connection === 'ok' ? 'green' : connection === 'error' ? 'red' : 'default'}
@@ -341,7 +350,7 @@ export default function App() {
                 {active === 'agents' && <AgentsPage api={api} />}
                 {active === 'identity' && <IdentityPage api={api} devices={devices} refresh={refresh} />}
                 {active === 'assets' && <AssetsPage api={api} devices={devices} onOpenDevice={openDevice} params={route.params} />}
-                {active === 'ipam' && <IpamPage api={api} devices={devices} onOpenDevice={openDevice} />}
+                {active === 'ipam' && <IpamPage api={api} devices={devices} onOpenDevice={openDevice} params={route.params} />}
                 {active === 'api' && <ApiPage api={api} />}
                 {active === 'nms' && <NmsPage api={api} />}
               </Suspense>

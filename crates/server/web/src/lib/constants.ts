@@ -45,7 +45,7 @@ export function statusTone(value: unknown): string {
 }
 
 export const DETAIL_TABS: [string, string][] = [
-  ['overview', '概况'], ['telemetry', '实时状态'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
+  ['overview', '概况'], ['linkage', '资产与地址'], ['telemetry', '实时状态'], ['hardware', '硬件配置'], ['serials', '序列号'], ['parts', '部件更换'],
   ['network', '网络统计'], ['software', '软件清单'], ['events', '事件'], ['history', '快照历史'],
 ];
 

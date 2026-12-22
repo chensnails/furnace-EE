@@ -76,4 +76,56 @@ describe('AssetsPage（资产系统）', () => {
     expect(await screen.findByText('当前设备')).toBeInTheDocument();
     expect(screen.queryByText('其他设备')).not.toBeInTheDocument();
   });
+
+  it('资产查询显示关联设备、当前 IP 与在线状态，详情展示设备与网络', async () => {
+    const now = new Date().toISOString();
+    const row = {
+      epandian_id: 'a1', asset_name: '联动笔记本', asset_code: 'PC-9', serial_no: 'SN12345678', user_name: '李四', sync_presence: 'present',
+      linkage: { client_id: 'c1', device_name: '财务电脑', online: true, state: 'suggested', source: 'auto', confidence: 100, ip: '10.0.0.8' },
+    };
+    const api = vi.fn((path) => {
+      if (path.includes('/it-assets/filters')) return Promise.resolve({});
+      if (path.includes('/it-assets/assets/a1')) {
+        return Promise.resolve({
+          ...row,
+          linkage: {
+            devices: [{
+              client_id: 'c1', device_name: '财务电脑', online: true, scope: 'host', part_kind: 'computer',
+              source: 'auto', state: 'suggested', confidence: 100, user_name: '王五', user_mismatch: true,
+              current_ips: [{ address: '10.0.0.8' }], last_seen: now,
+            }],
+            anomalies: [{ id: 7, kind: 'asset_user_mismatch', severity: 'info', detail: { asset_user: '李四', device_user: '王五' } }],
+          },
+        });
+      }
+      if (path.includes('/it-assets/assets?')) return Promise.resolve({ total: 1, generation: 1, items: [row] });
+      return Promise.resolve({});
+    });
+    const onOpenDevice = vi.fn();
+    render(<AssetsPage api={api} devices={[]} onOpenDevice={onOpenDevice} params={{ tab: 'query' }} />);
+    expect(await screen.findByText('联动笔记本')).toBeInTheDocument();
+    expect(screen.getByText('10.0.0.8')).toBeInTheDocument();
+    expect(screen.getByText('在线', { selector: '.ant-tag' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('联动笔记本'));
+    expect(await screen.findByText('设备与网络')).toBeInTheDocument();
+    expect(await screen.findByText('使用人与资产不一致')).toBeInTheDocument();
+    expect(screen.getByText('资产使用人与设备登记使用人不一致')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: '财务电脑' })[0]);
+    expect(onOpenDevice).toHaveBeenCalledWith('c1');
+  });
+
+  it('深链 asset_id 自动打开资产详情并应用 q 关键字', async () => {
+    const row = { epandian_id: 'a2', asset_name: '深链资产', asset_code: 'PC-2', serial_no: 'SN2', sync_presence: 'present' };
+    const api = vi.fn((path) => {
+      if (path.includes('/it-assets/filters')) return Promise.resolve({});
+      if (path.includes('/it-assets/assets/a2')) return Promise.resolve({ ...row, linkage: { devices: [], anomalies: [] } });
+      if (path.includes('/it-assets/assets?')) return Promise.resolve({ total: 1, generation: 1, items: [row] });
+      return Promise.resolve({});
+    });
+    render(<AssetsPage api={api} devices={[]} onOpenDevice={vi.fn()} params={{ tab: 'query', asset_id: 'a2', q: '深链' }} />);
+    expect(await screen.findByText('设备与网络')).toBeInTheDocument();
+    const listCall = api.mock.calls.map(([path]) => String(path)).find((path) => path.startsWith('/api/admin/it-assets/assets?'));
+    expect(listCall).toContain('q=');
+    expect(screen.getByLabelText('搜索资产')).toHaveValue('深链');
+  });
 });

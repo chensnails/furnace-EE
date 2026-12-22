@@ -14,6 +14,22 @@ export interface IpamNetwork {
   [key: string]: any;
 }
 
+export interface IpamAddressLink {
+  client_id: string;
+  device_name: string;
+  online: boolean;
+  mac?: string;
+  source?: string;
+  confidence?: number;
+  state?: string;
+  first_seen?: string;
+  last_seen?: string;
+  asset_epandian_id?: string;
+  asset_code?: string;
+  asset_name?: string;
+  asset_user?: string;
+}
+
 export interface IpamAddress {
   id: number;
   address: string;
@@ -26,8 +42,16 @@ export interface IpamAddress {
   mac: string;
   probe_method: string;
   updated_at: string;
+  /** 后端联动层给出的地址绑定摘要（设备、资产使用人、证据来源与时间） */
+  link?: IpamAddressLink | null;
   [key: string]: any;
 }
+
+export const BINDING_SOURCE_LABEL: Record<string, string> = {
+  agent: '设备上报',
+  arp: 'ARP/探测',
+  manual: '人工绑定',
+};
 
 export interface IpamThreshold {
   network_id: number;

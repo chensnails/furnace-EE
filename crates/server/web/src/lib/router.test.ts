@@ -21,6 +21,13 @@ describe('hash 路由解析', () => {
     expect(route).toMatchObject({ page: 'devices', deviceId: 'client/1', tab: 'hardware' });
   });
 
+  it('支持通过查询参数指定设备与联动标签深链', () => {
+    expect(parseRoute('#/devices?client_id=c1&tab=linkage')).toMatchObject({ page: 'devices', deviceId: 'c1', tab: 'linkage' });
+    expect(parseRoute('#/devices/c1?tab=linkage&client_id=other')).toMatchObject({ deviceId: 'c1', tab: 'linkage' });
+    expect(parseRoute('#/ipam?tab=addresses&search=10.0.0.8')).toMatchObject({ page: 'ipam', params: { tab: 'addresses', search: '10.0.0.8' } });
+    expect(parseRoute('#/assets?tab=query&asset_id=a1')).toMatchObject({ page: 'assets', params: { tab: 'query', asset_id: 'a1' } });
+  });
+
   it('默认详情标签为概况，且非设备页忽略设备段', () => {
     expect(parseRoute('#/devices/abc').tab).toBe('overview');
     expect(parseRoute('#/alerts/abc').deviceId).toBe('');

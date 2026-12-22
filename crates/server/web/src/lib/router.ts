@@ -45,7 +45,9 @@ export function parseRoute(hash: string): AppRoute {
   const unknown = head && !PAGE_ALIASES[head] ? decodeSegment(head) : '';
   const params: Record<string, string> = {};
   for (const [key, value] of new URLSearchParams(queryPart)) params[key] = value;
-  const deviceId = page === 'devices' && segments.length > 1 ? decodeSegment(segments[1]) : '';
+  const deviceId = page === 'devices'
+    ? (segments.length > 1 ? decodeSegment(segments[1]) : (params.client_id || ''))
+    : '';
   const tab = deviceId ? params.tab || 'overview' : '';
   return { page, deviceId, tab, params, unknown };
 }

@@ -702,6 +702,9 @@ async fn run_sync(
                 &format!("fetched={fetched}, kept={kept}"),
             )?;
             transaction.commit()?;
+            if let Err(error) = crate::linkage::reconcile(db) {
+                eprintln!("资产同步后联动对账失败：{}", error.message);
+            }
             Ok(())
         })
         .await?;
@@ -965,9 +968,18 @@ pub async fn list_assets(
             let rows = statement
                 .query_map(params_from_iter(page_args.iter()), map_asset_view)?
                 .collect::<Result<Vec<_>, _>>()?;
+            let ids: Vec<String> = rows.iter().map(|row| row.epandian_id.clone()).collect();
+            let links = crate::linkage::asset_links_for(db, &ids)?;
             let items: Vec<Value> = rows
                 .into_iter()
-                .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
+                .map(|row| {
+                    let link = links.get(&row.epandian_id).cloned().unwrap_or(Value::Null);
+                    let mut value = serde_json::to_value(row).unwrap_or(Value::Null);
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("linkage".into(), link);
+                    }
+                    value
+                })
                 .collect();
             Ok(json!({"total": total, "generation": current, "items": items}))
         })
@@ -998,8 +1010,10 @@ pub async fn asset_detail(
             };
             let mut value = serde_json::to_value(view).map_err(ApiError::internal)?;
             let raw = serde_json::from_str::<Value>(&raw_json).unwrap_or(Value::Null);
+            let relation = crate::linkage::asset_relation(db, &epandian_id)?;
             if let Some(object) = value.as_object_mut() {
                 object.insert("raw".into(), raw);
+                object.insert("linkage".into(), relation);
             }
             Ok(value)
         })

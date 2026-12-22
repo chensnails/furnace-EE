@@ -23,13 +23,16 @@ import type {
 } from './ipam/types';
 
 type TabKey = 'overview' | 'networks' | 'addresses' | 'probe' | 'policies';
+const TAB_KEYS: TabKey[] = ['overview', 'networks', 'addresses', 'probe', 'policies'];
 
 function normalizeMac(value?: string): string {
   return String(value || '').trim().toLowerCase().replace(/-/g, ':');
 }
 
-export default function IpamPage({ api, devices, onOpenDevice }: any) {
-  const [tab, setTab] = useState<TabKey>('overview');
+export default function IpamPage({ api, devices, onOpenDevice, params = {} }: any) {
+  const tabParam = TAB_KEYS.includes(params?.tab) ? (params.tab as TabKey) : null;
+  const searchParam = String(params?.search || params?.address || '').trim();
+  const [tab, setTab] = useState<TabKey>(() => tabParam || 'overview');
   const [version, setVersion] = useState(0);
   const [dashboard, setDashboard] = useState<IpamDashboard | null>(null);
   const [networks, setNetworks] = useState<IpamNetwork[]>([]);
@@ -87,6 +90,12 @@ export default function IpamPage({ api, devices, onOpenDevice }: any) {
       controller.abort();
     };
   }, [api, version]);
+
+  // 深链参数（tab / search / address）变化时切换到目标标签；用户手动切换标签不写回 URL，因此不会被覆盖。
+  const deepLinkKey = `${tabParam || ''}|${searchParam}`;
+  useEffect(() => {
+    if (tabParam) setTab(tabParam);
+  }, [deepLinkKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 当前选中的地址筛选网段被删除后回到全部网段。
   useEffect(() => {
@@ -280,6 +289,7 @@ export default function IpamPage({ api, devices, onOpenDevice }: any) {
                 conflicts={conflicts}
                 findDevice={findDevice}
                 onOpenDevice={onOpenDevice}
+                search={searchParam}
                 onChanged={refreshAll}
               />
             ),

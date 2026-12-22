@@ -2,6 +2,17 @@
 
 ## 2026-12-22
 
+### 设备 / 资产 / IP 三系统联动（2.2.0）
+- 新增联动数据层（`linkage` 模块）：`device_asset_links`（设备-资产关联，区分主机与部件，记录来源、置信度、状态与证据）、`device_ip_bindings`（设备-地址绑定，记录 MAC、证据来源与首次/最近观测时间）、`linkage_anomalies`（联动异常）。首次启动自动回填旧 `component_asset_links`、`client_assets` 与 `asset_code_override` 的确认关系，并立即执行一次对账。
+- 实时观测：设备快照与遥测上报时写入地址绑定（`source=agent`，超过 7 天未观测自动标记过期）；资产同步与 IP 扫描完成后自动触发对账，另提供 `POST /api/admin/linkage/reconcile` 人工对账与每 5 分钟定时对账。
+- 自动匹配与异常检测：设备硬件序列号唯一且精确命中在用资产时生成「建议」关联（占用或占位序列号不参与匹配，人工确认优先且不被对账覆盖）；资产缺失、序列号不一致、使用人不一致与同 IP 多设备观测会生成联动异常，未再检出时自动关闭。
+- 三端 360 视图：设备详情新增「资产与地址」标签（主机资产、部件数量、候选资产、当前/历史 IP、联动异常与确认/解除/重新对账操作）；资产查询新增「关联设备 / 当前 IP / 在线」列，资产详情新增「设备与网络」；IP 台账地址行的关联设备列改用后端绑定摘要（设备、在线状态、资产使用人/编码、证据来源与时间），保留前端回退。
+- 顶栏新增全局搜索（`GET /api/admin/search`），按设备、资产与 IP 分组返回并支持直达深链：`#/devices?client_id=…&tab=…`、`#/assets?tab=query&asset_id=…`、`#/ipam?tab=addresses&search=…`。
+- 新增接口：`GET /api/admin/entities/device/{client_id}`、`GET /api/admin/entities/asset/{epandian_id}`、`GET /api/admin/search`、`GET /api/admin/linkage/anomalies`、`POST /api/admin/linkage/reconcile`、`POST|DELETE /api/admin/linkage/device-asset`、`POST|DELETE /api/admin/linkage/device-address`；现有资产列表/详情与 IPAM 地址列表响应分别追加 `linkage` / `link` 字段；旧部件确认/解除接口同步投影到新关联表。
+- 子系统总览与指标新增联动异常数、已匹配设备数；服务端版本提升至 2.2.0。
+
+## 2026-12-22
+
 ### 四大子系统架构与内置资产系统（2.1.0）
 - 服务端统一承载四大子系统：桌面运维系统、资产系统、IP 管理系统、网络管理系统（待开发）。新增 `GET /api/admin/subsystems` 汇总各子系统状态与关键指标；管理端新增「子系统总览」页，侧边导航按四大子系统分组，并提供网络管理系统占位页（待开发）。
 - 原独立的 Python「易盘点 IT 资产系统」（epandian-assets）以 Rust 原生模块并入服务端：复用同一 SQLite 数据库与管理端鉴权，不再保留独立资产服务、桥接或反向代理；原项目目录保留供回退。

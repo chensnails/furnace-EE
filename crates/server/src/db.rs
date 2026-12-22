@@ -117,6 +117,7 @@ pub fn open(path: &Path) -> Result<Connection, ApiError> {
     migrate(&connection)?;
     crate::ipam::migrate(&connection)?;
     crate::assets::migrate(&connection)?;
+    crate::linkage::migrate(&connection)?;
     Ok(connection)
 }
 
@@ -695,6 +696,7 @@ fn upsert_client(
     )?;
     let (ips, macs) = hardware_addresses(payload);
     save_addresses(transaction, &payload.client_id, &ips, &macs)?;
+    crate::linkage::record_address_observation(transaction, &payload.client_id, &ips, &macs, now)?;
     Ok(())
 }
 
@@ -738,6 +740,7 @@ fn update_client(
     )?;
     let (ips, macs) = hardware_addresses(payload);
     save_addresses(transaction, &payload.client_id, &ips, &macs)?;
+    crate::linkage::record_address_observation(transaction, &payload.client_id, &ips, &macs, now)?;
     Ok(())
 }
 
@@ -1526,6 +1529,12 @@ pub fn ingest_telemetry(
         &payload.client_id,
         &payload.ip_addresses,
         &payload.mac_addresses,
+    )?;
+    crate::linkage::record_telemetry_observations(
+        &transaction,
+        &payload.client_id,
+        &payload,
+        &now,
     )?;
     transaction.execute(
         "DELETE FROM telemetry WHERE client_id = ?1 AND origin_client_id = ?3 AND id NOT IN (

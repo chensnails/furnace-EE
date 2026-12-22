@@ -231,6 +231,9 @@ async fn run_scan_task(state: AppState, task_id: i64, network_id: i64, max_hosts
                 ],
             )?;
             transaction.commit()?;
+            if let Err(error) = crate::linkage::reconcile(db) {
+                eprintln!("IP 扫描后联动对账失败：{}", error.message);
+            }
             Ok::<(), ApiError>(())
         })
         .await;

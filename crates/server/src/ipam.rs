@@ -650,7 +650,22 @@ pub async fn list_addresses(
                 .collect::<Result<Vec<_>, _>>()?;
             rows.sort_by_key(|row| sort_key(&row.address));
             let total = rows.len();
-            let items: Vec<AddressOut> = rows.into_iter().skip(offset).take(limit).collect();
+            let page_rows: Vec<AddressOut> = rows.into_iter().skip(offset).take(limit).collect();
+            let addresses: Vec<String> = page_rows.iter().map(|row| row.address.clone()).collect();
+            let links = crate::linkage::address_links(db, &addresses)?;
+            let items: Vec<Value> = page_rows
+                .into_iter()
+                .map(|row| {
+                    let address = row.address.clone();
+                    let mut value = serde_json::to_value(&row).map_err(ApiError::internal)?;
+                    if let Some(link) = links.get(&address)
+                        && let Some(object) = value.as_object_mut()
+                    {
+                        object.insert("link".into(), link.clone());
+                    }
+                    Ok::<_, ApiError>(value)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             Ok::<_, ApiError>(json!({ "items": items, "total": total }))
         })
         .await?;

@@ -22,6 +22,8 @@ struct OverviewCounts {
     ipam_networks: i64,
     ipam_addresses: i64,
     ipam_used: i64,
+    linkage_anomalies: i64,
+    linked_devices: i64,
 }
 
 fn scalar(db: &Connection, sql: &str) -> Result<i64, ApiError> {
@@ -54,6 +56,14 @@ fn load_counts(db: &Connection, asset_configured: bool) -> Result<OverviewCounts
         db,
         "SELECT count(*) FROM ipam_addresses WHERE status NOT IN ('available','free')",
     )?;
+    let linkage_anomalies = scalar(
+        db,
+        "SELECT count(*) FROM linkage_anomalies WHERE status='open'",
+    )?;
+    let linked_devices = scalar(
+        db,
+        "SELECT count(DISTINCT client_id) FROM device_asset_links WHERE scope='host' AND state IN ('suggested','confirmed')",
+    )?;
     Ok(OverviewCounts {
         devices,
         active_alerts,
@@ -65,6 +75,8 @@ fn load_counts(db: &Connection, asset_configured: bool) -> Result<OverviewCounts
         ipam_networks,
         ipam_addresses,
         ipam_used,
+        linkage_anomalies,
+        linked_devices,
     })
 }
 
@@ -100,6 +112,7 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
                 "metrics": [
                     {"label": "纳管设备", "value": counts.devices},
                     {"label": "活动告警", "value": counts.active_alerts},
+                    {"label": "联动异常", "value": counts.linkage_anomalies},
                 ],
             },
             {
@@ -119,6 +132,7 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
                     {"label": "资产总数", "value": counts.assets},
                     {"label": "当前批次", "value": counts.asset_present},
                     {"label": "待核对(缺失)", "value": counts.asset_missing},
+                    {"label": "已匹配设备", "value": counts.linked_devices},
                 ],
                 "last_sync": asset_sync,
             },
