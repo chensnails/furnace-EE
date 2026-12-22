@@ -1153,7 +1153,13 @@ pub fn asset_links_for(
             .query_row(
                 "SELECT address FROM device_ip_bindings
                  WHERE client_id=?1 AND state='active'
-                 ORDER BY last_seen DESC LIMIT 1",
+                 ORDER BY CASE
+                              WHEN address LIKE 'fe80:%' THEN 3
+                              WHEN address LIKE '%:%' THEN 2
+                              ELSE 1
+                          END,
+                          last_seen DESC
+                 LIMIT 1",
                 params![client_id],
                 |row| row.get(0),
             )
@@ -1694,7 +1700,12 @@ pub fn asset_relation(db: &Connection, epandian_id: &str) -> Result<Value, ApiEr
                 "SELECT address, mac, state, confidence, source, last_seen
                  FROM device_ip_bindings
                  WHERE client_id=?1 AND state <> 'released'
-                 ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, last_seen DESC
+                 ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END,
+                          CASE WHEN address LIKE 'fe80:%' THEN 3
+                               WHEN address LIKE '%:%' THEN 2
+                               ELSE 1
+                          END,
+                          last_seen DESC
                  LIMIT 5",
             )?
             .query_map(params![client_id], |row| {
@@ -2869,5 +2880,10 @@ mod tests {
         assert_eq!(by_code["assets"].as_array().unwrap().len(), 1);
         let by_serial = search_value(&db, "SN-ABC").unwrap();
         assert_eq!(by_serial["assets"].as_array().unwrap().len(), 1);
+
+        record_address_observation(&db, "c1", &["fe80::1".to_string()], &[], &now).unwrap();
+        reconcile(&db).unwrap();
+        let summary = asset_links_for(&db, &["a1".to_string()]).unwrap();
+        assert_eq!(summary.get("a1").unwrap()["ip"], "10.0.0.8");
     }
 }
