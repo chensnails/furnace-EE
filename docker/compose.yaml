@@ -8,12 +8,12 @@ services:
     image: furnace-server:local
     container_name: furnace-server
     restart: unless-stopped
-    # IPAM 探测使用 arping 读取 MAC、ip neigh 读取邻居表，需要二层原始套接字权限。
+    # IPAM 探测需要二层访问（arping 取 MAC、ip neigh 读邻居表）：共享宿主机网络栈，
+    # 避免 Docker 桥接导致 ARP 无法到达物理网段、只能看到网桥网关。
+    network_mode: host
     cap_add:
       - NET_RAW
       - NET_ADMIN
-    ports:
-      - "${FURNACE_BIND:-0.0.0.0}:${FURNACE_PORT:-8787}:8787"
     environment:
       # 均可不填：首次启动会在 /data 自动生成上传令牌和管理端账号密码
       FURNACE_SERVER_TOKEN: "${FURNACE_SERVER_TOKEN:-}"
