@@ -23,11 +23,21 @@ pub struct Config {
     /// Dashboard 登录密码；留空时首次启动自动生成。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_password: Option<String>,
-    /// Read-only connection to the external asset system. Never serialized to the browser.
+    /// 易盘点开放平台应用凭据；仅服务端使用，不写入前端或日志。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asset_api_url: Option<String>,
+    pub epandian_app_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asset_api_key: Option<String>,
+    pub epandian_app_secret: Option<String>,
+    /// 易盘点 IT 资产根分类编码，只同步该分类及其子分类。
+    #[serde(default = "default_it_root_category")]
+    pub it_root_category_code: String,
+    /// 可选企业人员服务地址：按邮箱、工号、姓名查询 open_id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_lookup_url: Option<String>,
+}
+
+fn default_it_root_category() -> String {
+    "C0100".into()
 }
 
 fn default_admin_user() -> String {
@@ -39,8 +49,10 @@ pub struct Overrides {
     pub token: Option<String>,
     pub admin_user: Option<String>,
     pub admin_password: Option<String>,
-    pub asset_api_url: Option<String>,
-    pub asset_api_key: Option<String>,
+    pub epandian_app_id: Option<String>,
+    pub epandian_app_secret: Option<String>,
+    pub it_root_category_code: Option<String>,
+    pub person_lookup_url: Option<String>,
 }
 
 pub struct LoadedConfig {
@@ -100,8 +112,10 @@ pub fn load(path: Option<&Path>, overrides: Overrides) -> Result<LoadedConfig, S
             token: generate_secret(),
             admin_user: default_admin_user(),
             admin_password: None,
-            asset_api_url: None,
-            asset_api_key: None,
+            epandian_app_id: None,
+            epandian_app_secret: None,
+            it_root_category_code: default_it_root_category(),
+            person_lookup_url: None,
         };
         validate(&config)?;
         config
@@ -151,12 +165,17 @@ fn override_config(mut config: Config, overrides: Overrides) -> Result<Config, S
         validate_password(&password)?;
         config.admin_password = Some(password);
     }
-    if let Some(url) = overrides.asset_api_url {
-        config.asset_api_url = Some(validate_asset_api_url(&url)?);
+    if let Some(value) = overrides.epandian_app_id {
+        config.epandian_app_id = Some(value.trim().to_string());
     }
-    if let Some(key) = overrides.asset_api_key {
-        validate_asset_api_key(&key)?;
-        config.asset_api_key = Some(key);
+    if let Some(value) = overrides.epandian_app_secret {
+        config.epandian_app_secret = Some(value.trim().to_string());
+    }
+    if let Some(value) = overrides.it_root_category_code {
+        config.it_root_category_code = value.trim().to_string();
+    }
+    if let Some(value) = overrides.person_lookup_url {
+        config.person_lookup_url = Some(validate_http_url("person_lookup_url", &value)?);
     }
     validate(&config)?;
     Ok(config)
@@ -178,34 +197,55 @@ fn validate(config: &Config) -> Result<(), String> {
     if let Some(password) = &config.admin_password {
         validate_password(password)?;
     }
-    if let Some(url) = &config.asset_api_url {
-        validate_asset_api_url(url)?;
+    let app_id = config
+        .epandian_app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let app_secret = config
+        .epandian_app_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if app_id.is_some() != app_secret.is_some() {
+        return Err("epandian_app_id 与 epandian_app_secret 必须同时配置".into());
     }
-    if let Some(key) = &config.asset_api_key {
-        validate_asset_api_key(key)?;
+    for (name, value) in [
+        ("epandian_app_id", app_id),
+        ("epandian_app_secret", app_secret),
+    ] {
+        if let Some(value) = value
+            && (value.chars().count() > 256 || value.chars().any(char::is_whitespace))
+        {
+            return Err(format!("{name} 必须为 1–256 个非空白字符"));
+        }
+    }
+    let root = config.it_root_category_code.trim();
+    if root.is_empty() || root.chars().count() > 64 {
+        return Err("it_root_category_code 长度必须为 1–64 个字符".into());
+    }
+    if let Some(url) = &config.person_lookup_url
+        && !url.trim().is_empty()
+    {
+        validate_http_url("person_lookup_url", url)?;
     }
     Ok(())
 }
 
-fn validate_asset_api_url(value: &str) -> Result<String, String> {
+fn validate_http_url(name: &str, value: &str) -> Result<String, String> {
     let value = value.trim().trim_end_matches('/');
-    let url =
-        reqwest::Url::parse(value).map_err(|_| "asset_api_url 必须是 HTTP(S) 地址".to_string())?;
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    let url = reqwest::Url::parse(value).map_err(|_| format!("{name} 必须是 HTTP(S) 地址"))?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err("asset_api_url 必须是无账号密码的 HTTP(S) 服务地址".into());
+        return Err(format!("{name} 必须是无账号密码的 HTTP(S) 服务地址"));
     }
     Ok(value.to_string())
-}
-
-fn validate_asset_api_key(value: &str) -> Result<(), String> {
-    if !(16..=512).contains(&value.chars().count()) || value.chars().any(char::is_whitespace) {
-        return Err("asset_api_key 长度必须为 16–512 个非空白字符".into());
-    }
-    Ok(())
 }
 
 fn validate_token(token: &str) -> Result<(), String> {
@@ -317,8 +357,10 @@ mod tests {
             token: token.into(),
             admin_user: "admin".into(),
             admin_password: Some("password-123".into()),
-            asset_api_url: None,
-            asset_api_key: None,
+            epandian_app_id: None,
+            epandian_app_secret: None,
+            it_root_category_code: default_it_root_category(),
+            person_lookup_url: None,
         }
     }
 

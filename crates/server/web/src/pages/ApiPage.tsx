@@ -9,6 +9,8 @@ const endpoints = [
   ['/clients', '设备列表'], ['/clients/{id}', '设备详情'], ['/clients/{id}/telemetry', '遥测历史'],
   ['/clients/{id}/events', '设备事件'], ['/clients/{id}/network-statistics/samples?period=day', '网络统计'],
   ['/search?q=关键词', '搜索'], ['/events', '全局事件'], ['/alerts', '当前告警'], ['/operations/summary', '运维汇总'],
+  ['/it-assets/dashboard', '资产看板统计'], ['/it-assets/stats', '资产同步状态'], ['/it-assets/filters', '资产筛选项'],
+  ['/it-assets/assets?page=1&page_size=20', '资产查询'], ['/it-assets/assets/{id}', '资产详情'],
 ];
 
 export default function ApiPage({ api }: any) {

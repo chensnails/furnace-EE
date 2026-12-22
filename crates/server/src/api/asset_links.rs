@@ -4,9 +4,9 @@ use axum::{Json, extract::State};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::collections::HashSet;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Serialize)]
 struct Asset {
     epandian_id: String,
     asset_code: Option<String>,
@@ -14,13 +14,6 @@ struct Asset {
     serial_no: Option<String>,
     asset_name: Option<String>,
     category: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Page {
-    total: usize,
-    generation: Option<i64>,
-    items: Vec<Asset>,
 }
 
 #[derive(Deserialize)]
@@ -39,73 +32,46 @@ pub struct UnlinkRequest {
     serial: String,
 }
 
+/// 读取最近成功同步批次中的有效资产（原资产系统的 `presence=present` 视图）。
+/// 批次号取最近一次成功同步的运行编号；无成功批次时提示先同步。
 async fn inventory(state: &AppState) -> Result<(i64, Vec<Asset>), ApiError> {
-    let config = state
-        .asset_api
-        .as_ref()
-        .ok_or_else(|| ApiError::bad_request("尚未配置资产接口"))?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(ApiError::internal)?;
-    let mut page = 1usize;
-    let mut generation = None;
-    let mut expected = None;
-    let mut all = Vec::new();
-    loop {
-        let mut url =
-            reqwest::Url::parse(&format!("{}/api/assets", config.url.trim_end_matches('/')))
-                .map_err(ApiError::internal)?;
-        {
-            let mut q = url.query_pairs_mut();
-            q.append_pair("presence", "present")
-                .append_pair("page", &page.to_string())
-                .append_pair("page_size", "100");
-            if let Some(g) = generation {
-                q.append_pair("generation", &format!("{g}"));
+    state
+        .with_database(|db| {
+            let generation: Option<i64> = db.query_row(
+                "SELECT MAX(id) FROM it_asset_sync_runs WHERE status='success'",
+                [],
+                |row| row.get(0),
+            )?;
+            let generation = generation.ok_or_else(|| {
+                ApiError::bad_request("资产系统尚无成功同步批次，请先在资产系统同步")
+            })?;
+            let mut statement = db.prepare(
+                "SELECT epandian_id, asset_code, user_name, serial_no, asset_name, category
+                 FROM it_assets WHERE sync_presence='present'
+                 ORDER BY asset_name, epandian_id",
+            )?;
+            let assets = statement
+                .query_map([], |row| {
+                    Ok(Asset {
+                        epandian_id: row.get(0)?,
+                        asset_code: row.get(1)?,
+                        user_name: row.get(2)?,
+                        serial_no: row.get(3)?,
+                        asset_name: row.get(4)?,
+                        category: row.get(5)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut ids = HashSet::new();
+            if assets
+                .iter()
+                .any(|item| !ids.insert(item.epandian_id.as_str()))
+            {
+                return Err(ApiError::internal("资产批次存在重复记录"));
             }
-        }
-        let response = client
-            .get(url)
-            .header("X-API-Key", &config.key)
-            .send()
-            .await
-            .map_err(|_| ApiError::internal("资产系统暂时不可访问"))?;
-        if !response.status().is_success() {
-            return Err(ApiError::internal("读取资产批次失败，请稍后重试"));
-        }
-        let result: Page = response
-            .json()
-            .await
-            .map_err(|_| ApiError::internal("资产系统未提供有效批次信息"))?;
-        let current = result
-            .generation
-            .ok_or_else(|| ApiError::bad_request("资产系统尚无成功同步批次，请先在资产系统同步"))?;
-        if generation.is_some_and(|g| g != current)
-            || expected.is_some_and(|n| n != result.total)
-            || result.total > 100_000
-        {
-            return Err(ApiError::internal("资产批次发生变化或超过安全上限，请重试"));
-        }
-        generation = Some(current);
-        expected = Some(result.total);
-        if result.items.is_empty() && all.len() < result.total {
-            return Err(ApiError::internal("资产批次不完整，请重试"));
-        }
-        all.extend(result.items);
-        if all.len() == result.total {
-            break;
-        }
-        if all.len() > result.total {
-            return Err(ApiError::internal("资产分页数量异常"));
-        }
-        page += 1;
-    }
-    let mut ids = std::collections::HashSet::new();
-    if all.iter().any(|item| !ids.insert(&item.epandian_id)) {
-        return Err(ApiError::internal("资产批次存在重复记录"));
-    }
-    Ok((generation.unwrap(), all))
+            Ok((generation, assets))
+        })
+        .await
 }
 
 fn parts(db: &rusqlite::Connection) -> Result<Vec<(String, String, String, String)>, ApiError> {
@@ -236,65 +202,18 @@ async fn preview(state: &AppState) -> Result<(i64, Vec<Value>), ApiError> {
 pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let (generation, items) = preview(&state).await?;
     Ok(Json(
-        json!({"generation":generation,"items":items,"asset_url":state.asset_api.as_ref().map(|v| &v.url)}),
+        json!({"generation":generation,"items":items,"asset_url":Value::Null}),
     ))
 }
 
+/// 资产同步状态直接读取内嵌资产模块的统计，不再依赖独立资产服务。
 pub async fn source_status(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let config = state
-        .asset_api
-        .as_ref()
-        .ok_or_else(|| ApiError::bad_request("尚未配置资产接口"))?;
-    let response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(ApiError::internal)?
-        .get(format!("{}/api/stats", config.url.trim_end_matches('/')))
-        .header("X-API-Key", &config.key)
-        .send()
-        .await
-        .map_err(|_| ApiError::internal("资产系统暂时不可访问"))?;
-    if !response.status().is_success() {
-        return Err(ApiError::internal("无法读取资产同步状态"));
-    }
-    let data: Value = response
-        .json()
-        .await
-        .map_err(|_| ApiError::internal("资产系统返回了无效状态"))?;
-    Ok(Json(json!({"asset_url":config.url,"status":data})))
+    let status = crate::assets::stats_value(&state).await?;
+    Ok(Json(json!({"asset_url": Value::Null, "status": status})))
 }
 
 pub async fn source_sync(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let config = state
-        .asset_api
-        .as_ref()
-        .ok_or_else(|| ApiError::bad_request("尚未配置资产接口"))?;
-    let response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .build()
-        .map_err(ApiError::internal)?
-        .post(format!("{}/api/sync", config.url.trim_end_matches('/')))
-        .header("X-API-Key", &config.key)
-        .send()
-        .await
-        .map_err(|_| ApiError::internal("资产同步请求失败或超时，请查看同步状态"))?;
-    if response.status() == axum::http::StatusCode::FORBIDDEN {
-        return Err(ApiError::bad_request(
-            "资产接口令牌没有同步权限，请在资产系统发放具有同步权限的令牌",
-        ));
-    }
-    if response.status() == axum::http::StatusCode::CONFLICT {
-        return Err(ApiError::bad_request(
-            "资产系统正在同步或同步失败，请查看资产系统状态",
-        ));
-    }
-    if !response.status().is_success() {
-        return Err(ApiError::internal("资产系统同步失败，请查看资产系统状态"));
-    }
-    let data: Value = response
-        .json()
-        .await
-        .map_err(|_| ApiError::internal("资产系统返回了无效结果"))?;
+    let data = crate::assets::run_manual_sync(&state).await?;
     Ok(Json(data))
 }
 
@@ -406,48 +325,113 @@ pub async fn unlink(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, routing::get};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicI64, Ordering};
+
+    fn insert_success_run(db: &rusqlite::Connection, fetched: i64, kept: i64) -> i64 {
+        db.execute(
+            "INSERT INTO it_asset_sync_runs(started_at, finished_at, status, fetched, kept)
+             VALUES('now','now','success',?1,?2)",
+            params![fetched, kept],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_asset(
+        db: &rusqlite::Connection,
+        id: &str,
+        code: &str,
+        user: Option<&str>,
+        serial: &str,
+        name: &str,
+        category: &str,
+        run_id: i64,
+    ) {
+        db.execute(
+            "INSERT INTO it_assets (
+                epandian_id, asset, asset_code, asset_name, category, serial_no, user_name,
+                synced_at, raw_json, last_seen_run_id, sync_presence
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'now', '{}', ?8, 'present')",
+            params![
+                id,
+                format!("{name}（{code}）"),
+                code,
+                name,
+                category,
+                serial,
+                user,
+                run_id
+            ],
+        )
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn component_confirmation_preserves_history_and_rejects_stale_generation() {
-        let version = Arc::new(AtomicI64::new(1));
-        let v = version.clone();
-        let app = Router::new().route("/api/assets", get(move |axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String,String>>| {
-            let v = v.clone(); async move {
-                assert_eq!(query.get("presence").map(String::as_str), Some("present"));
-                Json(json!({"total":2,"generation":v.load(Ordering::SeqCst),"items":[
-                    {"epandian_id":"asset-computer","asset_code":"PC-1","user_name":"A","serial_no":"COMPUTER123","asset_name":"电脑","category":"电脑"},
-                    {"epandian_id":"asset-display","asset_code":"MON-1","user_name":"B","serial_no":"DISPLAY123","asset_name":"显示器","category":"显示器"}
-                ]}))
-            }
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = tempfile::tempdir().unwrap();
         let db = crate::db::open(&temp.path().join("test.db")).unwrap();
-        db.execute("INSERT INTO clients(client_id,hostname,first_seen,last_seen) VALUES('c1','PC','now','now')", []).unwrap();
-        let payload = json!({"serials":{"computer":{"serial":"COMPUTER123"},"displays":[{"serial":"DISPLAY123"}]}}).to_string();
-        db.execute("INSERT INTO snapshots(client_id,app_version,schema_version,uploaded_at,payload_json,payload_hash,changes_json) VALUES('c1','1',1,'now',?1,'hash','[]')", params![payload]).unwrap();
-        db.execute("INSERT INTO client_assets(client_id,asset_code,match_state,synced_at) VALUES('c1','OLD','matched','now')", []).unwrap();
+        db.execute(
+            "INSERT INTO clients(client_id,hostname,first_seen,last_seen) VALUES('c1','PC','now','now')",
+            [],
+        )
+        .unwrap();
+        let payload =
+            json!({"serials":{"computer":{"serial":"COMPUTER123"},"displays":[{"serial":"DISPLAY123"}]}})
+                .to_string();
+        db.execute(
+            "INSERT INTO snapshots(client_id,app_version,schema_version,uploaded_at,payload_json,payload_hash,changes_json) VALUES('c1','1',1,'now',?1,'hash','[]')",
+            params![payload],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO client_assets(client_id,asset_code,match_state,synced_at) VALUES('c1','OLD','matched','now')",
+            [],
+        )
+        .unwrap();
+        let generation = insert_success_run(&db, 2, 2);
+        insert_asset(
+            &db,
+            "asset-computer",
+            "PC-1",
+            Some("A"),
+            "COMPUTER123",
+            "电脑",
+            "电脑",
+            generation,
+        );
+        insert_asset(
+            &db,
+            "asset-display",
+            "MON-1",
+            Some("B"),
+            "DISPLAY123",
+            "显示器",
+            "显示器",
+            generation,
+        );
         let state = AppState::new(
             db,
             [0; 32],
             [0; 32],
-            Some(super::super::AssetApiConfig {
-                url: format!("http://{address}"),
-                key: "test".into(),
-            }),
+            crate::assets::ItAssetsConfig::default(),
         );
-        let (generation, rows) = preview(&state).await.unwrap();
+        let (found, rows) = preview(&state).await.unwrap();
+        assert_eq!(found, generation);
         assert_eq!(rows.len(), 2);
+
         {
             let db = state.database.lock().unwrap();
-            db.execute("INSERT INTO clients(client_id,hostname,first_seen,last_seen) VALUES('c2','PC2','now','now')", []).unwrap();
+            db.execute(
+                "INSERT INTO clients(client_id,hostname,first_seen,last_seen) VALUES('c2','PC2','now','now')",
+                [],
+            )
+            .unwrap();
             let duplicate = json!({"serials":{"displays":[{"serial":"display-123"}]}}).to_string();
-            db.execute("INSERT INTO snapshots(client_id,app_version,schema_version,uploaded_at,payload_json,payload_hash,changes_json) VALUES('c2','1',1,'now',?1,'hash2','[]')", params![duplicate]).unwrap();
+            db.execute(
+                "INSERT INTO snapshots(client_id,app_version,schema_version,uploaded_at,payload_json,payload_hash,changes_json) VALUES('c2','1',1,'now',?1,'hash2','[]')",
+                params![duplicate],
+            )
+            .unwrap();
         }
         let (_, duplicates) = preview(&state).await.unwrap();
         assert!(
@@ -494,13 +478,23 @@ mod tests {
                 db.query_row(
                     "SELECT asset_code FROM component_asset_links WHERE client_id='c1'",
                     [],
-                    |r| r.get::<_, String>(0)
+                    |r| r.get::<_, Option<String>>(0)
                 )
-                .unwrap(),
-                "MON-1"
+                .unwrap()
+                .as_deref(),
+                Some("MON-1")
             );
         }
-        version.store(2, Ordering::SeqCst);
+        // 新的成功批次使旧 generation 失效，确认时要求重新核对。
+        {
+            let db = state.database.lock().unwrap();
+            let next = insert_success_run(&db, 2, 2);
+            db.execute(
+                "UPDATE it_assets SET last_seen_run_id=?1 WHERE sync_presence='present'",
+                params![next],
+            )
+            .unwrap();
+        }
         let stale = LinkRequest {
             client_id: "c1".into(),
             part_kind: "computer".into(),
@@ -519,6 +513,5 @@ mod tests {
         )
         .await
         .unwrap();
-        server.abort();
     }
 }

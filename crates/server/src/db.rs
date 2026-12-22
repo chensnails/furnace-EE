@@ -116,6 +116,7 @@ pub fn open(path: &Path) -> Result<Connection, ApiError> {
     configure(&connection)?;
     migrate(&connection)?;
     crate::ipam::migrate(&connection)?;
+    crate::assets::migrate(&connection)?;
     Ok(connection)
 }
 

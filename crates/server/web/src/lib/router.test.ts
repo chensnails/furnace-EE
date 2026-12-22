@@ -38,4 +38,11 @@ describe('hash 路由解析', () => {
     const route = parseRoute('#/devices?status=online&q=abc');
     expect(route.params).toEqual({ status: 'online', q: 'abc' });
   });
+
+  it('识别四大子系统页面与网络管理占位页', () => {
+    expect(parseRoute('#/subsystems')).toMatchObject({ page: 'subsystems', unknown: '' });
+    expect(parseRoute('#/assets?tab=query')).toMatchObject({ page: 'assets', params: { tab: 'query' } });
+    expect(parseRoute('#/ipam')).toMatchObject({ page: 'ipam', unknown: '' });
+    expect(parseRoute('#/nms')).toMatchObject({ page: 'nms', unknown: '' });
+  });
 });

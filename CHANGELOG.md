@@ -2,6 +2,17 @@
 
 ## 2026-12-22
 
+### 四大子系统架构与内置资产系统（2.1.0）
+- 服务端统一承载四大子系统：桌面运维系统、资产系统、IP 管理系统、网络管理系统（待开发）。新增 `GET /api/admin/subsystems` 汇总各子系统状态与关键指标；管理端新增「子系统总览」页，侧边导航按四大子系统分组，并提供网络管理系统占位页（待开发）。
+- 原独立的 Python「易盘点 IT 资产系统」（epandian-assets）以 Rust 原生模块并入服务端：复用同一 SQLite 数据库与管理端鉴权，不再保留独立资产服务、桥接或反向代理；原项目目录保留供回退。
+- 同步引擎接入易盘点开放平台：令牌缓存与 `code=19` 刷新重试，资产与分类分页完整性与编号唯一校验，仅保留 `dataStatus=0` 且属于 IT 根分类及其后代的资产；人员 OpenID 查询带本地缓存；空结果或上游异常时保留现有台账并记录失败批次；同步后更新 `sync_presence` 与成功批次号，定时计划按 Asia/Shanghai 计算（每天/每周）。
+- 管理端「资产系统」页面：资产大屏（4 项核心指标 + 6 项分布排行，60 秒刷新）、资产查询（关键词防抖与分类/品牌/资产/设备状态/部门/位置目录筛选、详情抽屉、批次保护分页）、部件关联（保留整机与显示器候选核对、人工确认与解除关联）、同步设置（同步计划、同步记录、立即同步与只读接口说明）。
+- 新增数据表 `it_assets`、`it_asset_sync_runs`、`it_asset_settings`、`it_asset_person_cache`；新增 `/api/admin/it-assets/*` 与 `/api/v1/it-assets/*`（dashboard、stats、filters、assets、assets/{id}）接口；原 `/api/admin/assets/components*` 与 `source-status`/`source-sync` 改为进程内调用，不再依赖外部资产服务。
+- 服务端配置以 `FURNACE_EPANDIAN_APP_ID`、`FURNACE_EPANDIAN_APP_SECRET`、`FURNACE_IT_ROOT_CATEGORY_CODE`（默认 `C0100`）、`FURNACE_PERSON_LOOKUP_URL` 替换旧的 `FURNACE_ASSET_API_URL` / `FURNACE_ASSET_API_KEY`。
+- 服务端版本提升至 2.1.0。
+
+## 2026-12-22
+
 ### 内置 IP 地址管理（IPAM）
 - 原独立的 Python IP 地址管理系统以 Rust 原生模块并入服务端，数据直接存放于 furnace SQLite（`ipam_*` 表），统一单一语言与部署架构，不再保留独立服务、桥接或反向代理。
 - 新增管理端「IP 管理」页面（总览、网段管理、IP 地址、探测中心、容量与策略）：网段与地址增删改查、状态管理、冲突检测、批量状态调整、CSV 导入导出、子网计算器、容量阈值与使用率告警。

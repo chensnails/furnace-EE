@@ -1,7 +1,9 @@
+use crate::assets::ItAssetsConfig;
 use crate::config::{admin_hash_for, sha256};
 use crate::db::{self, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
 use crate::error::{ApiError, error_body};
 use crate::ipam;
+use crate::subsystems;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
@@ -34,13 +36,7 @@ pub struct AppState {
     pub database: Arc<Mutex<Connection>>,
     token_hash: [u8; 32],
     admin_hash: [u8; 32],
-    asset_api: Option<AssetApiConfig>,
-}
-
-#[derive(Clone)]
-pub struct AssetApiConfig {
-    pub url: String,
-    pub key: String,
+    pub(crate) it_assets: ItAssetsConfig,
 }
 
 impl AppState {
@@ -48,13 +44,13 @@ impl AppState {
         connection: Connection,
         token_hash: [u8; 32],
         admin_hash: [u8; 32],
-        asset_api: Option<AssetApiConfig>,
+        it_assets: ItAssetsConfig,
     ) -> Self {
         Self {
             database: Arc::new(Mutex::new(connection)),
             token_hash,
             admin_hash,
-            asset_api,
+            it_assets,
         }
     }
 
@@ -439,6 +435,11 @@ pub fn router(state: AppState) -> Router {
         .route("/search", get(search))
         .route("/events", get(all_events))
         .route("/alerts", get(active_alerts))
+        .route("/it-assets/assets", get(crate::assets::list_assets))
+        .route("/it-assets/assets/{id}", get(crate::assets::asset_detail))
+        .route("/it-assets/filters", get(crate::assets::filters))
+        .route("/it-assets/dashboard", get(crate::assets::dashboard))
+        .route("/it-assets/stats", get(crate::assets::stats))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             authenticate_v1,
@@ -509,6 +510,18 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/components/unlink", post(asset_links::unlink))
         .route("/assets/source-status", get(asset_links::source_status))
         .route("/assets/source-sync", post(asset_links::source_sync))
+        .route("/subsystems", get(subsystems::overview))
+        .route("/it-assets/dashboard", get(crate::assets::dashboard))
+        .route("/it-assets/stats", get(crate::assets::stats))
+        .route("/it-assets/filters", get(crate::assets::filters))
+        .route("/it-assets/assets", get(crate::assets::list_assets))
+        .route("/it-assets/assets/{id}", get(crate::assets::asset_detail))
+        .route("/it-assets/sync-runs", get(crate::assets::list_sync_runs))
+        .route(
+            "/it-assets/sync-settings",
+            get(crate::assets::get_sync_settings).put(crate::assets::put_sync_settings),
+        )
+        .route("/it-assets/sync", post(crate::assets::trigger_sync))
         .route("/update/install", post(crate::update::install))
         .route("/ipam/dashboard", get(ipam::dashboard))
         .route(
@@ -2499,7 +2512,7 @@ mod tests {
                 connection,
                 sha256(TOKEN.as_bytes()),
                 admin_hash_for(ADMIN_USER, ADMIN_PASSWORD),
-                None,
+                ItAssetsConfig::default(),
             )),
             directory,
         )
@@ -3036,7 +3049,7 @@ mod tests {
             connection,
             sha256(TOKEN.as_bytes()),
             admin_hash_for(ADMIN_USER, ADMIN_PASSWORD),
-            None,
+            ItAssetsConfig::default(),
         );
         let app = router(state.clone());
         let create = axum::http::Request::builder()

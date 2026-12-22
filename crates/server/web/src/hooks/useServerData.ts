@@ -6,6 +6,7 @@ import { usePolling } from './usePolling';
 
 // 每个页面实际需要的数据：切换页面后只轮询当前页需要的接口。
 export const DATA_NEEDS: Record<string, string[]> = {
+  subsystems: [],
   devices: ['clients', 'alerts', 'groups', 'tags'],
   alerts: ['alerts', 'events'],
   operations: ['clients'],
@@ -13,6 +14,7 @@ export const DATA_NEEDS: Record<string, string[]> = {
   identity: ['clients'],
   assets: ['clients'],
   ipam: ['clients'],
+  nms: [],
 };
 
 type Device = Record<string, any>;

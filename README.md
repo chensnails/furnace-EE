@@ -2,6 +2,10 @@
 
 从 1.0.0 开始，项目分为三个独立部分：Windows 离线便携客户端、后台agnet和 Docker 部署的服务端。当前聚焦 Windows agnet，Linux 和 macOS 版本暂停开发及发布。
 
+服务端管理界面按四大子系统组织：桌面运维系统、资产系统、IP 管理系统与网络管理系统（待开发），均内置在同一 Rust 服务与 SQLite 数据库中，共享管理端登录鉴权与只读 API 令牌。
+
+项目文档：[API 说明](docs/api-reference.md) · [程序说明](docs/program-guide.md) · [agnet 文档](docs/probe.md) · [Docker 部署说明](docs/docker-deploy.md)
+
 ## Windows 离线便携客户端
 
 从 [GitHub Releases](https://github.com/chensnails/furnace-EE/releases) 下载 `furnace-clinet_1.0.4_portable_x64.exe`，可复制到 U 盘后在 Windows x64 上直接运行。程序查看硬件配置、序列号并提供跑分，不需要安装或配置文件，不上报数据、不检查更新，也不设置开机自启或驻留托盘；关闭窗口即退出。

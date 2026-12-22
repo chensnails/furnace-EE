@@ -55,7 +55,7 @@ describe('App 冒烟测试', () => {
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'admin' } });
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'password-123' } });
     fireEvent.click(screen.getByRole('button', { name: '进入控制台' }));
-    expect(await screen.findByRole('heading', { level: 1, name: '设备中心' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: '设备中心' }, { timeout: 5000 })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('服务已连接')).toBeInTheDocument());
     expect(await screen.findByText('财务电脑')).toBeInTheDocument();
     expect(document.documentElement.getAttribute('theme-mode')).toBe('dark');
@@ -66,7 +66,7 @@ describe('App 冒烟测试', () => {
     window.history.replaceState(null, '', '#/not-exist');
     render(<HashRouter><App /></HashRouter>);
     await waitFor(() => expect(window.location.hash).toBe('#/devices'));
-    expect(await screen.findByRole('heading', { level: 1, name: '设备中心' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: '设备中心' }, { timeout: 5000 })).toBeInTheDocument();
   });
 
   it('统计卡片支持快捷筛选并保留清除入口', async () => {

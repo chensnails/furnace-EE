@@ -1,10 +1,12 @@
 mod api;
+mod assets;
 mod config;
 mod db;
 mod error;
 mod identity;
 mod ipam;
 mod monitor;
+mod subsystems;
 mod update;
 
 use api::{AppState, router};
@@ -34,8 +36,10 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
         token: env_value("FURNACE_SERVER_TOKEN")?,
         admin_user: env_value("FURNACE_ADMIN_USER")?,
         admin_password: env_value("FURNACE_ADMIN_PASSWORD")?,
-        asset_api_url: env_value("FURNACE_ASSET_API_URL")?,
-        asset_api_key: env_value("FURNACE_ASSET_API_KEY")?,
+        epandian_app_id: env_value("FURNACE_EPANDIAN_APP_ID")?,
+        epandian_app_secret: env_value("FURNACE_EPANDIAN_APP_SECRET")?,
+        it_root_category_code: env_value("FURNACE_IT_ROOT_CATEGORY_CODE")?,
+        person_lookup_url: env_value("FURNACE_PERSON_LOOKUP_URL")?,
     };
     let loaded = config::load(config_path, overrides)?;
     let bind: SocketAddr = loaded
@@ -58,19 +62,15 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
             error.message
         )
     })?;
-    let asset_api = loaded
-        .config
-        .asset_api_url
-        .clone()
-        .zip(loaded.config.asset_api_key.clone())
-        .map(|(url, key)| api::AssetApiConfig { url, key });
+    let it_assets = assets::ItAssetsConfig::from_config(&loaded.config);
     let state = AppState::new(
         connection,
         loaded.token_hash(),
         loaded.admin_hash(),
-        asset_api,
+        it_assets,
     );
     ipam::start_scheduler(state.clone());
+    assets::start_scheduler(state.clone());
     monitor::start(state.clone());
     // 旧设备级匹配保留为历史；新的部件关联由管理员核对确认。
     let app = router(state);

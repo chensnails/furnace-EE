@@ -399,3 +399,45 @@ html[data-theme=light] .main-nav .ant-menu-item-selected { color: #0958d9 !impor
   .ipam-form-grid { grid-template-columns: 1fr; }
   .ipam-toolbar > .ant-input-affix-wrapper, .ipam-toolbar > .ant-select { width: 100%; }
 }
+
+
+/* 四大子系统总览与导航分组 */
+.main-nav .ant-menu-item-group-title { padding: 10px 16px 4px; color: var(--ant-color-text-description); font-size: 11px; letter-spacing: .06em; }
+.ant-layout-sider-collapsed .main-nav .ant-menu-item-group-title { display: none; }
+.nav-tag { margin-inline-start: 6px; padding-inline: 4px; font-size: 10px; line-height: 16px; }
+.subsystem-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; }
+.subsystem-card { min-width: 0; }
+.subsystem-card .ant-card-head-title { white-space: normal; }
+.subsystem-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.subsystem-icon { display: inline-flex; color: var(--ant-color-primary); font-size: 18px; }
+.subsystem-metrics { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 10px; }
+.subsystem-metric { display: grid; gap: 2px; min-width: 80px; }
+.subsystem-metric b { font-size: 20px; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.subsystem-metric span { color: var(--ant-color-text-secondary); font-size: 12px; }
+.subsystem-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+
+/* 资产系统（原独立资产系统并入） */
+.rank-list { display: grid; margin: 0; padding: 0; gap: 8px; list-style: none; }
+.rank-row { display: grid; grid-template-columns: minmax(84px, 34%) minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.rank-name { overflow: hidden; color: var(--ant-color-text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.rank-track { height: 8px; overflow: hidden; border-radius: 999px; background: var(--ant-color-fill-secondary); }
+.rank-fill { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--ant-color-primary), color-mix(in srgb, var(--ant-color-primary) 55%, transparent)); }
+.rank-value { min-width: 36px; color: var(--ant-color-text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.asset-chart-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
+.asset-toolbar { display: flex; flex-wrap: wrap; margin-bottom: 8px; gap: 8px; }
+.asset-toolbar > .ant-input-affix-wrapper { width: min(320px, 100%); }
+.asset-toolbar > .ant-select, .asset-toolbar > .ant-tree-select { min-width: 150px; }
+.asset-link { height: auto !important; max-width: 100%; padding: 0 !important; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.asset-inline-action a { color: var(--ant-color-primary); cursor: pointer; }
+.asset-raw { max-height: 240px; margin: 0; padding: 10px; overflow: auto; border-radius: 6px; background: var(--ant-color-fill-tertiary); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.asset-sync-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: end; gap: 8px; }
+@media (max-width: 1000px) {
+  .subsystem-grid { grid-template-columns: 1fr; }
+  .asset-chart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .asset-sync-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .asset-chart-grid { grid-template-columns: 1fr; }
+  .asset-sync-form { grid-template-columns: 1fr; }
+  .asset-toolbar > .ant-input-affix-wrapper, .asset-toolbar > .ant-select, .asset-toolbar > .ant-tree-select { width: 100%; }
+}

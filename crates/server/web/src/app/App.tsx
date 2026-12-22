@@ -4,7 +4,7 @@ import {
   BellOutlined as IconBell, CloudOutlined as IconCloud, DeploymentUnitOutlined as IconCommand,
   DesktopOutlined as IconDesktop, IdcardOutlined as IconIdentity, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, MoreOutlined as IconMore,
   RadarChartOutlined as IconActivity, ReloadOutlined as IconRefresh, ApiOutlined as IconApi, DatabaseOutlined as IconAssets,
-  ClusterOutlined as IconNetwork,
+  ClusterOutlined as IconNetwork, AppstoreOutlined as IconOverview, ApartmentOutlined as IconNms,
 } from '@ant-design/icons';
 import AppErrorBoundary from './AppErrorBoundary';
 import { ErrorState, PageSkeleton } from '../components/StateViews';
@@ -24,6 +24,8 @@ const NAV_COLLAPSED_KEY = 'furnace.nav-collapsed';
 const NAV_MIN_WIDTH = 184;
 const NAV_MAX_WIDTH = 320;
 
+const SubsystemsPage = lazy(() => import('../pages/SubsystemsPage'));
+const NmsPage = lazy(() => import('../pages/NmsPage'));
 const DevicesPage = lazy(() => import('../pages/DevicesPage'));
 const MonitoringPage = lazy(() => import('../pages/MonitoringPage'));
 const OperationsPage = lazy(() => import('../pages/OperationsPage'));
@@ -177,18 +179,47 @@ export default function App() {
     );
   }
 
-  const menu = [
-    { key: 'devices', label: '设备', icon: <IconDesktop /> },
-    { key: 'alerts', label: <span className="nav-label">告警{alerts.filter((item) => item.status !== 'acknowledged').length > 0 && <Badge className="nav-badge" count={alerts.filter((item) => item.status !== 'acknowledged').length} />}</span>, title: '告警', icon: <IconBell /> },
-    { key: 'operations', label: '运维', icon: <IconCommand /> },
-    { key: 'agents', label: '节点', icon: <IconCloud /> },
-    { key: 'identity', label: '身份', icon: <IconIdentity /> },
-    { key: 'assets', label: '资产', icon: <IconAssets /> },
-    { key: 'ipam', label: 'IP 管理', icon: <IconNetwork /> },
-    { key: 'api', label: '接口', icon: <IconApi /> },
+  const pendingAlertCount = alerts.filter((item) => item.status !== 'acknowledged').length;
+  // 四大子系统分组：桌面运维、资产、IP 管理、网络管理（待开发）。
+  const navItems: any = [
+    { key: 'subsystems', label: '子系统总览', icon: <IconOverview /> },
+    {
+      type: 'group',
+      key: 'group-desktop',
+      label: '桌面运维系统',
+      children: [
+        { key: 'devices', label: '设备', icon: <IconDesktop /> },
+        { key: 'alerts', label: <span className="nav-label">告警{pendingAlertCount > 0 && <Badge className="nav-badge" count={pendingAlertCount} />}</span>, title: '告警', icon: <IconBell /> },
+        { key: 'operations', label: '运维', icon: <IconCommand /> },
+        { key: 'agents', label: '节点', icon: <IconCloud /> },
+        { key: 'identity', label: '身份', icon: <IconIdentity /> },
+        { key: 'api', label: '接口', icon: <IconApi /> },
+      ],
+    },
+    {
+      type: 'group',
+      key: 'group-assets',
+      label: '资产系统',
+      children: [{ key: 'assets', label: '资产台账', title: '资产系统', icon: <IconAssets /> }],
+    },
+    {
+      type: 'group',
+      key: 'group-ipam',
+      label: 'IP 管理系统',
+      children: [{ key: 'ipam', label: 'IP 管理', icon: <IconNetwork /> }],
+    },
+    {
+      type: 'group',
+      key: 'group-nms',
+      label: '网络管理系统',
+      children: [{ key: 'nms', label: <span className="nav-label">网络管理<Tag className="nav-tag" variant="filled">待开发</Tag></span>, title: '网络管理系统（待开发）', icon: <IconNms /> }],
+    },
   ];
-  const pageLabels = { devices: '设备', alerts: '告警', operations: '运维', agents: '节点', identity: '身份', assets: '资产', ipam: 'IP 管理', api: '接口' };
-  const navItems = menu.map((item: any) => ({ ...item, title: pageLabels[item.key] }));
+  const pageLabels: Record<string, string> = { subsystems: '子系统总览', devices: '设备', alerts: '告警', operations: '运维', agents: '节点', identity: '身份', assets: '资产系统', ipam: 'IP 管理', api: '接口', nms: '网络管理系统' };
+  const subsystemLabels: Record<string, string> = {
+    subsystems: '系统总览', devices: '桌面运维系统', alerts: '桌面运维系统', operations: '桌面运维系统', agents: '桌面运维系统', identity: '桌面运维系统', api: '桌面运维系统',
+    assets: '资产系统', ipam: 'IP 管理系统', nms: '网络管理系统',
+  };
   const mobileMenu: any = {
     items: [
       { key: 'theme', label: '界面主题', children: THEME_OPTIONS.map((option) => ({ key: `theme:${option.value}`, label: `${option.label}${themePref === option.value ? ' ✓' : ''}` })) },
@@ -269,7 +300,7 @@ export default function App() {
           <Header className="topbar">
             <div className="topbar-leading">
               {mobileNav && <Button className="mobile-nav-trigger" type="text" icon={<MenuOutlined />} aria-label="打开导航菜单" onClick={() => setMobileMenuOpen(true)} />}
-              <div className="crumb">桌面运维 <span aria-hidden="true">/</span> {pageLabels[active] || '设备'}</div>
+              <div className="crumb">{subsystemLabels[active] || '桌面运维系统'} <span aria-hidden="true">/</span> {pageLabels[active] || '设备'}</div>
             </div>
             <div className="topbar-actions">
               <Tag
@@ -294,6 +325,7 @@ export default function App() {
           <Content id="main-content" tabIndex={-1} className="page-content">
             <AppErrorBoundary key={active}>
               <Suspense fallback={<PageSkeleton />}>
+                {active === 'subsystems' && <SubsystemsPage api={api} onNavigate={(page: any) => navigate(page)} />}
                 {active === 'devices' && !selectedId && (
                   <DevicesPage
                     api={api} onRefresh={refresh} devices={devices} total={devices.length} online={onlineCount} alerts={alerts.filter((item) => item.status !== 'acknowledged').length}
@@ -308,9 +340,10 @@ export default function App() {
                 {active === 'operations' && <OperationsPage api={api} devices={devices} />}
                 {active === 'agents' && <AgentsPage api={api} />}
                 {active === 'identity' && <IdentityPage api={api} devices={devices} refresh={refresh} />}
-                {active === 'assets' && <AssetsPage api={api} devices={devices} onOpenDevice={openDevice} />}
+                {active === 'assets' && <AssetsPage api={api} devices={devices} onOpenDevice={openDevice} params={route.params} />}
                 {active === 'ipam' && <IpamPage api={api} devices={devices} onOpenDevice={openDevice} />}
                 {active === 'api' && <ApiPage api={api} />}
+                {active === 'nms' && <NmsPage api={api} />}
               </Suspense>
             </AppErrorBoundary>
           </Content>
