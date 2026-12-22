@@ -967,6 +967,7 @@ pub fn reconcile(db: &Connection) -> Result<Value, ApiError> {
             "SELECT l.client_id, l.epandian_id, l.serial_norm, a.serial_no, a.user_name,
                     COALESCE(a.asset_code, '')
              FROM device_asset_links l
+             JOIN clients c ON c.client_id=l.client_id AND c.deleted_at IS NULL
              JOIN it_assets a ON a.epandian_id=l.epandian_id
              WHERE l.scope='host' AND l.state IN ('suggested','confirmed')",
         )?
@@ -1327,7 +1328,14 @@ fn device_anomalies(db: &Connection, client_id: &str) -> Result<Vec<Value>, ApiE
         .prepare(
             "SELECT id, kind, severity, detail_json, first_seen, last_seen
              FROM linkage_anomalies
-             WHERE status='open' AND subject_type='device' AND subject_id=?1
+             WHERE status='open' AND (
+                 (subject_type='device' AND subject_id=?1)
+                 OR (subject_type='address' AND kind='ip_conflict'
+                     AND EXISTS (
+                         SELECT 1 FROM json_each(linkage_anomalies.detail_json, '$.clients')
+                         WHERE json_each.value=?1
+                     ))
+             )
              ORDER BY CASE severity WHEN 'warning' THEN 0 ELSE 1 END, id DESC",
         )?
         .query_map(params![client_id], |row| {
@@ -1341,19 +1349,41 @@ fn device_anomalies(db: &Connection, client_id: &str) -> Result<Vec<Value>, ApiE
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, kind, severity, detail_json, first_seen, last_seen)| {
-            json!({
-                "id": id,
-                "kind": kind,
-                "severity": severity,
-                "detail": serde_json::from_str::<Value>(&detail_json).unwrap_or(Value::Null),
-                "first_seen": first_seen,
-                "last_seen": last_seen,
-            })
-        })
-        .collect())
+    let mut result = Vec::new();
+    for (id, kind, severity, detail_json, first_seen, last_seen) in rows {
+        let mut detail = serde_json::from_str::<Value>(&detail_json).unwrap_or(Value::Null);
+        if kind == "ip_conflict"
+            && let Some(clients) = detail.get("clients").and_then(Value::as_array)
+        {
+            let mut names = Vec::new();
+            for client in clients {
+                let Some(value) = client.as_str() else {
+                    continue;
+                };
+                let name: Option<String> = db
+                    .query_row(
+                        "SELECT COALESCE(NULLIF(note,''), NULLIF(hostname,''), client_id)
+                         FROM clients WHERE client_id=?1",
+                        params![value],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                names.push(name.unwrap_or_else(|| value.to_string()));
+            }
+            if let Some(object) = detail.as_object_mut() {
+                object.insert("client_names".into(), json!(names));
+            }
+        }
+        result.push(json!({
+            "id": id,
+            "kind": kind,
+            "severity": severity,
+            "detail": detail,
+            "first_seen": first_seen,
+            "last_seen": last_seen,
+        }));
+    }
+    Ok(result)
 }
 
 fn host_candidates(
@@ -1598,7 +1628,11 @@ fn asset_anomalies(db: &Connection, epandian_id: &str) -> Result<Vec<Value>, Api
         .prepare(
             "SELECT id, kind, severity, detail_json, first_seen, last_seen
              FROM linkage_anomalies
-             WHERE status='open' AND subject_type='asset' AND subject_id=?1
+             WHERE status='open' AND (
+                 (subject_type='asset' AND subject_id=?1)
+                 OR (subject_type='device' AND kind IN ('serial_mismatch','asset_user_mismatch')
+                     AND json_extract(detail_json, '$.epandian_id')=?1)
+             )
              ORDER BY id DESC",
         )?
         .query_map(params![epandian_id], |row| {
@@ -2885,5 +2919,60 @@ mod tests {
         reconcile(&db).unwrap();
         let summary = asset_links_for(&db, &["a1".to_string()]).unwrap();
         assert_eq!(summary.get("a1").unwrap()["ip"], "10.0.0.8");
+    }
+
+    #[test]
+    fn 异常跨设备与资产视图互见并带设备名称() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "c2", "PC2", &now);
+        insert_snapshot(&db, "c1", "SN-ABC-123456");
+        insert_asset(&db, "a1", "IT-001", "台式机", "SN-ABC-123456", "张三");
+        insert_asset(&db, "a2", "IT-002", "笔记本", "ZZZ-999999-0000", "张三");
+        confirm_link_sync(
+            &db,
+            &ConfirmLinkRequest {
+                client_id: "c1".into(),
+                epandian_id: "a2".into(),
+                scope: Some("host".into()),
+                part_kind: None,
+                serial: None,
+            },
+        )
+        .unwrap();
+        record_address_observation(&db, "c1", &["10.0.0.9".to_string()], &[], &now).unwrap();
+        record_address_observation(&db, "c2", &["10.0.0.9".to_string()], &[], &now).unwrap();
+        reconcile(&db).unwrap();
+
+        let device = device_entity_value(&db, "c1").unwrap();
+        let anomalies = device["anomalies"].as_array().unwrap();
+        let kinds: Vec<&str> = anomalies
+            .iter()
+            .filter_map(|item| item["kind"].as_str())
+            .collect();
+        assert!(kinds.contains(&"serial_mismatch"));
+        assert!(kinds.contains(&"ip_conflict"));
+        let conflict = anomalies
+            .iter()
+            .find(|item| item["kind"] == "ip_conflict")
+            .unwrap();
+        let names: Vec<&str> = conflict["detail"]["client_names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.as_str())
+            .collect();
+        assert!(names.contains(&"PC1"));
+        assert!(names.contains(&"PC2"));
+
+        let asset = asset_entity_value(&db, "a2").unwrap();
+        let asset_kinds: Vec<&str> = asset["linkage"]["anomalies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["kind"].as_str())
+            .collect();
+        assert!(asset_kinds.contains(&"serial_mismatch"));
     }
 }

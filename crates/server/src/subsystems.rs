@@ -62,7 +62,10 @@ fn load_counts(db: &Connection, asset_configured: bool) -> Result<OverviewCounts
     )?;
     let linked_devices = scalar(
         db,
-        "SELECT count(DISTINCT client_id) FROM device_asset_links WHERE scope='host' AND state IN ('suggested','confirmed')",
+        "SELECT count(DISTINCT l.client_id)
+         FROM device_asset_links l
+         JOIN clients c ON c.client_id=l.client_id AND c.deleted_at IS NULL
+         WHERE l.scope='host' AND l.state IN ('suggested','confirmed')",
     )?;
     Ok(OverviewCounts {
         devices,

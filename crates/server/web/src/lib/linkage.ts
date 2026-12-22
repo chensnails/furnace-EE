@@ -41,7 +41,8 @@ export function linkAnomalyText(anomaly: any): string {
     return `设备 ${detail.device_name || detail.client_id || '—'} 最近上报 ${humanTime(detail.last_seen)}`;
   }
   if (anomaly?.kind === 'ip_conflict') {
-    return `设备：${(detail.clients || []).join('、') || '—'}`;
+    const names = Array.isArray(detail.client_names) && detail.client_names.length ? detail.client_names : detail.clients || [];
+    return `设备：${names.join('、') || '—'}`;
   }
   return '';
 }
