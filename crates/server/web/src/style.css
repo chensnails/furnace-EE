@@ -376,3 +376,26 @@ html[data-theme=light] .main-nav .ant-menu-item-selected { color: #0958d9 !impor
 /* 选中菜单项使用高对比文字，避免主色在选中底色上不足 4.5:1。 */
 html[data-theme=dark] .main-nav .ant-menu-item-selected { color: #fff !important; background: #303030 !important; }
 html[data-theme=light] .main-nav .ant-menu-item-selected { color: #0958d9 !important; }
+
+/* IP 管理（IPAM） */
+.ipam-tabs > .ant-tabs-nav { margin-bottom: 8px; }
+.ipam-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.ipam-toolbar > .ant-input-affix-wrapper { width: min(340px, 100%); }
+.ipam-toolbar > .ant-select { min-width: 150px; }
+.ipam-usage { display: flex; min-width: 110px; align-items: center; gap: 8px; }
+.ipam-usage .ant-progress { flex: 1; min-width: 0; margin: 0; }
+.ipam-usage > span { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ipam-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.ipam-span-2 { grid-column: 1 / -1; }
+.ipam-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ipam-inline-field { margin: 0; min-width: 0; }
+.ipam-subnet-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.ipam-subnet-result { display: grid; max-height: 260px; margin-top: 8px; padding: 8px; border: 1px solid var(--ant-color-border-secondary); border-radius: 6px; background: var(--ant-color-fill-tertiary); grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px; overflow: auto; }
+.ipam-subnet-result code { font-size: 12px; white-space: nowrap; }
+.ipam-sample-list { max-height: 130px; margin: 0; padding-left: 18px; overflow: auto; }
+.ipam-task-summary { margin-bottom: 8px; }
+.ipam-device-link { height: auto !important; max-width: 100%; padding: 0 !important; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  .ipam-form-grid { grid-template-columns: 1fr; }
+  .ipam-toolbar > .ant-input-affix-wrapper, .ipam-toolbar > .ant-select { width: 100%; }
+}

@@ -1,8 +1,8 @@
 // 轻量 hash 路由：URL 可直达页面、设备与详情标签，未知路由交给调用方兜底。
 // 格式：#/devices、#/devices/<clientId>?tab=hardware、#/alerts、#/operations、#/agents、#/identity
-export type PageKey = 'devices' | 'alerts' | 'operations' | 'agents' | 'identity' | 'api' | 'assets';
+export type PageKey = 'devices' | 'alerts' | 'operations' | 'agents' | 'identity' | 'api' | 'assets' | 'ipam';
 
-export const PAGE_KEYS: PageKey[] = ['devices', 'alerts', 'operations', 'agents', 'identity', 'api', 'assets'];
+export const PAGE_KEYS: PageKey[] = ['devices', 'alerts', 'operations', 'agents', 'identity', 'api', 'assets', 'ipam'];
 
 const PAGE_ALIASES: Record<string, PageKey> = {
   devices: 'devices',
@@ -13,6 +13,7 @@ const PAGE_ALIASES: Record<string, PageKey> = {
   identity: 'identity',
   api: 'api',
   assets: 'assets',
+  ipam: 'ipam',
 };
 
 export interface AppRoute {

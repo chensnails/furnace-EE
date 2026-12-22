@@ -1,6 +1,7 @@
 use crate::config::{admin_hash_for, sha256};
 use crate::db::{self, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
 use crate::error::{ApiError, error_body};
+use crate::ipam;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
@@ -57,7 +58,7 @@ impl AppState {
         }
     }
 
-    async fn with_database<T>(
+    pub(crate) async fn with_database<T>(
         &self,
         operation: impl FnOnce(&mut Connection) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError>
@@ -271,7 +272,7 @@ struct StoredProbeKey {
     hash: Vec<u8>,
     encrypted: Option<Vec<u8>>,
 }
-struct JsonPath<T>(pub T);
+pub(crate) struct JsonPath<T>(pub T);
 
 impl<T, S> FromRequestParts<S> for JsonPath<T>
 where
@@ -291,7 +292,7 @@ where
     }
 }
 
-struct JsonQuery<T>(pub T);
+pub(crate) struct JsonQuery<T>(pub T);
 
 impl<T, S> FromRequestParts<S> for JsonQuery<T>
 where
@@ -509,6 +510,43 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/source-status", get(asset_links::source_status))
         .route("/assets/source-sync", post(asset_links::source_sync))
         .route("/update/install", post(crate::update::install))
+        .route("/ipam/dashboard", get(ipam::dashboard))
+        .route(
+            "/ipam/networks",
+            get(ipam::list_networks).post(ipam::create_network),
+        )
+        .route("/ipam/networks/overlaps", get(ipam::network_overlaps))
+        .route(
+            "/ipam/networks/{id}",
+            put(ipam::update_network).delete(ipam::delete_network),
+        )
+        .route("/ipam/networks/{id}/scan", post(ipam::scan_sync))
+        .route("/ipam/networks/{id}/scan/async", post(ipam::scan_async))
+        .route(
+            "/ipam/addresses",
+            get(ipam::list_addresses).post(ipam::create_address),
+        )
+        .route("/ipam/addresses/bulk", post(ipam::bulk_update))
+        .route(
+            "/ipam/addresses/import",
+            post(ipam::import_addresses).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route("/ipam/addresses/export.csv", get(ipam::export_addresses))
+        .route("/ipam/addresses/conflicts", get(ipam::address_conflicts))
+        .route("/ipam/addresses/{id}", put(ipam::update_address))
+        .route("/ipam/tools/subnet", post(ipam::subnet_calculate))
+        .route("/ipam/scan/tasks", get(ipam::list_scan_tasks))
+        .route("/ipam/scan/tasks/{id}", get(ipam::get_scan_task))
+        .route(
+            "/ipam/scan/schedules",
+            get(ipam::list_schedules).post(ipam::save_schedule),
+        )
+        .route("/ipam/scan/schedules/{id}", delete(ipam::delete_schedule))
+        .route(
+            "/ipam/thresholds",
+            get(ipam::list_thresholds).post(ipam::save_threshold),
+        )
+        .route("/ipam/alerts/capacity", get(ipam::capacity_alerts))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         // 管理端接口只接收很小的 JSON（备注、更新触发），限制请求体
@@ -1538,7 +1576,7 @@ async fn operations_summary(State(state): State<AppState>) -> Result<Json<Value>
     Ok(Json(summary))
 }
 
-fn audit(
+pub(crate) fn audit(
     db: &rusqlite::Connection,
     action: &str,
     subject: &str,

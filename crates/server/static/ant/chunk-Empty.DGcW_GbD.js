@@ -1,1 +1,0 @@
-import{j as s}from"./chunk-vendor-react.CBC2YTCu.js";import{Z as r}from"./chunk-vendor-antd.BYxsl9Oe.js";function a({title:t,description:m,...e}){return s.jsx(r,{image:r.PRESENTED_IMAGE_SIMPLE,description:s.jsxs("span",{className:"empty-copy",children:[s.jsx("b",{children:t}),m&&s.jsx("small",{children:m})]}),...e})}export{a as E};

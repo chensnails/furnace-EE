@@ -4,6 +4,7 @@ import {
   BellOutlined as IconBell, CloudOutlined as IconCloud, DeploymentUnitOutlined as IconCommand,
   DesktopOutlined as IconDesktop, IdcardOutlined as IconIdentity, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, MoreOutlined as IconMore,
   RadarChartOutlined as IconActivity, ReloadOutlined as IconRefresh, ApiOutlined as IconApi, DatabaseOutlined as IconAssets,
+  ClusterOutlined as IconNetwork,
 } from '@ant-design/icons';
 import AppErrorBoundary from './AppErrorBoundary';
 import { ErrorState, PageSkeleton } from '../components/StateViews';
@@ -30,6 +31,7 @@ const AgentsPage = lazy(() => import('../pages/AgentsPage'));
 const IdentityPage = lazy(() => import('../pages/IdentityPage'));
 const ApiPage = lazy(() => import('../pages/ApiPage'));
 const AssetsPage = lazy(() => import('../pages/AssetsPage'));
+const IpamPage = lazy(() => import('../pages/IpamPage'));
 const DeviceDetail = lazy(() => import('../pages/DeviceDetail'));
 
 // 把 antd App 上下文里的 message 实例注入 Toast 模块，确保提示跟随当前主题。
@@ -40,6 +42,7 @@ function ToastBridge() {
       success: (content) => { void message.success(content); },
       error: (content) => { void message.error(content); },
       warning: (content) => { void message.warning(content); },
+      info: (content) => { void message.info(content); },
     });
   }, [message]);
   return null;
@@ -181,9 +184,10 @@ export default function App() {
     { key: 'agents', label: '节点', icon: <IconCloud /> },
     { key: 'identity', label: '身份', icon: <IconIdentity /> },
     { key: 'assets', label: '资产', icon: <IconAssets /> },
+    { key: 'ipam', label: 'IP 管理', icon: <IconNetwork /> },
     { key: 'api', label: '接口', icon: <IconApi /> },
   ];
-  const pageLabels = { devices: '设备', alerts: '告警', operations: '运维', agents: '节点', identity: '身份', assets: '资产', api: '接口' };
+  const pageLabels = { devices: '设备', alerts: '告警', operations: '运维', agents: '节点', identity: '身份', assets: '资产', ipam: 'IP 管理', api: '接口' };
   const navItems = menu.map((item: any) => ({ ...item, title: pageLabels[item.key] }));
   const mobileMenu: any = {
     items: [
@@ -230,11 +234,11 @@ export default function App() {
       return next;
     });
   }
-  function navigateFromMenu(key: string) {
+  async function navigateFromMenu(key: string) {
     navigate(key as any);
     setMobileMenuOpen(false);
   }
-  const navigationMenu = <Menu className="main-nav" mode="inline" selectedKeys={[active]} items={navItems} onClick={({ key }) => navigateFromMenu(key)} />;
+  const navigationMenu = <Menu className="main-nav" mode="inline" selectedKeys={[active]} items={navItems} onClick={({ key }) => void navigateFromMenu(key)} />;
   const brand = (mobile = false) => <div className={`brand${mobile ? ' brand-mobile' : ''}`}>
     <Tooltip title="Furnace 桌面运维中心" placement="right"><div className="brand-icon" aria-label="Furnace" role="img"><IconActivity /></div></Tooltip>
     <div className="brand-copy"><b>Furnace</b><span>桌面运维中心</span></div>
@@ -305,6 +309,7 @@ export default function App() {
                 {active === 'agents' && <AgentsPage api={api} />}
                 {active === 'identity' && <IdentityPage api={api} devices={devices} refresh={refresh} />}
                 {active === 'assets' && <AssetsPage api={api} devices={devices} onOpenDevice={openDevice} />}
+                {active === 'ipam' && <IpamPage api={api} devices={devices} onOpenDevice={openDevice} />}
                 {active === 'api' && <ApiPage api={api} />}
               </Suspense>
             </AppErrorBoundary>

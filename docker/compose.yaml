@@ -8,6 +8,10 @@ services:
     image: furnace-server:local
     container_name: furnace-server
     restart: unless-stopped
+    # IPAM 探测使用 arping 读取 MAC、ip neigh 读取邻居表，需要二层原始套接字权限。
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
     ports:
       - "${FURNACE_BIND:-0.0.0.0}:${FURNACE_PORT:-8787}:8787"
     environment:

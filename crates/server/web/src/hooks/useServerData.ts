@@ -12,6 +12,7 @@ export const DATA_NEEDS: Record<string, string[]> = {
   agents: [],
   identity: ['clients'],
   assets: ['clients'],
+  ipam: ['clients'],
 };
 
 type Device = Record<string, any>;
