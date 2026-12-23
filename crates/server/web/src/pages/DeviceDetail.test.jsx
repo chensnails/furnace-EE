@@ -31,7 +31,7 @@ describe('详情请求失败', () => {
 describe('资产与地址联动视图', () => {
   const current = { client_id: 'c1', hostname: '测试设备', last_seen: new Date().toISOString() };
   const details = { snapshots: [] };
-  const renderTab = (tab, api) => render(<DeviceDetail api={api} current={current} details={details} tab={tab} onTabChange={() => {}} onBack={() => {}} onDeleted={() => {}} onRefresh={() => {}} />);
+  const renderTab = (tab, api, onRefresh = () => {}) => render(<DeviceDetail api={api} current={current} details={details} tab={tab} onTabChange={() => {}} onBack={() => {}} onDeleted={() => {}} onRefresh={onRefresh} />);
 
   it('展示主机资产、当前 IP 与联动异常', async () => {
     const now = new Date().toISOString();
@@ -81,7 +81,8 @@ describe('资产与地址联动视图', () => {
         components: [], candidate_assets: [], current_ips: [], history_ips: [], anomalies: [],
       });
     });
-    renderTab('linkage', api);
+    const onRefresh = vi.fn();
+    renderTab('linkage', api, onRefresh);
     fireEvent.click(await screen.findByRole('button', { name: /手\s*动\s*关\s*联\s*资\s*产/ }));
     expect(await screen.findByText('备用笔记本')).toBeInTheDocument();
     expect(api.mock.calls.some(([path]) => path.startsWith('/api/admin/it-assets/assets?q='))).toBe(true);
@@ -92,6 +93,7 @@ describe('资产与地址联动视图', () => {
         method: 'POST',
         json: { client_id: 'c1', epandian_id: 'a9', scope: 'host' },
       });
+      expect(onRefresh).toHaveBeenCalled();
     });
   });
 

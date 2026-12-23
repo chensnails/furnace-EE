@@ -13,7 +13,7 @@ function stateTag(state?: string) {
 }
 
 /** 设备详情的“资产与地址”视图：主机资产、部件数量、候选资产、当前/历史 IP 与联动异常。 */
-export default function LinkageView({ api, clientId }: { api: any; clientId: string }) {
+export default function LinkageView({ api, clientId, onRefresh }: { api: any; clientId: string; onRefresh?: () => any }) {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -47,11 +47,12 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
     return () => controller.abort();
   }, [load]);
 
-  async function run(key: string, task: () => Promise<any>, message: string) {
+  async function run(key: string, task: () => Promise<any>, message: string, onSuccess?: () => any) {
     setBusy(key);
     try {
       await task();
       Toast.success({ content: message });
+      await onSuccess?.();
       await load();
     } catch (reason) {
       Toast.error({ content: errorText(reason) });
@@ -64,14 +65,14 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
     return run(`confirm:${epandianId}`, () => api('/api/admin/linkage/device-asset', {
       method: 'POST',
       json: { client_id: clientId, epandian_id: epandianId, scope: 'host' },
-    }), '已确认主机资产关联');
+    }), '已确认主机资产关联', onRefresh);
   }
 
   function releaseHost(epandianId: string) {
     return run(`release:${epandianId}`, () => api('/api/admin/linkage/device-asset', {
       method: 'DELETE',
       json: { client_id: clientId, epandian_id: epandianId, scope: 'host' },
-    }), '已解除资产关联');
+    }), '已解除资产关联', onRefresh);
   }
 
   function reconcile() {
@@ -121,6 +122,7 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
       });
       Toast.success({ content: '已手动关联主机资产' });
       setManualOpen(false);
+      await onRefresh?.();
       await load();
     } catch (reason) {
       Toast.error({ content: errorText(reason) });

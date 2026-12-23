@@ -222,7 +222,7 @@ export default function DeviceDetail({ api, onRefresh, onDeleted, onBack, curren
       ) : (
         <>
           {tab === 'overview' && <OverviewView current={current} snapshots={snapshots} agnetStatus={agnetStatus} onOpenAssets={onOpenAssets} />}
-          {tab === 'linkage' && <LinkageView api={api} clientId={current.client_id} />}
+          {tab === 'linkage' && <LinkageView api={api} clientId={current.client_id} onRefresh={onRefresh} />}
           {tab === 'hardware' && <HardwareView hardware={payload?.hardware} />}
           {tab === 'serials' && <><Alert type="info" showIcon title="部件资产关联" description="已确认关联来自资产同步，历史设备级记录仅供参考。" action={<Button onClick={() => onOpenAssets?.(current.client_id)}>核对资产</Button>} /><SerialTable serials={payload?.serials} assetCode={current.asset_code} matchedSerial={current.asset_matched_serial} componentLinks={assetParts} /></>}
           {tab === 'parts' && (
