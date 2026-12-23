@@ -1,4 +1,5 @@
-//! 已安装程序与 Windows 更新。程序只读 Uninstall 注册表,不调用 Win32_Product。
+//! 已安装程序与 Windows 更新。注册表程序只读 Uninstall 注册表,不调用 Win32_Product；
+//! 应用商店包（AppX/MSIX）经 PowerShell 读取并标记为独立来源 `appx`。
 
 use super::{SectionResult, util};
 use crate::{InstalledProgram, WindowsHotfix, parse};
@@ -84,6 +85,7 @@ fn read_registry(
                 .and_then(|value| parse::clean_opt(Some(value))),
             installed_on: util::reg_string_at(root, &path, "InstallDate")
                 .and_then(|date| compact_date(&date)),
+            source: None,
         };
         let Some(name) = program.name.clone() else {
             continue;
@@ -105,6 +107,116 @@ fn read_registry(
             programs.push(program);
         }
     }
+}
+
+/// 采集应用商店包（AppX/MSIX）。与注册表卸载项分开采集、单独记录错误，并标记
+/// `source="appx"`，避免与 Win32 注册表软件混为一谈；框架包、资源包、系统签名包与
+/// 系统组件不进入清单，减少无关噪音。PowerShell 在本机约 0.4 秒完成。
+pub fn collect_appx_programs() -> SectionResult<Vec<InstalledProgram>> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const SCRIPT: &str = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+        Get-AppxPackage -AllUsers -ErrorAction Stop | \
+        Where-Object { -not $_.IsFramework -and $_.SignatureKind -ne 'System' } | \
+        Select-Object Name,Version,Publisher | ConvertTo-Json -Compress";
+    let output = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("无法启动 PowerShell：{error}"))?;
+    if !output.status.success() {
+        let detail: String = String::from_utf8_lossy(&output.stderr)
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        return Err(if detail.is_empty() {
+            "商店应用清单读取失败".into()
+        } else {
+            format!("商店应用清单读取失败：{detail}")
+        });
+    }
+    parse_appx_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 解析 `Get-AppxPackage` 的 JSON 输出。兼容数组、单个对象、空输出与 UTF-8 BOM。
+fn parse_appx_output(raw: &str) -> SectionResult<Vec<InstalledProgram>> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return Ok(Vec::new());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|error| format!("商店应用清单格式无效：{error}"))?;
+    let rows = match value {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(_) => vec![value],
+        _ => return Ok(Vec::new()),
+    };
+    let mut seen = HashSet::new();
+    let mut programs = Vec::new();
+    for row in rows {
+        let Some(name) = row
+            .get("Name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let version = row
+            .get("Version")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| parse::clean_opt(Some(value.to_string())));
+        let publisher = row
+            .get("Publisher")
+            .and_then(serde_json::Value::as_str)
+            .and_then(simplify_publisher);
+        let identity = (
+            name.to_ascii_lowercase(),
+            version.clone().unwrap_or_default().to_ascii_lowercase(),
+        );
+        if !seen.insert(identity) {
+            continue;
+        }
+        programs.push(InstalledProgram {
+            name: Some(name.to_string()),
+            version,
+            publisher,
+            installed_on: None,
+            source: Some("appx".into()),
+        });
+    }
+    programs.sort_by(|a, b| {
+        a.name
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .cmp(&b.name.as_deref().unwrap_or_default().to_ascii_lowercase())
+    });
+    Ok(programs)
+}
+
+/// AppX 发布者证书主题较长（如 `CN=Microsoft Corporation, O=..., C=US`），
+/// 只保留可读的 `CN` 段，避免表格被证书链占满。
+fn simplify_publisher(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("CN=") {
+        let name = rest.split(',').next().unwrap_or(rest).trim();
+        if !name.is_empty() {
+            return Some(name.to_string());
+        }
+    }
+    Some(trimmed.to_string())
 }
 
 fn compact_date(raw: &str) -> Option<String> {
@@ -289,5 +401,47 @@ mod tests {
         let sids = user_profile_sids();
         assert!(!sids.is_empty(), "至少应枚举到一个已加载用户 SID");
         assert!(sids.iter().all(|sid| is_user_profile_sid(sid)));
+    }
+
+    #[test]
+    fn 商店应用解析并标记独立来源() {
+        let raw = r#"[
+            {"Name":"Example.App","Version":"1.2.3.0","Publisher":"CN=Example Corp, O=Example Corp, C=US"},
+            {"Name":"Other.App","Version":"2.0.0.0","Publisher":"CN=Other Publisher, C=US"},
+            {"Name":"Example.App","Version":"1.2.3.0","Publisher":"CN=Example Corp, O=Example Corp, C=US"}
+        ]"#;
+        let parsed = parse_appx_output(raw).unwrap();
+        assert_eq!(parsed.len(), 2, "同名同版本应去重");
+        assert_eq!(parsed[0].name.as_deref(), Some("Example.App"));
+        assert_eq!(parsed[0].publisher.as_deref(), Some("Example Corp"));
+        assert_eq!(parsed[0].version.as_deref(), Some("1.2.3.0"));
+        assert_eq!(parsed[0].source.as_deref(), Some("appx"));
+        assert_eq!(parsed[1].publisher.as_deref(), Some("Other Publisher"));
+    }
+
+    #[test]
+    fn 商店应用兼容单对象空值与缺失发布者() {
+        assert!(parse_appx_output("").unwrap().is_empty());
+        assert!(parse_appx_output("null").unwrap().is_empty());
+        let single =
+            parse_appx_output(r#"{"Name":"Only.One","Version":"1.0.0.0","Publisher":""}"#).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].publisher, None);
+    }
+
+    /// 实机校验：本机至少应采集到一项商店应用。CI/受限环境无法读取时跳过，不让发布门禁误报。
+    #[test]
+    fn 本机可采集商店应用() {
+        let Ok(collected) = collect_appx_programs() else {
+            eprintln!("跳过商店应用实机采集（当前环境不可用或权限不足）");
+            return;
+        };
+        assert!(
+            collected
+                .iter()
+                .all(|item| item.source.as_deref() == Some("appx")),
+            "商店应用必须标记 appx 来源"
+        );
+        assert!(!collected.is_empty(), "本机应至少采集到一项商店应用");
     }
 }

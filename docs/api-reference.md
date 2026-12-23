@@ -169,10 +169,11 @@ Authorization: Bearer furnace_<令牌>
 | `version` | 字符串或 `null` | 软件版本 |
 | `publisher` | 字符串或 `null` | 发布者/厂商 |
 | `installed_on` | 字符串或 `null` | 安装日期，采集到时为 `YYYY-MM-DD` |
+| `source` | 字符串，可省略 | 程序来源：省略或 `registry` 表示注册表卸载项，`appx` 表示应用商店包（AppX/MSIX，无 `installed_on`） |
 
-agnet 从 Windows 注册表的卸载信息采集清单，不会为了读取清单触发 MSI 自修复。空数组可能表示设备未安装可列出的程序，也可能是采集失败或旧快照没有该字段；请同时检查 `hardware.collection_status` 和 `hardware.errors`，不要仅凭空数组判断“未安装”。
+agnet 从 Windows 注册表的卸载信息采集清单，不会为了读取清单触发 MSI 自修复；2.2.4 起还会单独枚举应用商店包并标记 `source="appx"`，其 `name` 为包名（如 `Microsoft.MSPaint`）、`publisher` 为发布者 `CN` 段。空数组可能表示设备未安装可列出的程序，也可能是采集失败或旧快照没有该字段；请同时检查 `hardware.collection_status` 和 `hardware.errors`，不要仅凭空数组判断“未安装”。
 
-如只需要按软件汇总的服务器视图，可调用兼容接口 `GET /api/software`；如需核验规则，请使用管理接口 `GET /api/admin/software-baselines/results`。两者不是设备完整快照的替代品。
+如只需要按软件汇总的服务器视图，可调用兼容接口 `GET /api/software`（聚合项含 `source`）；如需核验规则，请使用管理接口 `GET /api/admin/software-baselines/results`（软件基线只匹配注册表来源，忽略 `source="appx"`）。两者不是设备完整快照的替代品。
 
 `changes[]` 是服务端比较的部件序列号变化记录，字段为 `path`、`kind`、`before`、`after`。快照清单也包含 `change_count` 和 `duplicate`。
 
@@ -236,7 +237,7 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET | `/operations/summary` | 运维汇总 |
-| GET | `/collection-quality` | 探针采集质量与版本分布 |
+| GET | `/collection-quality` | 探针采集质量与版本分布；每台设备含 `policy_checked_at`、`update_checked_at`、`update_error`（2.2.4 起 agnet 上报的上次更新检查结果），版本汇总含 `update_errors` |
 | GET | `/identity/candidates` | 疑似重复设备 |
 | GET/POST | `/identity/distinct` | 查看/记录“不同设备”判定；POST `{left_id,right_id}` |
 | DELETE | `/identity/distinct/{id}` | 撤销判定 |
@@ -300,7 +301,8 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 - **人工确认/解除设备-资产**：`POST /api/admin/linkage/device-asset`，请求 `{client_id, epandian_id, scope?, part_kind?, serial?}`；`scope` 为 `host`（默认 `part_kind=computer`）或 `component`。主机确认会同步写入 `asset_code_override` 与 `user_name_override`，并解除同设备其他主机关联；若该资产已被其他设备人工确认关联则返回 409 并提示原设备名称，需先解除原关联。`DELETE` 使用相同字段。设备详情「资产与地址」提供「手动关联资产」弹窗，调用 `/api/admin/it-assets/assets?q=…` 检索台账（支持 `epandian_id`）后提交此接口。
 - **人工绑定/解除地址**：`POST /api/admin/linkage/device-address`，请求 `{client_id, address, network_id?, mac?}`；若该地址已活跃绑定到其他设备返回 409。`DELETE` 请求 `{client_id, address}`。
 - **现有接口追加字段**：`/api/admin/it-assets/assets` 每行追加 `linkage`（单个关联设备摘要：`client_id, device_name, online, state, source, confidence, ip`）；`/api/admin/it-assets/assets/{id}` 追加 `linkage: {devices, anomalies}`；`/api/admin/ipam/addresses` 每行追加 `link: {client_id, device_name, online, mac, adapter, virtual, source, confidence, state, first_seen, last_seen, asset_epandian_id, asset_code, asset_name, asset_user}`；设备 360 视图的 `current_ips`/`history_ips` 同样包含 `adapter` 与 `virtual`。
-- **匹配与异常规则**：仅当设备硬件序列号（规范化后至少 8 位，过滤占位值）在设备间唯一且精确命中在用资产时生成 `suggested` 关联；人工确认优先且对账不会覆盖；资产缺失时关联变为 `stale`，恢复后回到 `suggested`/`confirmed`。异常类型包括 `asset_missing_online`、`serial_mismatch`、`asset_user_mismatch`、`ip_conflict`，未再检出时自动置为 `resolved`；`ignored` 保持忽略直到调用 `reopen`。
+- **匹配与异常规则**：仅当设备硬件序列号（规范化后至少 8 位，过滤占位值）在设备间唯一且精确命中在用资产时生成 `suggested` 关联；人工确认优先且对账不会覆盖；资产缺失时关联变为 `stale`，恢复后回到 `suggested`/`confirmed`。异常类型包括 `asset_missing_online`、`serial_mismatch`、`asset_user_mismatch`、`ip_conflict`、`shared_mac`，未再检出时自动置为 `resolved`；`ignored` 保持忽略直到调用 `reopen`。`shared_mac` 的 `subject_type=mac`、`subject_id` 为归一化 MAC，`detail` 含 `clients`/`client_names`/`addresses`/`window_hours`（2 小时），提示多台设备在短时间窗口内观测到同一物理网卡，需核对是否为克隆镜像或快速换插。
+- **同一 MAC 换机接管**：对账时按 `mac` 归并活跃且非虚拟的绑定，同一 MAC 仅保留最近观测设备为 `active`，其余设备上的旧绑定置为 `stale`，不再参与 `ip_conflict` 判定；外接 USB/Type-C 网卡先后插入不同设备并获得同一地址时不会持续误报 IP 冲突。
 - **虚拟网卡与冲突判定**：遥测按 `payload.network[].name` 与 MAC 识别虚拟/隧道网卡（Hyper-V/WSL 的 `vEthernet`/`vSwitch`、`VMware`/`VMnet`、`VirtualBox`/`Host-Only`、VPN/隧道关键字，以及 `0A:00:27`、`08:00:27`、`00:50:56`、`00:0C:29`、`00:05:69`、`00:1C:14`、`00:15:5D`、`00:16:3E`、`52:54:00`、`02:42:*`、`00:FF:*` 等 MAC 前缀），写入 `device_ip_bindings.virtual=1` 并保留 `adapter`。虚拟网卡绑定不参与 `ip_conflict` 检测；外接 USB 网卡等真实网卡仍正常判定。绑定过期（7 天未观测）仅对非人工绑定生效。
 - **软删除与身份合并**：对账会释放 `clients.deleted_at` 非空设备（含历史软删除/合并源）的活跃关联与绑定。快照上传（`/upload`）与遥测上报解析到已停用设备时返回 `410`。人工合并设备时，人工确认的资产关联与手工地址绑定迁移至目标设备并记录 `merged_from`；撤销合并时迁回并清除标记；自动关联与观测绑定按合并/撤销后的快照与遥测重建。`POST/DELETE /api/admin/linkage/anomalies/{id}/*` 与合并/删除操作均写入审计日志。
 - **兼容投影**：旧 `/api/admin/assets/components/confirm` 与 `/unlink` 会同步写入/解除新关联表，旧接口行为不变。

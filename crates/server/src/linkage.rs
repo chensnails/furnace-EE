@@ -25,6 +25,8 @@ use std::net::IpAddr;
 
 /// 地址绑定超过该天数未再观测即标记为 stale（保留历史）。
 pub const IP_BINDING_TTL_DAYS: i64 = 7;
+/// 同一物理 MAC 在多少小时内同时出现在多台设备上时提示 shared_mac（克隆/换插核对）。
+const MAC_CONFLICT_WINDOW_HOURS: f64 = 2.0;
 /// 视为“设备近期在线”的窗口，用于“资产缺失但设备在线”异常。
 const RECENT_ONLINE_DAYS: i64 = 1;
 
@@ -1084,6 +1086,81 @@ pub fn reconcile(db: &Connection) -> Result<Value, ApiError> {
 
     // 5. 联动异常检测。
     let mut detected: HashSet<(String, String, String)> = HashSet::new();
+
+    // 4.1 同一物理 MAC 的跨设备接管：外接网卡（USB/Type-C）换插到另一台机器后，
+    // DHCP 常把同一地址继续分给这块网卡。一个 MAC 同一时刻只属于最近观测它的设备：
+    // 旧持有者的绑定置为 stale，不再参与 5.1 的 IP 冲突；若多台设备在短时间内都
+    // 观测到该 MAC（疑似克隆镜像或快速换插），额外记录 shared_mac 供人工核对。
+    let mac_rows: Vec<(String, String, String, f64, Option<String>)> = db
+        .prepare(
+            "SELECT mac, client_id, MAX(last_seen), MAX(julianday(last_seen)),
+                    (SELECT GROUP_CONCAT(DISTINCT b2.address) FROM device_ip_bindings b2
+                     WHERE b2.mac=device_ip_bindings.mac AND b2.client_id=device_ip_bindings.client_id
+                       AND b2.state='active' AND b2.virtual=0)
+             FROM device_ip_bindings
+             WHERE state='active' AND virtual=0 AND mac<>''
+             GROUP BY mac, client_id
+             ORDER BY mac, MAX(julianday(last_seen)) DESC, client_id",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut mac_groups: Vec<(&str, Vec<&(String, String, String, f64, Option<String>)>)> =
+        Vec::new();
+    for row in &mac_rows {
+        match mac_groups.last_mut() {
+            Some((mac, rows)) if *mac == row.0.as_str() => rows.push(row),
+            _ => mac_groups.push((row.0.as_str(), vec![row])),
+        }
+    }
+    let mac_window_days = MAC_CONFLICT_WINDOW_HOURS / 24.0;
+    for (mac, group) in mac_groups {
+        if group.len() < 2 {
+            continue;
+        }
+        let newest = group[0].3;
+        let mut overlapping: Vec<&(String, String, String, f64, Option<String>)> = Vec::new();
+        for row in &group {
+            if newest - row.3 <= mac_window_days {
+                overlapping.push(row);
+            } else {
+                db.execute(
+                    "UPDATE device_ip_bindings SET state='stale'
+                     WHERE mac=?1 AND client_id=?2 AND state='active' AND virtual=0",
+                    params![mac, row.1],
+                )?;
+            }
+        }
+        if overlapping.len() >= 2 {
+            let clients: Vec<&str> = overlapping.iter().map(|row| row.1.as_str()).collect();
+            let addresses: Vec<String> =
+                overlapping.iter().filter_map(|row| row.4.clone()).collect();
+            let detail = json!({
+                "mac": mac,
+                "clients": clients,
+                "addresses": addresses,
+                "newest_seen": group[0].2,
+                "window_hours": MAC_CONFLICT_WINDOW_HOURS,
+            });
+            upsert_anomaly(
+                db,
+                &mut detected,
+                "shared_mac",
+                "warning",
+                "mac",
+                mac,
+                &detail,
+                &now,
+            )?;
+        }
+    }
 
     // 5.1 IP 冲突：活跃绑定中同一地址被多台设备观测（排除虚拟/隧道网卡）。
     let binding_rows: Vec<(String, String)> = db
@@ -3037,7 +3114,7 @@ fn anomaly_subject_name(
 }
 
 fn enrich_anomaly_detail(db: &Connection, kind: &str, detail: &mut Value) -> Result<(), ApiError> {
-    if kind == "ip_conflict"
+    if matches!(kind, "ip_conflict" | "shared_mac")
         && let Some(clients) = detail.get("clients").and_then(Value::as_array)
     {
         let mut names = Vec::new();
@@ -3496,6 +3573,100 @@ mod tests {
         let device = device_entity_value(&db, "c1").unwrap();
         assert_eq!(device["current_ips"].as_array().unwrap().len(), 0);
         assert_eq!(device["history_ips"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn 同一物理网卡换机后旧绑定失效且短时重叠才提示共享_mac() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        let older =
+            (Utc::now() - chrono::Duration::hours(8)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let newer =
+            (Utc::now() - chrono::Duration::hours(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "c2", "PC2", &now);
+        // 同一块外接网卡先后插到两台机器，DHCP 给出同一个地址；观测时段不重叠。
+        record_address_observation(
+            &db,
+            "c1",
+            &["10.0.0.9".to_string()],
+            &["6C:1F:F7:64:EA:EE".to_string()],
+            &older,
+        )
+        .unwrap();
+        record_address_observation(
+            &db,
+            "c2",
+            &["10.0.0.9".to_string()],
+            &["6C:1F:F7:64:EA:EE".to_string()],
+            &newer,
+        )
+        .unwrap();
+        reconcile(&db).unwrap();
+        let states: Vec<(String, String)> = db
+            .prepare("SELECT client_id, state FROM device_ip_bindings WHERE address='10.0.0.9' ORDER BY client_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            states,
+            vec![
+                ("c1".to_string(), "stale".to_string()),
+                ("c2".to_string(), "active".to_string())
+            ],
+            "旧持有者的绑定应失效，只保留最近观测设备"
+        );
+        let open_ip_conflict: i64 = db
+            .query_row(
+                "SELECT count(*) FROM linkage_anomalies WHERE kind='ip_conflict' AND status='open'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(open_ip_conflict, 0, "换插网卡不应持续报 IP 冲突");
+        let shared: i64 = db
+            .query_row(
+                "SELECT count(*) FROM linkage_anomalies WHERE kind='shared_mac'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shared, 0, "观测时段不重叠时只静默接管，不提示共享 MAC");
+
+        // 第三台设备短时间内也观测到同一 MAC：提示 shared_mac 供核对克隆/换插。
+        let close =
+            (Utc::now() - chrono::Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        insert_client(&db, "c3", "PC3", &now);
+        record_address_observation(
+            &db,
+            "c3",
+            &["10.0.0.10".to_string()],
+            &["6C:1F:F7:64:EA:EE".to_string()],
+            &close,
+        )
+        .unwrap();
+        reconcile(&db).unwrap();
+        let shared: i64 = db
+            .query_row(
+                "SELECT count(*) FROM linkage_anomalies WHERE kind='shared_mac' AND status='open' AND subject_id='6c:1f:f7:64:ea:ee'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(shared, 1);
+        let detail = anomaly_list_value(&db, "open", 50).unwrap();
+        let anomaly = detail["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "shared_mac")
+            .expect("应返回 shared_mac 异常");
+        assert_eq!(
+            anomaly["detail"]["client_names"].as_array().unwrap().len(),
+            2
+        );
     }
 
     #[test]

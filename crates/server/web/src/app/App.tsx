@@ -91,7 +91,7 @@ export default function App() {
   }, []);
   const api = useMemo(() => createApiClient(credentials, handleUnauthorized), [credentials, handleUnauthorized]);
   const {
-    devices, setDevices, alerts, events, groups, tags, details,
+    devices, setDevices, alerts, events, groups, tags, details, setDetails,
     snapshotMatches, setSnapshotMatches, searchingSnapshots, setSearchingSnapshots,
     connection, lastError, refreshing, refreshAt, refresh, reset,
   } = useServerData({ api, active, credentials, selectedId });
@@ -358,7 +358,7 @@ export default function App() {
                     snapshotMatches={snapshotMatches} onOpenAssets={() => navigate('assets')} onOpenAlerts={() => navigate('alerts')}
                   />
                 )}
-                {active === 'devices' && selectedId && current && <DeviceDetail key={selectedId} api={api} onRefresh={refresh} onDeleted={closeDevice} current={current} details={details} tab={route.tab || 'overview'} onTabChange={changeDetailTab} onOpenAssets={(clientId: string) => navigate('assets', { params: { client_id: clientId } })} onBack={closeDevice} />}
+                {active === 'devices' && selectedId && current && <DeviceDetail key={selectedId} api={api} onRefresh={refresh} onReloadDetails={async () => { try { setDetails(await api(`/api/clients/${encodeURIComponent(selectedId)}`)); } catch { /* 保留当前详情，下次轮询或手动刷新会重试 */ } }} onDeleted={closeDevice} current={current} details={details} tab={route.tab || 'overview'} onTabChange={changeDetailTab} onOpenAssets={(clientId: string) => navigate('assets', { params: { client_id: clientId } })} onBack={closeDevice} />}
                 {active === 'devices' && selectedId && !current && (refreshAt ? <ErrorState title="未找到设备" message="该设备可能已删除，或当前账号无权查看。" onRetry={() => { void refresh(); }} /> : <PageSkeleton />)}
                 {active === 'alerts' && <MonitoringPage api={api} onRefresh={refresh} onOpenDevice={openDevice} alerts={alerts} events={events} />}
                 {active === 'operations' && <OperationsPage api={api} devices={devices} />}

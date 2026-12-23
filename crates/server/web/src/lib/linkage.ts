@@ -22,6 +22,7 @@ export const LINK_ANOMALY_LABEL: Record<string, string> = {
   serial_mismatch: '硬件序列号与资产序列号不一致',
   asset_user_mismatch: '资产使用人与设备登记使用人不一致',
   ip_conflict: '同一 IP 被多台设备同时观测',
+  shared_mac: '同一物理网卡被多台设备同时观测',
 };
 
 export const LINK_ANOMALY_STATUS_META: Record<string, { label: string; color: string }> = {
@@ -58,6 +59,10 @@ export function linkAnomalyText(anomaly: any): string {
   if (anomaly?.kind === 'ip_conflict') {
     const names = Array.isArray(detail.client_names) && detail.client_names.length ? detail.client_names : detail.clients || [];
     return `设备：${names.join('、') || '—'}`;
+  }
+  if (anomaly?.kind === 'shared_mac') {
+    const names = Array.isArray(detail.client_names) && detail.client_names.length ? detail.client_names : detail.clients || [];
+    return `物理地址 ${detail.mac || anomaly?.subject_id || '—'}，设备：${names.join('、') || '—'}${detail.window_hours ? `（${detail.window_hours} 小时内同时出现）` : ''}`;
   }
   return '';
 }

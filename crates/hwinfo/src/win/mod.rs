@@ -58,6 +58,7 @@ pub fn collect() -> HardwareInfo {
     let network = spawn(netapi::collect);
     let audio = spawn(devices::collect_audio);
     let installed_programs = spawn(software::collect_installed_programs);
+    let appx_programs = spawn(software::collect_appx_programs);
     let hotfixes = spawn(software::collect_hotfixes);
 
     info.cpu = take("处理器", cpu, deadline, &mut errors);
@@ -73,8 +74,13 @@ pub fn collect() -> HardwareInfo {
     info.computer = take("整机", computer, deadline, &mut errors).flatten();
     info.network = take("网卡", network, deadline, &mut errors).unwrap_or_default();
     info.audio = take("声卡", audio, deadline, &mut errors).unwrap_or_default();
-    info.installed_programs =
+    let registry_programs =
         take("已安装程序", installed_programs, deadline, &mut errors).unwrap_or_default();
+    let has_registry = !registry_programs.is_empty();
+    let appx_programs = take("商店应用", appx_programs, deadline, &mut errors).unwrap_or_default();
+    let has_appx = !appx_programs.is_empty();
+    info.installed_programs = registry_programs;
+    info.installed_programs.extend(appx_programs);
     info.hotfixes = take("系统更新", hotfixes, deadline, &mut errors).unwrap_or_default();
 
     info.collection_status = [
@@ -89,7 +95,8 @@ pub fn collect() -> HardwareInfo {
         ("整机", info.computer.is_some()),
         ("网卡", !info.network.is_empty()),
         ("声卡", !info.audio.is_empty()),
-        ("已安装程序", !info.installed_programs.is_empty()),
+        ("已安装程序", has_registry),
+        ("商店应用", has_appx),
         ("系统更新", !info.hotfixes.is_empty()),
     ]
     .into_iter()

@@ -269,7 +269,12 @@ pub fn to_text(info: &HardwareInfo) -> String {
     for p in &info.installed_programs {
         let _ = writeln!(
             o,
-            "  {}:版本 {} · 厂商 {} · 安装日期 {}",
+            "  {}{}:版本 {} · 厂商 {} · 安装日期 {}",
+            if p.source.as_deref() == Some("appx") {
+                "[商店应用] "
+            } else {
+                ""
+            },
             or_unknown(p.name.clone()),
             or_unknown(p.version.clone()),
             or_unknown(p.publisher.clone()),

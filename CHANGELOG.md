@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2026-12-24
+
+### 软件来源扩展、即时刷新、更新可观测性与存储治理（2.2.4）
+- **软件来源扩展（AppX 独立来源）**：采集端新增应用商店包（AppX/MSIX）枚举（`Get-AppxPackage -AllUsers`，排除框架包、资源包与系统签名包），为每项标记 `source="appx"`，与注册表卸载项（缺省 `source`）并存。`/api/admin/software` 聚合按来源分组并返回 `source`；软件基线匹配只使用注册表来源，AppX 不参与应有/受限判定，避免系统包噪音与基线误报。设备详情「软件」页将 AppX 折叠为独立「商店应用（AppX）」区块并提示来源口径。
+- **软件清单即时刷新**：探针设备详情「软件」页新增「立即刷新软件清单」按钮，复用既有 `collect` 批量任务（`POST /api/admin/tasks`，`kind=collect`），轮询目标状态直到 `done/failed` 后自动刷新快照详情；离线或旧版采集端超时提示任务已排队。新装/卸载软件不再需要等待最长 6 小时的上报周期。
+- **更新检查可观测性**：agnet 下一次策略请求携带上一次更新检查结果（`last_update_ok` / `last_update_error`），服务端写入 `probe_policy_checks` 并在 `GET /api/admin/collection-quality` 返回 `policy_checked_at`、`update_checked_at`、`update_error` 与各版本 `update_errors` 数量。「节点管理」的设备采集情况表新增「更新检查」列（正常/更新异常/仅策略检查/未上报），版本覆盖表新增「更新异常」列。
+- **同一物理网卡换机与共享 MAC 预警**：对账时按 MAC 归并活跃绑定，同一 MAC 仅保留最近观测设备为 `active`，旧持有者置 `stale`，修复外接 USB/Type-C 网卡换插导致旧绑定仍参与 IP 冲突而误报 `ip_conflict` 的问题；若多台设备在 2 小时内都观测到同一 MAC，新增 `shared_mac` 异常提示疑似克隆镜像或快速换插，异常列表补充 `client_names` 与前端文案。
+- **遥测/快照保留期与自动备份轮转**：服务端每日维护任务按保留期清理过期遥测（默认 90 天）与快照（默认 365 天），并每日生成一份 SQLite 一致性自动备份到 `<数据库目录>/backups`（`furnace-server-auto-YYYYMMDD-HHMMSS.db`，同日重启自动跳过），仅保留最近 5 份自动备份。所有阈值由环境变量 `FURNACE_TELEMETRY_RETENTION_DAYS`、`FURNACE_SNAPSHOT_RETENTION_DAYS`、`FURNACE_BACKUP_KEEP`、`FURNACE_BACKUP_DIR` 控制（0 表示关闭对应项）；手工/部署前备份不在轮转范围内。
+- 测试：服务端新增 `shared_mac`/换机接管、维护清理与备份轮转、采集质量更新状态测试；hwinfo 新增 AppX 解析与实机采集测试；版本提升至 2.2.4。
+
 ## 2026-12-23
 
 ### 软件清单采集补缺（2.2.3）

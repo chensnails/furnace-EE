@@ -1,6 +1,6 @@
 import React from 'react';
-import { Alert, Card, Collapse, Descriptions, Radio, Select, Space, Spin, Tag, Typography } from 'antd';
-import { DesktopOutlined, HistoryOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Collapse, Descriptions, Radio, Select, Space, Spin, Tag, Typography } from 'antd';
+import { AppstoreOutlined, DesktopOutlined, HistoryOutlined, ReloadOutlined } from '@ant-design/icons';
 import Empty from '../../components/Empty';
 import SectionTitle from '../../components/SectionTitle';
 import { RecordsTable } from '../../components/RecordsTable';
@@ -164,36 +164,68 @@ export function HardwareView({ hardware }: any) {
   );
 }
 
-export function SoftwareView({ hardware }: any) {
+export function SoftwareView({ hardware, refresh }: any) {
   if (!hardware) return <Card className="inner-card"><Empty title="暂无软件快照" description="等待设备完成一次硬件信息采集。" /></Card>;
   const uniqueBy = (items: any[], keyOf: (item: any) => string) => [...new Map(items.map((item) => [keyOf(item), item])).values()];
-  const programs = uniqueBy(hardware.installed_programs || [], (item) => [item.name, item.version, item.publisher].map((v) => String(v || '').trim().toLocaleLowerCase()).join('|'))
+  const identity = (item: any) => [item.name, item.version, item.publisher].map((v) => String(v || '').trim().toLocaleLowerCase()).join('|');
+  const source = (item: any) => String(item.source || 'registry').toLocaleLowerCase();
+  const allPrograms = hardware.installed_programs || [];
+  const mapProgram = (item: any, index: number) => ({ id: index, name: item.name || '未命名程序', version: item.version || '—', publisher: item.publisher || '—', installed: item.installed_on || '—' });
+  // 注册表卸载项与商店应用是两套独立口径：主表只展示 Win32 程序，AppX 单独一栏，避免系统包混入软件基线。
+  const programs = uniqueBy(allPrograms.filter((item: any) => source(item) !== 'appx'), identity)
     .sort((a, b) => {
       const dateOrder = String(b.installed_on || '').localeCompare(String(a.installed_on || ''));
       if (dateOrder !== 0) return dateOrder;
       return String(a.name || '').localeCompare(String(b.name || ''));
     })
-    .map((item, index) => ({ id: index, name: item.name || '未命名程序', version: item.version || '—', publisher: item.publisher || '—', installed: item.installed_on || '—' }));
+    .map(mapProgram);
+  const appxPrograms = uniqueBy(allPrograms.filter((item: any) => source(item) === 'appx'), identity)
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+    .map(mapProgram);
   const hotfixes = uniqueBy(hardware.hotfixes || [], (item) => String(item.hotfix_id || item.id || item.description || '').trim().toLocaleLowerCase()).map((item, index) => ({ id: index, hotfix: item.hotfix_id || item.id || '—', description: item.description || '—', installed: item.installed_on || '—' }));
+  const refreshState = refresh?.state || 'idle';
+  const refreshing = refreshState === 'working';
+  const collapseItems: any[] = [
+    {
+      key: 'programs',
+      label: `已安装程序 · ${programs.length} 项`,
+      children: <RecordsTable title="已安装程序" columns={[{ title: '程序名称', dataIndex: 'name' }, { title: '版本', dataIndex: 'version' }, { title: '发布者', dataIndex: 'publisher' }, { title: '安装日期', dataIndex: 'installed' }]} records={programs} empty="未采集到已安装程序" />,
+    },
+  ];
+  if (appxPrograms.length > 0) {
+    collapseItems.push({
+      key: 'appx',
+      label: `商店应用（AppX） · ${appxPrograms.length} 项`,
+      children: <RecordsTable title="商店应用（AppX）" columns={[{ title: '应用包名', dataIndex: 'name' }, { title: '版本', dataIndex: 'version' }, { title: '发布者', dataIndex: 'publisher' }]} records={appxPrograms} empty="未采集到商店应用" />,
+    });
+  }
+  collapseItems.push({
+    key: 'hotfixes',
+    label: `Windows 更新 · ${hotfixes.length} 项`,
+    children: <RecordsTable title="Windows 更新" columns={[{ title: 'KB 编号', dataIndex: 'hotfix' }, { title: '说明', dataIndex: 'description' }, { title: '安装日期', dataIndex: 'installed' }]} records={hotfixes} empty="未采集到 Windows 更新" />,
+  });
   return (
     <>
+      {refresh && (
+        <div className="card-toolbar software-refresh-bar">
+          <Text type="secondary">采集端在启动及每 6 小时上报一次软件清单；刚安装或卸载软件时可立即刷新，通常 30 秒内完成。</Text>
+          <Button type="primary" icon={<ReloadOutlined />} loading={refreshing} disabled={refresh.disabled || refreshing} onClick={refresh.onRefresh}>
+            {refreshing ? '等待采集端上报…' : '立即刷新软件清单'}
+          </Button>
+        </div>
+      )}
+      {refresh?.message && (
+        <Alert className="software-refresh-alert" showIcon type={refreshState === 'error' ? 'warning' : 'success'} title={refresh.message} closable onClose={refresh.onClose} />
+      )}
       <div className="stat-grid software-summary">
-        <Stat label="已安装程序" value={`${programs.length} 项`} icon={<DesktopOutlined />} />
+        <Stat label="已安装程序" value={`${programs.length} 项`} icon={<DesktopOutlined />} description={appxPrograms.length > 0 ? `另含商店应用 ${appxPrograms.length} 项` : undefined} />
         <Stat label="Windows 更新" value={`${hotfixes.length} 项`} tone="green" icon={<HistoryOutlined />} />
         <Stat label="采集时间" value={hardware.collected_at ? humanTime(hardware.collected_at) : '—'} tone="blue" icon={<ReloadOutlined />} />
       </div>
-      <Collapse className="software-collapse" defaultActiveKey={['programs', 'hotfixes']} items={[
-        {
-          key: 'programs',
-          label: `已安装程序 · ${programs.length} 项`,
-          children: <RecordsTable title="已安装程序" columns={[{ title: '程序名称', dataIndex: 'name' }, { title: '版本', dataIndex: 'version' }, { title: '发布者', dataIndex: 'publisher' }, { title: '安装日期', dataIndex: 'installed' }]} records={programs} empty="未采集到已安装程序" />,
-        },
-        {
-          key: 'hotfixes',
-          label: `Windows 更新 · ${hotfixes.length} 项`,
-          children: <RecordsTable title="Windows 更新" columns={[{ title: 'KB 编号', dataIndex: 'hotfix' }, { title: '说明', dataIndex: 'description' }, { title: '安装日期', dataIndex: 'installed' }]} records={hotfixes} empty="未采集到 Windows 更新" />,
-        },
-      ]} />
+      {appxPrograms.length > 0 && (
+        <Text type="secondary" className="software-appx-note"><AppstoreOutlined /> 商店应用（AppX）来自应用商店包清单，作为独立来源展示，不参与软件基线匹配。</Text>
+      )}
+      <Collapse className="software-collapse" defaultActiveKey={['programs', 'hotfixes']} items={collapseItems} />
     </>
   );
 }

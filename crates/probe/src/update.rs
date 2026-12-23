@@ -190,15 +190,42 @@ fn checksum(text: &str, filename: &str) -> Option<String> {
     })
 }
 
+/// 上一次更新检查的结果，在下一次策略请求时携带给服务端，用于“更新检查可观测性”。
+/// `None` 表示进程启动后还没有完成过一次检查；首次请求不携带该字段。
+static PREVIOUS_CHECK: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
+
 pub async fn check(client: &reqwest::Client, settings: &Config, id: &str) -> Result<bool, String> {
+    let result = check_inner(client, settings, id).await;
+    let summary = match &result {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.chars().take(300).collect::<String>()),
+    };
+    if let Ok(mut previous) = PREVIOUS_CHECK.lock() {
+        *previous = Some(summary);
+    }
+    result
+}
+
+async fn check_inner(
+    client: &reqwest::Client,
+    settings: &Config,
+    id: &str,
+) -> Result<bool, String> {
     let url = format!(
         "{}/api/probe/policy",
         settings.server_url.trim_end_matches('/')
     );
+    let mut request = serde_json::json!({"client_id":id,"agent_version":env!("CARGO_PKG_VERSION")});
+    if let Some(previous) = PREVIOUS_CHECK.lock().ok().and_then(|state| state.clone()) {
+        request["last_update_ok"] = serde_json::json!(previous.is_ok());
+        if let Err(error) = previous {
+            request["last_update_error"] = serde_json::json!(error);
+        }
+    }
     let policy: Policy = client
         .post(url)
         .bearer_auth(&settings.token)
-        .json(&serde_json::json!({"client_id":id,"agent_version":env!("CARGO_PKG_VERSION")}))
+        .json(&request)
         .send()
         .await
         .map_err(|e| e.without_url().to_string())?

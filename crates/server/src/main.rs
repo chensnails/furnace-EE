@@ -6,6 +6,7 @@ mod error;
 mod identity;
 mod ipam;
 mod linkage;
+mod maintenance;
 mod monitor;
 mod subsystems;
 mod update;
@@ -73,6 +74,7 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
     ipam::start_scheduler(state.clone());
     assets::start_scheduler(state.clone());
     linkage::start_scheduler(state.clone());
+    maintenance::start_scheduler(state.clone());
     monitor::start(state.clone());
     // 旧设备级匹配保留为历史；新的部件关联由管理员核对确认。
     let app = router(state);

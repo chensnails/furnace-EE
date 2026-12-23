@@ -370,6 +370,10 @@ pub struct InstalledProgram {
     pub publisher: Option<String>,
     /// `YYYY-MM-DD`
     pub installed_on: Option<String>,
+    /// 程序来源：缺省/`registry` 为注册表 Uninstall 项，`appx` 为应用商店包（AppX/MSIX）。
+    /// AppX 作为独立来源展示，不参与软件基线匹配，避免系统包噪音与口径混淆。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

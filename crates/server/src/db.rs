@@ -417,6 +417,13 @@ fn migrate(connection: &Connection) -> Result<(), ApiError> {
             PRIMARY KEY(task_id,client_id)
         );
         CREATE INDEX IF NOT EXISTS idx_task_targets_client ON probe_task_targets(client_id,status);
+        CREATE TABLE IF NOT EXISTS probe_policy_checks (
+            client_id TEXT PRIMARY KEY REFERENCES clients(client_id) ON DELETE CASCADE,
+            agent_version TEXT,
+            checked_at TEXT NOT NULL,
+            update_checked_at TEXT,
+            update_error TEXT
+        );
         CREATE TABLE IF NOT EXISTS alert_acknowledgements (
             client_id TEXT NOT NULL, kind TEXT NOT NULL, acknowledged_at TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '', PRIMARY KEY(client_id,kind)

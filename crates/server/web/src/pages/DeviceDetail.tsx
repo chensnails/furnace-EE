@@ -16,7 +16,7 @@ import LinkageView from './device/LinkageView';
 const { Text } = Typography;
 
 const TAB_LIMITS = { recent: 120, hours6: 720, retained: 2000 };
-export default function DeviceDetail({ api, onRefresh, onDeleted, onBack, current, details, tab: requestedTab, onTabChange, onOpenAssets }: any) {
+export default function DeviceDetail({ api, onRefresh, onReloadDetails, onDeleted, onBack, current, details, tab: requestedTab, onTabChange, onOpenAssets }: any) {
   const tab = DETAIL_TABS.some(([key]) => key === requestedTab) ? requestedTab : 'overview';
   const setTab = onTabChange;
   const [period, setPeriod] = useState('day');
@@ -39,6 +39,7 @@ export default function DeviceDetail({ api, onRefresh, onDeleted, onBack, curren
   const [userName, setUserName] = useState(current.user_name || '');
   const [editOpen, setEditOpen] = useState(false);
   const [assetParts, setAssetParts] = useState<any[]>([]);
+  const [softwareRefresh, setSoftwareRefresh] = useState<{ state: 'idle' | 'working' | 'done' | 'error'; message?: string }>({ state: 'idle' });
 
   useEffect(() => { setNote(current.note || ''); }, [current.client_id, current.note]);
   useEffect(() => { setAssetCode(current.asset_code || ''); setUserName(current.user_name || ''); }, [current.client_id, current.asset_code, current.user_name]);
@@ -58,6 +59,7 @@ export default function DeviceDetail({ api, onRefresh, onDeleted, onBack, curren
     setComparison(null);
     setSnapshotFrom('');
     setSnapshotTo('');
+    setSoftwareRefresh({ state: 'idle' });
   }, [current.client_id]);
 
   // 静态资产类标签依赖最新快照；与实时/网络/事件的请求拆开，避免快照到达后重复拉取。
@@ -128,6 +130,37 @@ export default function DeviceDetail({ api, onRefresh, onDeleted, onBack, curren
       await onRefresh();
     } catch (error) { Toast.error({ content: errorText(error) }); }
   }, [api, assetCode, current.asset_code, current.client_id, current.note, current.user_name, note, onRefresh, userName]);
+
+  async function refreshSoftware() {
+    if (softwareRefresh.state === 'working') return;
+    const clientId = current.client_id;
+    setSoftwareRefresh({ state: 'working', message: '' });
+    try {
+      const created = await api('/api/admin/tasks', { method: 'POST', json: { kind: 'collect', client_ids: [clientId] } });
+      const deadline = Date.now() + 90_000;
+      let target: any = null;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        if (current.client_id !== clientId) return;
+        const result = await api(`/api/admin/tasks/${created.id}/targets`);
+        target = (result.targets || []).find((item: any) => item.client_id === clientId);
+        if (target && ['done', 'failed'].includes(target.status)) break;
+      }
+      if (target?.status === 'done') {
+        // 采集端处理任务后约 1 秒才上传新快照，稍等片刻再刷新详情，确保读到刚生成的清单。
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        if (current.client_id !== clientId) return;
+        setSoftwareRefresh({ state: 'done', message: '软件清单已刷新' });
+        await Promise.allSettled([Promise.resolve(onRefresh?.()), Promise.resolve(onReloadDetails?.())]);
+      } else if (target?.status === 'failed') {
+        setSoftwareRefresh({ state: 'error', message: `采集端执行失败：${target.result || '请稍后重试'}` });
+      } else if (current.client_id === clientId) {
+        setSoftwareRefresh({ state: 'error', message: '采集端暂未响应（可能离线或版本过旧）；任务已排队，设备上线后会自动执行。' });
+      }
+    } catch (error) {
+      if (current.client_id === clientId) setSoftwareRefresh({ state: 'error', message: errorText(error) });
+    }
+  }
 
   async function removeDevice() {
     try {
@@ -241,7 +274,18 @@ export default function DeviceDetail({ api, onRefresh, onDeleted, onBack, curren
             />
           )}
           {tab === 'telemetry' && <TelemetryView samples={telemetry} backfill={telemetryBackfill} range={telemetryRange} setRange={setTelemetryRange} current={current} />}
-          {tab === 'software' && <SoftwareView hardware={payload?.hardware} />}
+          {tab === 'software' && (
+            <SoftwareView
+              hardware={payload?.hardware}
+              refresh={current.client_kind === 'probe' ? {
+                state: softwareRefresh.state,
+                message: softwareRefresh.message,
+                disabled: requesting,
+                onRefresh: () => { void refreshSoftware(); },
+                onClose: () => setSoftwareRefresh({ state: 'idle' }),
+              } : undefined}
+            />
+          )}
           {tab === 'events' && (
             <RecordsTable
               title="设备事件"

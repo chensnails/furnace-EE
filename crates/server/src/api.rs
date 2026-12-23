@@ -196,6 +196,11 @@ struct ProbePolicyRequest {
     client_id: String,
     #[serde(default)]
     agent_version: Option<String>,
+    /// agnet 上一次更新检查是否成功；旧版本不携带该字段。
+    #[serde(default)]
+    last_update_ok: Option<bool>,
+    #[serde(default)]
+    last_update_error: Option<String>,
 }
 #[derive(Deserialize)]
 struct ProbeTasksRequest {
@@ -612,18 +617,19 @@ pub fn router(state: AppState) -> Router {
 
 async fn collection_quality(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let result = state.with_database(|db| {
-        let mut stmt = db.prepare("SELECT c.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),c.last_seen,s.app_version,s.payload_json FROM clients c LEFT JOIN snapshots s ON s.id=(SELECT id FROM snapshots WHERE client_id=c.client_id ORDER BY id DESC LIMIT 1) WHERE c.deleted_at IS NULL AND c.client_kind='probe'")?;
-        let mut groups = std::collections::BTreeMap::<String,(u64,u64,u64,u64,u64)>::new();
+        let mut stmt = db.prepare("SELECT c.client_id,COALESCE(NULLIF(c.note,''),c.hostname,c.client_id),c.last_seen,s.app_version,s.payload_json,p.checked_at,p.update_checked_at,p.update_error FROM clients c LEFT JOIN snapshots s ON s.id=(SELECT id FROM snapshots WHERE client_id=c.client_id ORDER BY id DESC LIMIT 1) LEFT JOIN probe_policy_checks p ON p.client_id=c.client_id WHERE c.deleted_at IS NULL AND c.client_kind='probe'")?;
+        let mut groups = std::collections::BTreeMap::<String,(u64,u64,u64,u64,u64,u64)>::new();
         let mut failures = std::collections::BTreeMap::<String,u64>::new();
         let mut devices = Vec::new();
-        let records = stmt.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?)))?.collect::<Result<Vec<_>,_>>()?;
-        for (id,name,last_seen,version,text) in records {
+        let records = stmt.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?,row.get::<_,Option<String>>(4)?,row.get::<_,Option<String>>(5)?,row.get::<_,Option<String>>(6)?,row.get::<_,Option<String>>(7)?)))?.collect::<Result<Vec<_>,_>>()?;
+        for (id,name,last_seen,version,text,policy_checked_at,update_checked_at,update_error) in records {
             let version = version.unwrap_or_else(|| "未采集".into());
             let group = groups.entry(version.clone()).or_default(); group.0 += 1;
+            if update_error.is_some() { group.5 += 1; }
             let has_snapshot = text.is_some();
             let parse_failed = has_snapshot && text.as_deref().is_some_and(|v| serde_json::from_str::<UploadPayload>(v).is_err());
             let payload = text.and_then(|v| serde_json::from_str::<UploadPayload>(&v).ok());
-            let mut device = json!({"client_id":id,"name":name,"version":version,"last_seen":last_seen,"snapshot_state":if !has_snapshot {"missing"} else if parse_failed {"invalid"} else {"available"}});
+            let mut device = json!({"client_id":id,"name":name,"version":version,"last_seen":last_seen,"snapshot_state":if !has_snapshot {"missing"} else if parse_failed {"invalid"} else {"available"},"policy_checked_at":policy_checked_at,"update_checked_at":update_checked_at,"update_error":update_error});
             if parse_failed { group.2 += 1; }
             if let Some(payload) = payload {
                 group.4 += 1;
@@ -659,12 +665,13 @@ async fn collection_quality(State(state): State<AppState>) -> Result<Json<Value>
         }
         let versions: Vec<Value> = groups
             .into_iter()
-            .map(|(version, (total, with_status, errors, elapsed, snapshots))| {
+            .map(|(version, (total, with_status, errors, elapsed, snapshots, update_errors))| {
                 json!({
                     "version": version,
                     "devices": total,
                     "with_status": with_status,
                     "with_errors": errors,
+                    "update_errors": update_errors,
                     "average_elapsed_ms": elapsed.checked_div(snapshots),
                 })
             })
@@ -1165,10 +1172,40 @@ async fn probe_policy(
     {
         return Err(ApiError::bad_request("设备编号无效"));
     }
+    let update_reported = request.last_update_ok.is_some();
+    let update_error = if request.last_update_ok == Some(false) {
+        Some(
+            request
+                .last_update_error
+                .as_deref()
+                .map(|text| text.trim().chars().take(300).collect::<String>())
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "更新检查失败".into()),
+        )
+    } else {
+        None
+    };
+    let agent_version = request.agent_version.clone();
+    let client_for_check = request.client_id.clone();
     let enabled = state.with_database(move |db| {
         // 只能查询已经完成上报注册的探针，避免策略请求提前占用单台密钥。
         let enabled = db.query_row("SELECT k.auto_update FROM probe_keys k JOIN probe_key_clients c ON c.key_id=k.id WHERE k.token_hash=?1 AND c.client_id=?2", params![key.0.as_slice(),request.client_id], |row| row.get::<_,bool>(0)).optional()?;
-        enabled.ok_or_else(ApiError::unauthorized)
+        let Some(enabled) = enabled else {
+            return Err(ApiError::unauthorized());
+        };
+        // 记录最近一次策略检查与 agnet 上报的上次更新检查结果；旧版不覆盖已有结果。
+        let checked_at = chrono::Utc::now().to_rfc3339();
+        db.execute(
+            "INSERT INTO probe_policy_checks(client_id, agent_version, checked_at, update_checked_at, update_error)
+             VALUES(?1, ?2, ?3, CASE WHEN ?4 THEN ?3 ELSE NULL END, ?5)
+             ON CONFLICT(client_id) DO UPDATE SET
+                agent_version=excluded.agent_version,
+                checked_at=excluded.checked_at,
+                update_checked_at=CASE WHEN ?4 THEN excluded.update_checked_at ELSE probe_policy_checks.update_checked_at END,
+                update_error=CASE WHEN ?4 THEN excluded.update_error ELSE probe_policy_checks.update_error END",
+            params![client_for_check, agent_version, checked_at, update_reported, update_error],
+        )?;
+        Ok(enabled)
     }).await?;
     // Versions before 1.0.6 can stop the Windows service during self-update.
     // Require the agent to advertise a fixed updater; old agents need one manual upgrade.
@@ -1541,7 +1578,7 @@ async fn software_inventory(
     let items = state.with_database(|db| {
         let mut statement = db.prepare("SELECT s.client_id,s.payload_json FROM snapshots s JOIN (SELECT client_id,MAX(id) id FROM snapshots GROUP BY client_id) x ON x.id=s.id JOIN clients c ON c.client_id=s.client_id WHERE c.deleted_at IS NULL")?;
         let rows=statement.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
-        let mut inventory=std::collections::BTreeMap::<(String,String),(String,String,std::collections::BTreeSet<String>,std::collections::BTreeSet<String>)>::new();
+        let mut inventory=std::collections::BTreeMap::<(String,String,String),(String,String,String,std::collections::BTreeSet<String>,std::collections::BTreeSet<String>)>::new();
         for (client_id,text) in rows {
             if let Ok(payload)=serde_json::from_str::<UploadPayload>(&text) {
                 let mut seen=std::collections::HashSet::new();
@@ -1549,16 +1586,17 @@ async fn software_inventory(
                     let name=program.name.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
                     let publisher=program.publisher.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
                     if name.is_empty() { continue; }
-                    let key=(name.to_lowercase(),publisher.to_lowercase());
+                    let source=program.source.unwrap_or_else(|| "registry".into());
+                    let key=(name.to_lowercase(),publisher.to_lowercase(),source.clone());
                     let version=program.version.unwrap_or_default().trim().to_owned();
                     if !seen.insert((key.clone(),version.clone())) { continue; }
-                    let entry=inventory.entry(key).or_insert_with(||(name,publisher,std::collections::BTreeSet::new(),std::collections::BTreeSet::new()));
-                    entry.2.insert(client_id.clone());
-                    if !version.is_empty() { entry.3.insert(version); }
+                    let entry=inventory.entry(key).or_insert_with(||(name,publisher,source,std::collections::BTreeSet::new(),std::collections::BTreeSet::new()));
+                    entry.3.insert(client_id.clone());
+                    if !version.is_empty() { entry.4.insert(version); }
                 }
             }
         }
-        Ok(inventory.into_values().map(|(name,publisher,devices,versions)|json!({"name":name,"version":if versions.len()>1 { format!("{} 个版本",versions.len()) } else { versions.iter().next().cloned().unwrap_or_default() },"versions":versions,"publisher":publisher,"devices":devices.len()})).collect::<Vec<_>>())
+        Ok(inventory.into_values().map(|(name,publisher,source,devices,versions)|json!({"name":name,"publisher":publisher,"source":source,"version":if versions.len()>1 { format!("{} 个版本",versions.len()) } else { versions.iter().next().cloned().unwrap_or_default() },"versions":versions,"devices":devices.len()})).collect::<Vec<_>>())
     }).await?;
     Ok(json_with_etag(&headers, &json!({"items":items})))
 }
@@ -1985,6 +2023,8 @@ async fn software_baseline_results(State(state): State<AppState>) -> Result<Json
                     .map(|errors| errors.iter().any(|error| error.get("section").and_then(Value::as_str).map(|section| section.contains("已安装程序") || section.to_lowercase().contains("software")).unwrap_or(false)))
                     .unwrap_or(false);
                 let programs = inventory.map(|programs| programs.iter().filter_map(|program| {
+                    // 商店应用（AppX）为独立来源，不参与软件基线的应有/受限判定。
+                    if program.get("source").and_then(Value::as_str) == Some("appx") { return None; }
                     let name = program.get("name").and_then(Value::as_str)?.trim();
                     if name.is_empty() { return None; }
                     Some((name.to_owned(), program.get("version").and_then(Value::as_str).unwrap_or("").trim().to_owned()))
@@ -2787,6 +2827,39 @@ mod tests {
         assert_eq!(data["devices"].as_array().unwrap().len(), 1);
         assert_eq!(data["devices"][0]["snapshot_state"], "missing");
         assert_eq!(data["devices"][0]["status_available"], false);
+    }
+
+    #[tokio::test]
+    async fn collection_quality_exposes_update_check_state() {
+        let (app, directory) = test_app();
+        let db = crate::db::open(&directory.path().join("test.db")).unwrap();
+        db.execute(
+            "INSERT INTO clients(client_id,hostname,first_seen,last_seen,client_kind) VALUES('probe-policy','probe-policy','now','now','probe')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO probe_policy_checks(client_id,agent_version,checked_at,update_checked_at,update_error)
+             VALUES('probe-policy','2.2.4','2026-12-24T00:00:00Z','2026-12-24T00:00:00Z','下载更新超时')",
+            [],
+        )
+        .unwrap();
+        let request = axum::http::Request::builder()
+            .uri("/api/admin/collection-quality")
+            .header(header::AUTHORIZATION, admin_header())
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(data["devices"][0]["update_error"], "下载更新超时");
+        assert_eq!(
+            data["devices"][0]["update_checked_at"],
+            "2026-12-24T00:00:00Z"
+        );
+        assert_eq!(data["versions"][0]["update_errors"], 1);
     }
 
     #[tokio::test]

@@ -172,6 +172,10 @@ html[data-theme=light] .overline { --furnace-overline: #1d4ed8; }
 .ops-software-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(320px, .8fr); gap: 10px; align-items: start; }
 .telemetry-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .software-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.software-refresh-bar { flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--ant-color-border-secondary); border-radius: var(--ant-border-radius-lg); background: color-mix(in srgb, var(--ant-color-fill-quaternary) 60%, transparent); }
+.software-refresh-bar > .ant-typography { flex: 1 1 320px; min-width: 0; }
+.software-refresh-alert { margin-bottom: 10px; }
+.software-appx-note { display: block; margin: -2px 0 8px; font-size: 12px; }
 .info-descriptions .ant-descriptions-item-label { color: var(--ant-color-text-secondary); font-weight: 400; }
 .info-descriptions .ant-descriptions-item-content { overflow-wrap: anywhere; color: var(--ant-color-text); font-weight: 500; }
 .overview-card .ant-descriptions-view { overflow: hidden; border-radius: var(--ant-border-radius); }
