@@ -213,6 +213,7 @@ html[data-theme=light] .ant-tag.ant-tag-blue { color: #0958d9 !important; backgr
 html[data-theme=light] .ant-tag.ant-tag-green { color: #237804 !important; background: #f6ffed !important; }
 html[data-theme=light] .ant-tag.ant-tag-orange { color: #ad4e00 !important; background: #fff7e6 !important; }
 html[data-theme=light] .ant-tag.ant-tag-red { color: #a8071a !important; background: #fff1f0 !important; }
+html[data-theme=light] .ant-tag.ant-tag-default { color: #334155 !important; background: rgba(51, 65, 85, .06) !important; border-color: rgba(51, 65, 85, .18) !important; }
 
 .ops-tabs { margin-bottom: 10px; }
 .ops-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }

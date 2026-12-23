@@ -179,7 +179,7 @@ test.describe('移动端适配', () => {
 test.describe('可访问性扫描（axe）', () => {
   const pages = [
     ['设备中心', '/ant/#/devices'], ['告警', '/ant/#/alerts'], ['运维工作台', '/ant/#/operations'],
-    ['节点管理', '/ant/#/agents'], ['身份整理', '/ant/#/identity'], ['资产管理', '/ant/#/assets'], ['接口与令牌', '/ant/#/api'],
+    ['节点管理', '/ant/#/agents'], ['身份整理', '/ant/#/identity'], ['资产系统', '/ant/#/assets'], ['接口与令牌', '/ant/#/api'],
   ];
   for (const theme of ['dark', 'light']) {
     test(`登录页（${theme}）无 critical/serious 问题`, async ({ page }, testInfo) => {
@@ -213,7 +213,7 @@ test.describe('可访问性扫描（axe）', () => {
     page.on('pageerror', (error) => pageErrors.push(error.message));
     const pages = [
       ['设备中心', '/ant/#/devices'], ['告警', '/ant/#/alerts'], ['运维工作台', '/ant/#/operations'],
-      ['节点管理', '/ant/#/agents'], ['身份整理', '/ant/#/identity'], ['资产管理', '/ant/#/assets'], ['接口与令牌', '/ant/#/api'],
+      ['节点管理', '/ant/#/agents'], ['身份整理', '/ant/#/identity'], ['资产系统', '/ant/#/assets'], ['接口与令牌', '/ant/#/api'],
     ];
     for (const width of [375, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 900 });

@@ -6,7 +6,7 @@ import type { ChartPoint } from './types';
  * 不引入额外图表库，按最大值归一化宽度，窄屏下仍可完整展示名称与数值。
  */
 export default function RankBars({ data, emptyText = '暂无数据' }: { data?: ChartPoint[]; emptyText?: string }) {
-  const items = (data || []).filter((item) => item && item.name != null);
+  const items = (Array.isArray(data) ? data : []).filter((item) => item && item.name != null);
   if (!items.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyText} />;
   const max = Math.max(...items.map((item) => Number(item.value) || 0), 1);
   return (

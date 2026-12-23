@@ -30,6 +30,10 @@ const CHARTS: Array<{ key: keyof AssetDashboard; title: string }> = [
   { key: 'device_statuses', title: '设备状态分布' },
 ];
 
+function fmtCount(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—';
+}
+
 /** 资产大屏：核心指标 + 六项分布排行，60 秒自动刷新。 */
 export default function DashboardTab({ api, version = 0 }: { api: any; version?: number }) {
   const [dashboard, setDashboard] = useState<AssetDashboard | null>(null);
@@ -88,10 +92,10 @@ export default function DashboardTab({ api, version = 0 }: { api: any; version?:
         />
       )}
       <div className="stat-grid">
-        <Stat label="IT 资产总数" value={data.total.toLocaleString('zh-CN')} icon={<DatabaseOutlined />} description="易盘点台账当前记录" tone="blue" />
-        <Stat label="已领用 · 有使用人" value={data.used.toLocaleString('zh-CN')} icon={<TeamOutlined />} description="已分配至员工或部门" tone="green" />
-        <Stat label="设备正常" value={data.normal.toLocaleString('zh-CN')} icon={<CheckCircleOutlined />} description="设备状态为正常" tone="blue" />
-        <Stat label="待分配" value={data.unassigned.toLocaleString('zh-CN')} icon={<InboxOutlined />} description="尚无使用人的资产" tone="orange" />
+        <Stat label="IT 资产总数" value={fmtCount(data?.total)} icon={<DatabaseOutlined />} description="易盘点台账当前记录" tone="blue" />
+        <Stat label="已领用 · 有使用人" value={fmtCount(data?.used)} icon={<TeamOutlined />} description="已分配至员工或部门" tone="green" />
+        <Stat label="设备正常" value={fmtCount(data?.normal)} icon={<CheckCircleOutlined />} description="设备状态为正常" tone="blue" />
+        <Stat label="待分配" value={fmtCount(data?.unassigned)} icon={<InboxOutlined />} description="尚无使用人的资产" tone="orange" />
       </div>
       <div className="asset-chart-grid">
         {CHARTS.map((chart) => (
