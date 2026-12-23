@@ -4,28 +4,37 @@ use super::{SectionResult, util};
 use crate::{InstalledProgram, WindowsHotfix, parse};
 use serde::Deserialize;
 use std::collections::HashSet;
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS};
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+// 32 位卸载项必须显式拼 WOW6432Node 物理路径，不能只用 WOW64_32KEY 枚举键名后按短路径读值：
+// reg_*_at 内部 RegGetValueW 不带视图标志，按 64 位默认视图打开 32 位短路径会读不到 DisplayName，
+// 导致 32 位软件在解析阶段被整体丢弃。
+const UNINSTALL_32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
 
 pub fn collect_installed_programs() -> SectionResult<Vec<InstalledProgram>> {
     let mut programs = Vec::new();
     let mut seen = HashSet::new();
-    read_registry(
-        HKEY_LOCAL_MACHINE,
-        Some(KEY_WOW64_64KEY),
-        &mut programs,
-        &mut seen,
-    );
-    read_registry(
-        HKEY_LOCAL_MACHINE,
-        Some(KEY_WOW64_32KEY),
-        &mut programs,
-        &mut seen,
-    );
-    read_registry(HKEY_CURRENT_USER, None, &mut programs, &mut seen);
+    read_registry(HKEY_LOCAL_MACHINE, UNINSTALL, &mut programs, &mut seen);
+    read_registry(HKEY_LOCAL_MACHINE, UNINSTALL_32, &mut programs, &mut seen);
+    read_registry(HKEY_CURRENT_USER, UNINSTALL, &mut programs, &mut seen);
+    read_registry(HKEY_CURRENT_USER, UNINSTALL_32, &mut programs, &mut seen);
+    // 提权切换到其他管理员账号运行时 HKCU 指向管理员，原登录用户的按用户安装会漏掉；
+    // 遍历所有已加载的真实用户配置单元（HKEY_USERS\<SID>）补齐各用户安装，去重逻辑保持一致。
+    for sid in user_profile_sids() {
+        read_registry(
+            HKEY_USERS,
+            &format!(r"{sid}\{UNINSTALL}"),
+            &mut programs,
+            &mut seen,
+        );
+        read_registry(
+            HKEY_USERS,
+            &format!(r"{sid}\{UNINSTALL_32}"),
+            &mut programs,
+            &mut seen,
+        );
+    }
     if programs.is_empty() {
         return Err("注册表里没有读到已安装程序".into());
     }
@@ -43,14 +52,26 @@ pub fn collect_installed_programs() -> SectionResult<Vec<InstalledProgram>> {
     Ok(programs)
 }
 
+/// 过滤真实登录用户配置单元的 SID：排除 `.DEFAULT`、各 `_Classes` 后缀视图与系统服务账号。
+fn is_user_profile_sid(name: &str) -> bool {
+    name.starts_with("S-1-5-21-") && !name.ends_with("_Classes")
+}
+
+fn user_profile_sids() -> Vec<String> {
+    util::reg_subkeys(HKEY_USERS, "", None)
+        .into_iter()
+        .filter(|name| is_user_profile_sid(name))
+        .collect()
+}
+
 fn read_registry(
     root: HKEY,
-    view: Option<windows::Win32::System::Registry::REG_SAM_FLAGS>,
+    uninstall_path: &str,
     programs: &mut Vec<InstalledProgram>,
     seen: &mut HashSet<(String, String, String)>,
 ) {
-    for key in util::reg_subkeys(root, UNINSTALL, view) {
-        let path = format!(r"{UNINSTALL}\{key}");
+    for key in util::reg_subkeys(root, uninstall_path, None) {
+        let path = format!(r"{uninstall_path}\{key}");
         if util::reg_dword_at(root, &path, "SystemComponent") == Some(1) {
             continue;
         }
@@ -217,6 +238,7 @@ fn registry_hotfixes() -> Vec<WindowsHotfix> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn 安装日期格式正确才转换() {
@@ -224,5 +246,48 @@ mod tests {
         assert_eq!(compact_date("20240229"), Some("2024-02-29".into()));
         assert_eq!(compact_date("2026-11-30"), None);
         assert_eq!(compact_date(""), None);
+    }
+
+    #[test]
+    fn 用户配置单元过滤排除系统账户与类视图() {
+        assert!(is_user_profile_sid("S-1-5-21-100-200-300-1001"));
+        assert!(!is_user_profile_sid("S-1-5-21-100-200-300-1001_Classes"));
+        assert!(!is_user_profile_sid(".DEFAULT"));
+        assert!(!is_user_profile_sid("S-1-5-18"));
+        assert!(!is_user_profile_sid("S-1-5-19"));
+    }
+
+    /// 回归测试：显式 WOW6432Node 路径能读到的 32 位软件，必须真实出现在采集结果中。
+    /// 旧实现枚举 32 位键名后按 64 位短路径读值，DisplayName 为空导致整项被跳过。
+    #[test]
+    fn 显式32位路径下的软件不丢失() {
+        let collected = collect_installed_programs().expect("本机应能读到已安装程序");
+        let names: HashSet<String> = collected
+            .into_iter()
+            .filter_map(|item| item.name.map(|value| value.to_ascii_lowercase()))
+            .collect();
+        let keys = util::reg_subkeys(HKEY_LOCAL_MACHINE, UNINSTALL_32, None);
+        assert!(!keys.is_empty(), "测试机应存在 32 位卸载项");
+        for key in keys {
+            let path = format!(r"{UNINSTALL_32}\{key}");
+            if util::reg_dword_at(HKEY_LOCAL_MACHINE, &path, "SystemComponent") == Some(1) {
+                continue;
+            }
+            if let Some(name) = util::reg_string_at(HKEY_LOCAL_MACHINE, &path, "DisplayName")
+                .and_then(|value| parse::clean_opt(Some(value)))
+            {
+                assert!(
+                    names.contains(&name.to_ascii_lowercase()),
+                    "32 位软件未采集到：{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn 已加载用户配置单元可枚举() {
+        let sids = user_profile_sids();
+        assert!(!sids.is_empty(), "至少应枚举到一个已加载用户 SID");
+        assert!(sids.iter().all(|sid| is_user_profile_sid(sid)));
     }
 }
