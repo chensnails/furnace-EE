@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { App as AntdApp, Badge, Button, ConfigProvider, Drawer, Dropdown, Layout, Menu, Select, Tag, Tooltip, Typography, theme as antdTheme } from 'antd';
 import {
   BellOutlined as IconBell, CloudOutlined as IconCloud, DeploymentUnitOutlined as IconCommand,
-  DesktopOutlined as IconDesktop, IdcardOutlined as IconIdentity, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, MoreOutlined as IconMore,
+  DesktopOutlined as IconDesktop, SolutionOutlined as IconIdentity, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, MoreOutlined as IconMore,
   ReloadOutlined as IconRefresh, ApiOutlined as IconApi, DatabaseOutlined as IconAssets,
   ClusterOutlined as IconNetwork, AppstoreOutlined as IconOverview, ApartmentOutlined as IconNms,
   WarningOutlined as IconWarning,
