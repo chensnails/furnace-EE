@@ -798,6 +798,17 @@ async fn api_docs() -> impl IntoResponse {
     )
 }
 
+/// 探针任务接口（`/api/probe/tasks` 与 `/api/probe/tasks/{id}/result`）使用探针密钥鉴权，
+/// 与上传、遥测、策略、资产下载等探针入口保持一致，不要求管理员会话或主令牌。
+fn matches_probe_tasks_path(path: &str) -> bool {
+    let rest = path.strip_prefix("/api").unwrap_or(path);
+    rest == "/probe/tasks"
+        || rest.strip_prefix("/probe/tasks/").is_some_and(|tail| {
+            tail.strip_suffix("/result")
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        })
+}
+
 async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let authorized = request
         .headers()
@@ -810,26 +821,26 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
                 || (scheme.eq_ignore_ascii_case("Basic")
                     && constant_time(&admin_credential_hash(credential), &state.admin_hash))
         });
-    if !authorized
-        && ((request.method() == axum::http::Method::POST
-            && matches!(
-                request.uri().path(),
-                "/api/upload"
-                    | "/api/telemetry"
-                    | "/api/probe/policy"
-                    | "/upload"
-                    | "/telemetry"
-                    | "/probe/policy"
-            ))
-            || (request.method() == axum::http::Method::GET
-                && matches!(
-                    request.uri().path(),
-                    "/api/probe/asset"
-                        | "/api/probe/asset/metadata"
-                        | "/probe/asset"
-                        | "/probe/asset/metadata"
-                )))
-    {
+    let path = request.uri().path();
+    let probe_post = request.method() == axum::http::Method::POST
+        && (matches!(
+            path,
+            "/api/upload"
+                | "/api/telemetry"
+                | "/api/probe/policy"
+                | "/upload"
+                | "/telemetry"
+                | "/probe/policy"
+        ) || matches_probe_tasks_path(path));
+    let probe_get = request.method() == axum::http::Method::GET
+        && matches!(
+            path,
+            "/api/probe/asset"
+                | "/api/probe/asset/metadata"
+                | "/probe/asset"
+                | "/probe/asset/metadata"
+        );
+    if !authorized && (probe_post || probe_get) {
         let credential = request
             .headers()
             .get(header::AUTHORIZATION)
@@ -3686,5 +3697,96 @@ mod tests {
             .unwrap();
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn probe_tasks_accept_probe_key_and_complete_result() {
+        let (app, _directory) = test_app();
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/admin/probe-keys")
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"name":"probe","scope":"single","server_url":"http://localhost:8787"})
+                    .to_string(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let data: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let token = data["token"].as_str().unwrap().to_owned();
+
+        let mut upload = payload("probe-a");
+        upload.client_kind = furnace_protocol::ClientKind::Probe;
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/upload")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&upload).unwrap()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/admin/tasks")
+            .header(header::AUTHORIZATION, admin_header())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"kind":"collect","client_ids":["probe-a"]}).to_string(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let task: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let task_id = task["id"].as_i64().unwrap();
+        assert_eq!(task["targets"], 1);
+
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/probe/tasks")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"client_id":"probe-a"}).to_string()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let tasks: Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(tasks["tasks"][0]["id"], task_id);
+        assert_eq!(tasks["tasks"][0]["kind"], "collect");
+
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/probe/tasks/{task_id}/result"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"client_id":"probe-a","status":"done","result":"已安排立即采集"})
+                    .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/probe/tasks")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"client_id":"someone-else"}).to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 }

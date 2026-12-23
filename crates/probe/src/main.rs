@@ -363,9 +363,17 @@ async fn run_loop(settings: Config, id: String, stop: Arc<AtomicBool>) -> Result
                         let _task_context = &task.detail;
                         let outcome: Result<String, String> = match task.kind.as_str() {
                             "collect" => {
-                                inventory_due = now;
-                                telemetry_due = now;
-                                Ok("已安排立即采集".into())
+                                let payload = collect::inventory(&id);
+                                match post(&client, &settings, "upload", &payload).await {
+                                    Ok(()) => {
+                                        inventory_due = std::time::Instant::now()
+                                            + Duration::from_secs(6 * 3600);
+                                        telemetry_due =
+                                            std::time::Instant::now() + Duration::from_secs(1);
+                                        Ok("已刷新软件与硬件清单".into())
+                                    }
+                                    Err(error) => Err(format!("刷新清单失败：{error}")),
+                                }
                             }
                             "update" => {
                                 update_due = now;
