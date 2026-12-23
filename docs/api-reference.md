@@ -62,7 +62,7 @@ Authorization: Bearer <agnet安装密钥>
 | GET | `/it-assets/dashboard` | 资产看板统计 | `total`、`used`、`normal`、`unassigned` 及分类/品牌/资产状态/设备状态/部门/位置/购置年份分布 |
 | GET | `/it-assets/stats` | 资产同步状态 | 台账数量、最近同步批次、批次存在情况、同步计划与配置状态 |
 | GET | `/it-assets/filters` | 资产筛选项 | 分类、品牌、资产状态、设备状态、部门、位置候选值 |
-| GET | `/it-assets/assets` | 资产分页查询 | `{total, generation, items}`；支持 `q`、逗号分隔多值筛选、`location=prefix:<路径>`、`presence`、`page`、`page_size`；`generation` 过期返回 409 |
+| GET | `/it-assets/assets` | 资产分页查询 | `{total, generation, items}`；`q` 匹配资产编号/名称/编码/序列号/使用人，另支持逗号分隔多值筛选、`location=prefix:<路径>`、`presence`、`page`、`page_size`；`generation` 过期返回 409 |
 | GET | `/it-assets/assets/{id}` | 资产详情 | 资产台账字段及易盘点原始 `raw` |
 
 `period` 支持 `point`、`day`、`week`、`month`；分别按约 1 小时、1 天、7 天、30 天取样。`limit` 缺省为 120，服务端会限制历史读取规模。`q` 最长 512 字节。
@@ -297,7 +297,7 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 
 联动数据由三张表承载：`device_asset_links`（设备-资产关联）、`device_ip_bindings`（设备-地址绑定）与 `linkage_anomalies`（联动异常）。设备快照与遥测上报时写入地址观测；资产同步与 IP 扫描完成后自动对账；服务端每 5 分钟还会执行一次定时对账。首次启动会回填旧 `component_asset_links`、`client_assets` 与 `asset_code_override` 中的确认关系。
 
-- **人工确认/解除设备-资产**：`POST /api/admin/linkage/device-asset`，请求 `{client_id, epandian_id, scope?, part_kind?, serial?}`；`scope` 为 `host`（默认 `part_kind=computer`）或 `component`。主机确认会同步写入 `asset_code_override` 与 `user_name_override`，并解除同设备其他主机关联。`DELETE` 使用相同字段。
+- **人工确认/解除设备-资产**：`POST /api/admin/linkage/device-asset`，请求 `{client_id, epandian_id, scope?, part_kind?, serial?}`；`scope` 为 `host`（默认 `part_kind=computer`）或 `component`。主机确认会同步写入 `asset_code_override` 与 `user_name_override`，并解除同设备其他主机关联；若该资产已被其他设备人工确认关联则返回 409 并提示原设备名称，需先解除原关联。`DELETE` 使用相同字段。设备详情「资产与地址」提供「手动关联资产」弹窗，调用 `/api/admin/it-assets/assets?q=…` 检索台账（支持 `epandian_id`）后提交此接口。
 - **人工绑定/解除地址**：`POST /api/admin/linkage/device-address`，请求 `{client_id, address, network_id?, mac?}`；若该地址已活跃绑定到其他设备返回 409。`DELETE` 请求 `{client_id, address}`。
 - **现有接口追加字段**：`/api/admin/it-assets/assets` 每行追加 `linkage`（单个关联设备摘要：`client_id, device_name, online, state, source, confidence, ip`）；`/api/admin/it-assets/assets/{id}` 追加 `linkage: {devices, anomalies}`；`/api/admin/ipam/addresses` 每行追加 `link: {client_id, device_name, online, mac, adapter, virtual, source, confidence, state, first_seen, last_seen, asset_epandian_id, asset_code, asset_name, asset_user}`；设备 360 视图的 `current_ips`/`history_ips` 同样包含 `adapter` 与 `virtual`。
 - **匹配与异常规则**：仅当设备硬件序列号（规范化后至少 8 位，过滤占位值）在设备间唯一且精确命中在用资产时生成 `suggested` 关联；人工确认优先且对账不会覆盖；资产缺失时关联变为 `stale`，恢复后回到 `suggested`/`confirmed`。异常类型包括 `asset_missing_online`、`serial_mismatch`、`asset_user_mismatch`、`ip_conflict`，未再检出时自动置为 `resolved`；`ignored` 保持忽略直到调用 `reopen`。

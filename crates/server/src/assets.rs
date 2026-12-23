@@ -869,11 +869,11 @@ fn build_asset_filter(query: &AssetQuery) -> Result<(String, Vec<SqlValue>), Api
     }
     if let Some(q) = query.q.as_deref().filter(|value| !value.is_empty()) {
         clauses.push(
-            "(asset_name LIKE ? OR asset_code LIKE ? OR user_name LIKE ? OR serial_no LIKE ?)"
+            "(asset_name LIKE ? OR asset_code LIKE ? OR user_name LIKE ? OR serial_no LIKE ? OR epandian_id LIKE ?)"
                 .into(),
         );
         let like = format!("%{q}%");
-        for _ in 0..4 {
+        for _ in 0..5 {
             args.push(SqlValue::Text(like.clone()));
         }
     }
@@ -1454,9 +1454,10 @@ mod tests {
         let (sql, args) = build_asset_filter(&query).unwrap();
         assert!(sql.contains("sync_presence=?"));
         assert!(sql.contains("asset_name LIKE ? OR asset_code LIKE ?"));
+        assert!(sql.contains("epandian_id LIKE ?"));
         assert!(sql.contains("category IN (?,?)"));
         assert!(sql.contains("(location=? OR location LIKE ?)"));
-        assert_eq!(args.len(), 1 + 4 + 2 + 4);
+        assert_eq!(args.len(), 1 + 5 + 2 + 4);
         assert!(
             build_asset_filter(&AssetQuery {
                 presence: Some("deleted".into()),

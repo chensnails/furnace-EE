@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Collapse, Skeleton, Space, Tag, Typography } from 'antd';
-import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Collapse, Input, Modal, Skeleton, Space, Table, Tag, Typography } from 'antd';
+import { PlusOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import SectionTitle from '../../components/SectionTitle';
 import { errorText, isAbortError } from '../../lib/api';
 import { humanTime } from '../../lib/format';
@@ -18,6 +18,12 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualQuery, setManualQuery] = useState('');
+  const [manualItems, setManualItems] = useState<any[]>([]);
+  const [manualLoading, setManualLoading] = useState(false);
+  const [manualError, setManualError] = useState('');
+  const [manualSelected, setManualSelected] = useState('');
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -76,6 +82,53 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
     return run(`ignore:${id}`, () => api(`/api/admin/linkage/anomalies/${id}/ignore`, { method: 'POST', json: {} }), '已忽略该联动异常');
   }
 
+  useEffect(() => {
+    if (!manualOpen) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setManualLoading(true);
+      setManualError('');
+      try {
+        const q = manualQuery.trim();
+        const result = await api(`/api/admin/it-assets/assets?q=${encodeURIComponent(q)}&page=1&page_size=20`, { signal: controller.signal });
+        if (!controller.signal.aborted) setManualItems(Array.isArray(result?.items) ? result.items : []);
+      } catch (reason) {
+        if (!isAbortError(reason)) setManualError(errorText(reason));
+      } finally {
+        if (!controller.signal.aborted) setManualLoading(false);
+      }
+    }, manualQuery ? 250 : 0);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [api, manualOpen, manualQuery]);
+
+  function openManual() {
+    setManualQuery('');
+    setManualSelected('');
+    setManualError('');
+    setManualOpen(true);
+  }
+
+  async function submitManual() {
+    if (!manualSelected) return;
+    setBusy('manual');
+    try {
+      await api('/api/admin/linkage/device-asset', {
+        method: 'POST',
+        json: { client_id: clientId, epandian_id: manualSelected, scope: 'host' },
+      });
+      Toast.success({ content: '已手动关联主机资产' });
+      setManualOpen(false);
+      await load();
+    } catch (reason) {
+      Toast.error({ content: errorText(reason) });
+    } finally {
+      setBusy('');
+    }
+  }
+
   if (loading && !data) return <Card className="inner-card"><Skeleton active paragraph={{ rows: 6 }} /></Card>;
   if (error && !data) {
     return (
@@ -96,6 +149,44 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
   const historyIps: any[] = data?.history_ips || [];
   const anomalies: any[] = data?.anomalies || [];
   const componentUrl = `#/assets?tab=components&client_id=${encodeURIComponent(clientId)}`;
+  const selectedAsset = manualItems.find((item) => item.epandian_id === manualSelected);
+  const occupiedBy = selectedAsset?.linkage
+    && selectedAsset.linkage.client_id !== clientId
+    && selectedAsset.linkage.state === 'confirmed'
+    && selectedAsset.linkage.source === 'manual'
+    ? selectedAsset.linkage.device_name
+    : '';
+  const manualColumns: any[] = [
+    {
+      title: '资产名称 / 编号',
+      render: (_: unknown, row: any) => (
+        <div className="asset-link-cell">
+          <b>{row.asset_name || row.asset_code || row.epandian_id}</b>
+          <span className="asset-link-state">资产编号 {row.epandian_id}{row.asset_code ? ` · 编码 ${row.asset_code}` : ''}</span>
+        </div>
+      ),
+    },
+    {
+      title: '序列号 / 使用人',
+      width: 240,
+      render: (_: unknown, row: any) => (
+        <div className="asset-link-cell">
+          <span>{row.serial_no || '—'}</span>
+          <span className="asset-link-state">{row.user_name ? `使用人 ${row.user_name}` : '未登记使用人'}{row.category ? ` · ${row.category}` : ''}</span>
+        </div>
+      ),
+    },
+    {
+      title: '当前关联',
+      width: 180,
+      render: (_: unknown, row: any) => {
+        const link = row.linkage;
+        if (!link) return <Typography.Text type="secondary">未关联设备</Typography.Text>;
+        const conflict = link.client_id !== clientId && link.state === 'confirmed' && link.source === 'manual';
+        return <Tag color={conflict ? 'orange' : 'blue'}>{link.device_name}（{linkStateMeta(link.state)?.label || link.state}）</Tag>;
+      },
+    },
+  ];
 
   return (
     <div className="linkage-view">
@@ -112,10 +203,15 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
           className="inner-card"
           size="small"
           title="主机资产"
-          extra={<Typography.Text type="secondary">部件关联 {data?.component_count ?? 0} 项</Typography.Text>}
+          extra={(
+            <Space size={8} wrap>
+              <Typography.Text type="secondary">部件关联 {data?.component_count ?? 0} 项</Typography.Text>
+              <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openManual}>手动关联资产</Button>
+            </Space>
+          )}
         >
           {hostAssets.length === 0 ? (
-            <Typography.Text type="secondary">尚未关联主机资产，可参考下方候选或前往部件关联核对。</Typography.Text>
+            <Typography.Text type="secondary">尚未关联主机资产，可手动关联资产、确认下方候选或前往部件关联核对。</Typography.Text>
           ) : (
             <ul className="linkage-list">
               {hostAssets.map((item) => (
@@ -248,6 +344,60 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
           )}
         </Card>
       </div>
+      <Modal
+        title="手动关联主机资产"
+        open={manualOpen}
+        onCancel={() => setManualOpen(false)}
+        onOk={() => void submitManual()}
+        okText="关联资产"
+        cancelText="取消"
+        confirmLoading={busy === 'manual'}
+        okButtonProps={{ disabled: !manualSelected }}
+        width={760}
+        destroyOnHidden
+      >
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 10 }}>
+          按资产编号、名称、编码、序列号或使用人检索资产台账，选中后建立人工主机关联并同步资产编码与使用人。
+        </Typography.Paragraph>
+        <Input
+          allowClear
+          value={manualQuery}
+          onChange={(event) => {
+            setManualQuery(event.target.value);
+            setManualSelected('');
+          }}
+          placeholder="搜索资产编号 / 名称 / 编码 / 序列号 / 使用人"
+          style={{ marginBottom: 10 }}
+        />
+        {manualError && <Alert style={{ marginBottom: 10 }} type="error" showIcon title="资产台账读取失败" description={manualError} />}
+        {occupiedBy && (
+          <Alert
+            style={{ marginBottom: 10 }}
+            type="warning"
+            showIcon
+            title={`该资产已人工关联设备「${occupiedBy}」`}
+            description="请先到原设备解除关联后再关联，避免同一资产被多台设备占用。"
+          />
+        )}
+        <Table
+          rowKey="epandian_id"
+          size="small"
+          columns={manualColumns}
+          dataSource={manualItems}
+          loading={manualLoading}
+          pagination={false}
+          scroll={{ y: 360 }}
+          locale={{ emptyText: '没有匹配的资产' }}
+          rowSelection={{
+            type: 'radio',
+            selectedRowKeys: manualSelected ? [manualSelected] : [],
+            onChange: (keys) => setManualSelected(String(keys[0] || '')),
+          }}
+          onRow={(row: any) => ({
+            onClick: () => setManualSelected(row.epandian_id),
+          })}
+        />
+      </Modal>
     </div>
   );
 }

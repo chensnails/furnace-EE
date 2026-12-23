@@ -2322,6 +2322,26 @@ fn confirm_link_sync(db: &Connection, request: &ConfirmLinkRequest) -> Result<Va
     if part_kind.trim().is_empty() || part_kind.chars().count() > 32 {
         return Err(ApiError::bad_request("部件类型无效"));
     }
+    if scope == "host" {
+        let conflict: Option<String> = db
+            .query_row(
+                "SELECT COALESCE(NULLIF(c.note,''), NULLIF(c.hostname,''), l.client_id)
+                 FROM device_asset_links l
+                 LEFT JOIN clients c ON c.client_id = l.client_id
+                 WHERE l.epandian_id=?1 AND l.scope='host' AND l.state='confirmed'
+                   AND l.source='manual' AND l.client_id <> ?2
+                 LIMIT 1",
+                params![epandian_id, client_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(owner_name) = conflict {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("资产已人工关联设备「{owner_name}」，请先解除原关联后再关联"),
+            ));
+        }
+    }
     let snapshot_serial = snapshot_serial(
         db.query_row(
             "SELECT payload_json FROM snapshots WHERE client_id=?1 ORDER BY id DESC LIMIT 1",
@@ -3902,5 +3922,55 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn 手动关联资产阻止重复占用并允许解除后重分配() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "DESKTOP-1", &now);
+        insert_client(&db, "c2", "DESKTOP-2", &now);
+        insert_asset(&db, "a1", "IT-001", "台式机", "SN-UNIQUE-001", "张三");
+        let request = |client_id: &str| ConfirmLinkRequest {
+            client_id: client_id.into(),
+            epandian_id: "a1".into(),
+            scope: Some("host".into()),
+            part_kind: None,
+            serial: None,
+        };
+        confirm_link_sync(&db, &request("c1")).unwrap();
+        let conflict = confirm_link_sync(&db, &request("c2")).unwrap_err();
+        assert_eq!(conflict.status, StatusCode::CONFLICT);
+        assert!(conflict.message.contains("DESKTOP-1"));
+        let linked_c2: i64 = db
+            .query_row(
+                "SELECT count(*) FROM device_asset_links
+                 WHERE client_id='c2' AND epandian_id='a1' AND state='confirmed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked_c2, 0);
+        release_link_sync(
+            &db,
+            &ReleaseLinkRequest {
+                client_id: "c1".into(),
+                epandian_id: "a1".into(),
+                scope: Some("host".into()),
+                part_kind: None,
+                serial: None,
+            },
+        )
+        .unwrap();
+        confirm_link_sync(&db, &request("c2")).unwrap();
+        let owner: String = db
+            .query_row(
+                "SELECT client_id FROM device_asset_links
+                 WHERE epandian_id='a1' AND scope='host' AND state='confirmed' AND source='manual'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(owner, "c2");
     }
 }

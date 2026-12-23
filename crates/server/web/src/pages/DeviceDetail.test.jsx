@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import DeviceDetail from './DeviceDetail';
 
 afterEach(cleanup);
@@ -62,5 +62,59 @@ describe('资产与地址联动视图', () => {
     expect(await screen.findByText('无法读取资产与地址关联')).toBeInTheDocument();
     expect(screen.getByText('联动不可用')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /重\s*试/ })).toBeInTheDocument();
+  });
+
+  it('支持从设备手动检索资产台账并建立人工主机关联', async () => {
+    const api = vi.fn((path) => {
+      if (path.startsWith('/api/admin/it-assets/assets')) {
+        return Promise.resolve({
+          total: 1,
+          items: [{
+            epandian_id: 'a9', asset_name: '备用笔记本', asset_code: 'IT-009',
+            serial_no: 'SN-9001', user_name: '王五', linkage: null,
+          }],
+        });
+      }
+      if (path === '/api/admin/linkage/device-asset') return Promise.resolve({ ok: true });
+      return Promise.resolve({
+        device: { client_id: 'c1', name: '测试设备' }, host_assets: [], component_count: 0,
+        components: [], candidate_assets: [], current_ips: [], history_ips: [], anomalies: [],
+      });
+    });
+    renderTab('linkage', api);
+    fireEvent.click(await screen.findByRole('button', { name: /手\s*动\s*关\s*联\s*资\s*产/ }));
+    expect(await screen.findByText('备用笔记本')).toBeInTheDocument();
+    expect(api.mock.calls.some(([path]) => path.startsWith('/api/admin/it-assets/assets?q='))).toBe(true);
+    fireEvent.click(screen.getByText('备用笔记本'));
+    fireEvent.click(screen.getByRole('button', { name: '关联资产' }));
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith('/api/admin/linkage/device-asset', {
+        method: 'POST',
+        json: { client_id: 'c1', epandian_id: 'a9', scope: 'host' },
+      });
+    });
+  });
+
+  it('已人工关联其他设备的资产在手动选择时给出占用提示', async () => {
+    const api = vi.fn((path) => {
+      if (path.startsWith('/api/admin/it-assets/assets')) {
+        return Promise.resolve({
+          total: 1,
+          items: [{
+            epandian_id: 'a8', asset_name: '在役台式机', asset_code: 'IT-008',
+            serial_no: 'SN-8001', user_name: '李四',
+            linkage: { client_id: 'other', device_name: '旧设备', state: 'confirmed', source: 'manual' },
+          }],
+        });
+      }
+      return Promise.resolve({
+        device: { client_id: 'c1', name: '测试设备' }, host_assets: [], component_count: 0,
+        components: [], candidate_assets: [], current_ips: [], history_ips: [], anomalies: [],
+      });
+    });
+    renderTab('linkage', api);
+    fireEvent.click(await screen.findByRole('button', { name: /手\s*动\s*关\s*联\s*资\s*产/ }));
+    fireEvent.click(await screen.findByText('在役台式机'));
+    expect(await screen.findByText(/该资产已人工关联设备「旧设备」/)).toBeInTheDocument();
   });
 });
