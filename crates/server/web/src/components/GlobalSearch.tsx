@@ -120,6 +120,7 @@ export default function GlobalSearch({ api, onOpenDevice, onOpenAsset, onOpenAdd
   return (
     <AutoComplete
       className="global-search"
+      classNames={{ popup: { root: 'global-search-popup' } }}
       popupMatchSelectWidth={420}
       options={options}
       value={value}
@@ -132,8 +133,8 @@ export default function GlobalSearch({ api, onOpenDevice, onOpenAsset, onOpenAdd
       <Input
         allowClear
         aria-label="全局搜索"
-        placeholder="搜索设备 / 资产 / IP / 序列号"
-        prefix={<SearchOutlined />}
+        placeholder="搜索设备、资产、IP 或序列号…"
+        prefix={<SearchOutlined className="global-search-icon" />}
         onPressEnter={() => {
           if (options.length === 1 && !options[0].disabled) choose(options[0].value);
         }}

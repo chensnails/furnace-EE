@@ -3,7 +3,7 @@ import { App as AntdApp, Badge, Button, ConfigProvider, Drawer, Dropdown, Layout
 import {
   BellOutlined as IconBell, CloudOutlined as IconCloud, DeploymentUnitOutlined as IconCommand,
   DesktopOutlined as IconDesktop, IdcardOutlined as IconIdentity, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, MoreOutlined as IconMore,
-  RadarChartOutlined as IconActivity, ReloadOutlined as IconRefresh, ApiOutlined as IconApi, DatabaseOutlined as IconAssets,
+  ReloadOutlined as IconRefresh, ApiOutlined as IconApi, DatabaseOutlined as IconAssets,
   ClusterOutlined as IconNetwork, AppstoreOutlined as IconOverview, ApartmentOutlined as IconNms,
   WarningOutlined as IconWarning,
 } from '@ant-design/icons';
@@ -25,6 +25,17 @@ const NAV_WIDTH_KEY = 'furnace.nav-width';
 const NAV_COLLAPSED_KEY = 'furnace.nav-collapsed';
 const NAV_MIN_WIDTH = 184;
 const NAV_MAX_WIDTH = 320;
+
+/** 品牌炉芯图标：与 Ant Outlined 同为 1.7px 线性描边，保证图标语言统一。 */
+function BrandGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3.2c2.6 2.1 4.4 4.8 4.4 7.7a4.4 4.4 0 0 1-8.8 0c0-1.3.4-2.6 1.2-3.8.2 1.5 1 2.4 2 2.6-.2-2.5.6-4.7 1.2-6.5Z" />
+      <path d="M7.2 17.6h9.6" />
+      <path d="M5.2 20.6h13.6" />
+    </svg>
+  );
+}
 
 const SubsystemsPage = lazy(() => import('../pages/SubsystemsPage'));
 const NmsPage = lazy(() => import('../pages/NmsPage'));
@@ -275,7 +286,7 @@ export default function App() {
   }
   const navigationMenu = <Menu className="main-nav" mode="inline" selectedKeys={[active]} items={navItems} onClick={({ key }) => void navigateFromMenu(key)} />;
   const brand = (mobile = false) => <div className={`brand${mobile ? ' brand-mobile' : ''}`}>
-    <Tooltip title="Furnace 桌面运维中心" placement="right"><div className="brand-icon" aria-label="Furnace" role="img"><IconActivity /></div></Tooltip>
+    <Tooltip title="Furnace 桌面运维中心" placement="right"><div className="brand-icon" aria-label="Furnace" role="img"><BrandGlyph /></div></Tooltip>
     <div className="brand-copy"><b>Furnace</b><span>桌面运维中心</span></div>
     {!mobile && <Tooltip title={navCollapsed ? '展开导航' : '收起导航'} placement="right"><Button className="nav-toggle" type="text" size="small" aria-label={navCollapsed ? '展开导航栏' : '收起导航栏'} onClick={toggleNav} icon={navCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} /></Tooltip>}
   </div>;

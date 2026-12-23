@@ -99,7 +99,7 @@ export default function SubsystemsPage({ api, onNavigate }: any) {
               className="inner-card subsystem-card"
               title={
                 <div className="subsystem-heading">
-                  <span className="subsystem-icon" aria-hidden="true">{ICONS[item.key]}</span>
+                  <span className={`subsystem-icon subsystem-icon--${item.key}`} aria-hidden="true">{ICONS[item.key]}</span>
                   <Typography.Text strong>{item.name}</Typography.Text>
                   <Tag color={STATUS_COLORS[item.status] || 'default'}>{item.status_label || item.status}</Tag>
                 </div>
