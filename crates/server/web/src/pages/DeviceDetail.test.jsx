@@ -95,6 +95,7 @@ describe('资产与地址联动视图', () => {
       });
       expect(onRefresh).toHaveBeenCalled();
     });
+    expect(await screen.findByText(/已手动关联「备用笔记本」为主机资产/)).toBeInTheDocument();
   });
 
   it('已人工关联其他设备的资产在手动选择时给出占用提示', async () => {
@@ -118,5 +119,31 @@ describe('资产与地址联动视图', () => {
     fireEvent.click(await screen.findByRole('button', { name: /手\s*动\s*关\s*联\s*资\s*产/ }));
     fireEvent.click(await screen.findByText('在役台式机'));
     expect(await screen.findByText(/该资产已人工关联设备「旧设备」/)).toBeInTheDocument();
+  });
+
+  it('关联操作期间禁用并发按钮并保留失败状态反馈', async () => {
+    let finish;
+    const api = vi.fn((path) => {
+      if (path.startsWith('/api/admin/it-assets/assets')) {
+        return Promise.resolve({
+          items: [{ epandian_id: 'a9', asset_name: '备用笔记本', asset_code: 'IT-009', serial_no: 'SN-9', user_name: '王五', linkage: null }],
+        });
+      }
+      if (path === '/api/admin/linkage/device-asset') {
+        return new Promise((_, reject) => { finish = () => reject(new Error('资产已人工关联设备「旧设备」')); });
+      }
+      return Promise.resolve({
+        device: { client_id: 'c1', name: '测试设备' }, host_assets: [], component_count: 0,
+        components: [], candidate_assets: [], current_ips: [], history_ips: [], anomalies: [],
+      });
+    });
+    renderTab('linkage', api);
+    fireEvent.click(await screen.findByRole('button', { name: /手\s*动\s*关\s*联\s*资\s*产/ }));
+    fireEvent.click(await screen.findByText('备用笔记本'));
+    fireEvent.click(screen.getByRole('button', { name: '关联资产' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /重新对账/ })).toBeDisabled());
+    finish();
+    expect((await screen.findAllByText(/资产已人工关联设备「旧设备」/)).length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getByRole('button', { name: /重新对账/ })).not.toBeDisabled());
   });
 });

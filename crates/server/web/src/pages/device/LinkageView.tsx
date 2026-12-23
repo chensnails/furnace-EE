@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Collapse, Input, Modal, Skeleton, Space, Table, Tag, Typography } from 'antd';
 import { PlusOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import SectionTitle from '../../components/SectionTitle';
@@ -18,6 +18,8 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const busyRef = useRef(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualQuery, setManualQuery] = useState('');
   const [manualItems, setManualItems] = useState<any[]>([]);
@@ -42,37 +44,43 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
   useEffect(() => {
     setLoading(true);
     setData(null);
+    setFeedback(null);
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
   }, [load]);
 
-  async function run(key: string, task: () => Promise<any>, message: string, onSuccess?: () => any) {
+  async function run(key: string, task: () => Promise<any>, message: string, onSuccess?: () => any, feedbackText?: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(key);
     try {
       await task();
       Toast.success({ content: message });
-      await onSuccess?.();
-      await load();
+      setFeedback({ type: 'success', text: feedbackText || message });
+      await Promise.all([onSuccess?.(), load()]);
     } catch (reason) {
-      Toast.error({ content: errorText(reason) });
+      const text = errorText(reason);
+      Toast.error({ content: text });
+      setFeedback({ type: 'error', text });
     } finally {
+      busyRef.current = false;
       setBusy('');
     }
   }
 
-  function confirmHost(epandianId: string) {
+  function confirmHost(epandianId: string, assetName?: string) {
     return run(`confirm:${epandianId}`, () => api('/api/admin/linkage/device-asset', {
       method: 'POST',
       json: { client_id: clientId, epandian_id: epandianId, scope: 'host' },
-    }), '已确认主机资产关联', onRefresh);
+    }), '已确认主机资产关联', onRefresh, `已确认「${assetName || epandianId}」为主机资产，设备资产编码与使用人已同步`);
   }
 
-  function releaseHost(epandianId: string) {
+  function releaseHost(epandianId: string, assetName?: string) {
     return run(`release:${epandianId}`, () => api('/api/admin/linkage/device-asset', {
       method: 'DELETE',
       json: { client_id: clientId, epandian_id: epandianId, scope: 'host' },
-    }), '已解除资产关联', onRefresh);
+    }), '已解除资产关联', onRefresh, `已解除与「${assetName || epandianId}」的关联，设备资产编码与使用人已清空`);
   }
 
   function reconcile() {
@@ -113,20 +121,25 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
   }
 
   async function submitManual() {
-    if (!manualSelected) return;
+    if (!manualSelected || busyRef.current) return;
+    busyRef.current = true;
     setBusy('manual');
+    const assetName = manualItems.find((item) => item.epandian_id === manualSelected)?.asset_name || manualSelected;
     try {
       await api('/api/admin/linkage/device-asset', {
         method: 'POST',
         json: { client_id: clientId, epandian_id: manualSelected, scope: 'host' },
       });
       Toast.success({ content: '已手动关联主机资产' });
+      setFeedback({ type: 'success', text: `已手动关联「${assetName}」为主机资产，设备资产编码与使用人已同步` });
+      await Promise.all([onRefresh?.(), load()]);
       setManualOpen(false);
-      await onRefresh?.();
-      await load();
     } catch (reason) {
-      Toast.error({ content: errorText(reason) });
+      const text = errorText(reason);
+      Toast.error({ content: text });
+      setFeedback({ type: 'error', text });
     } finally {
+      busyRef.current = false;
       setBusy('');
     }
   }
@@ -195,10 +208,20 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
       <div className="linkage-toolbar">
         <SectionTitle>资产与地址</SectionTitle>
         <Space wrap size={8}>
-          <Button size="small" icon={<SyncOutlined />} loading={busy === 'reconcile'} onClick={() => void reconcile()}>重新对账</Button>
-          <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>刷新</Button>
+          <Button size="small" icon={<SyncOutlined />} loading={busy === 'reconcile'} disabled={Boolean(busy)} onClick={() => void reconcile()}>重新对账</Button>
+          <Button size="small" icon={<ReloadOutlined />} loading={loading && !busy} disabled={Boolean(busy)} onClick={() => void load()}>刷新</Button>
         </Space>
       </div>
+      {feedback && (
+        <Alert
+          style={{ marginBottom: 8 }}
+          type={feedback.type}
+          showIcon
+          closable
+          message={feedback.text}
+          onClose={() => setFeedback(null)}
+        />
+      )}
       {error && <Alert style={{ marginBottom: 8 }} type="warning" showIcon title="刷新失败" description={error} />}
       <div className="linkage-grid">
         <Card
@@ -208,7 +231,7 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
           extra={(
             <Space size={8} wrap>
               <Typography.Text type="secondary">部件关联 {data?.component_count ?? 0} 项</Typography.Text>
-              <Button size="small" type="primary" icon={<PlusOutlined />} onClick={openManual}>手动关联资产</Button>
+              <Button size="small" type="primary" icon={<PlusOutlined />} disabled={Boolean(busy)} loading={busy === 'manual'} onClick={openManual}>手动关联资产</Button>
             </Space>
           )}
         >
@@ -232,10 +255,10 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
                   <Space wrap size={6} className="linkage-item-actions">
                     <a href={`#/assets?tab=query&asset_id=${encodeURIComponent(item.epandian_id)}`}>查看资产</a>
                     {item.state === 'suggested' && (
-                      <Button size="small" type="primary" loading={busy === `confirm:${item.epandian_id}`} onClick={() => void confirmHost(item.epandian_id)}>确认关联</Button>
+                      <Button size="small" type="primary" loading={busy === `confirm:${item.epandian_id}`} disabled={Boolean(busy)} onClick={() => void confirmHost(item.epandian_id, item.asset_name || item.asset_code)}>确认关联</Button>
                     )}
                     {item.state !== 'suggested' && (
-                      <Button size="small" loading={busy === `release:${item.epandian_id}`} onClick={() => void releaseHost(item.epandian_id)}>解除关联</Button>
+                      <Button size="small" loading={busy === `release:${item.epandian_id}`} disabled={Boolean(busy)} onClick={() => void releaseHost(item.epandian_id, item.asset_name || item.asset_code)}>解除关联</Button>
                     )}
                   </Space>
                 </li>
@@ -264,7 +287,7 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
                   </div>
                   <Space wrap size={6} className="linkage-item-actions">
                     <a href={`#/assets?tab=query&asset_id=${encodeURIComponent(item.epandian_id)}`}>查看资产</a>
-                    <Button size="small" type="primary" loading={busy === `confirm:${item.epandian_id}`} onClick={() => void confirmHost(item.epandian_id)}>确认为主机资产</Button>
+                    <Button size="small" type="primary" loading={busy === `confirm:${item.epandian_id}`} disabled={Boolean(busy)} onClick={() => void confirmHost(item.epandian_id, item.asset_name || item.asset_code)}>确认为主机资产</Button>
                   </Space>
                 </li>
               ))}
@@ -338,7 +361,7 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
                   </div>
                   <div className="linkage-item-meta">{linkAnomalyText(item) || '—'}</div>
                   <Space wrap size={6} className="linkage-item-actions">
-                    <Button size="small" loading={busy === `ignore:${item.id}`} onClick={() => void ignoreAnomaly(item.id)}>忽略</Button>
+                    <Button size="small" loading={busy === `ignore:${item.id}`} disabled={Boolean(busy)} onClick={() => void ignoreAnomaly(item.id)}>忽略</Button>
                   </Space>
                 </li>
               ))}
@@ -349,12 +372,13 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
       <Modal
         title="手动关联主机资产"
         open={manualOpen}
-        onCancel={() => setManualOpen(false)}
+        onCancel={() => { if (busy !== 'manual') setManualOpen(false); }}
         onOk={() => void submitManual()}
         okText="关联资产"
         cancelText="取消"
-        confirmLoading={busy === 'manual'}
-        okButtonProps={{ disabled: !manualSelected }}
+        confirmLoading={busy === 'manual' && manualOpen}
+        okButtonProps={{ disabled: !manualSelected || busy === 'manual' }}
+        cancelButtonProps={{ disabled: busy === 'manual' }}
         width={760}
         destroyOnHidden
       >
