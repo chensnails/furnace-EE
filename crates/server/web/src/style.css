@@ -55,7 +55,7 @@ html[data-theme=dark] .brand-icon { background: linear-gradient(145deg, #cfdcee 
 .sider-resize:hover::after, .sider-resize:focus-visible::after { background: var(--ant-color-primary); opacity: .75; }
 .main-layout { min-width: 0; min-height: 100vh; margin-left: 224px; transition: margin-left .2s ease; }
 .nav-collapsed .main-layout { margin-left: 80px; }
-.topbar { position: sticky; top: 0; z-index: 9; display: flex; height: 60px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 clamp(16px, 1.6vw, 24px); border-bottom: 1px solid var(--ant-color-border-secondary); background: var(--furnace-glass-strong) !important; backdrop-filter: blur(24px) saturate(132%); }
+.topbar { position: sticky; top: 0; z-index: 9; display: flex; height: 60px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 clamp(16px, 1.6vw, 24px); border-bottom: 1px solid var(--ant-color-border-secondary); background: var(--furnace-glass-strong) !important; backdrop-filter: blur(24px) saturate(132%); line-height: 1.5; }
 .topbar-leading { display: flex; min-width: 0; align-items: center; gap: 8px; }
 .mobile-nav-trigger { display: none !important; }
 .topbar-actions { display: flex; min-width: 0; align-items: center; gap: 10px; }
@@ -330,6 +330,9 @@ html[data-theme=light] .main-nav .ant-menu-item-selected { color: #1d4ed8 !impor
   .topbar-meta { display: none; }
   .topbar-search .global-search { width: 220px; }
 }
+@media (max-width: 1100px) {
+  .subsystem-grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 1000px) {
   .page-content { padding: 14px 16px 24px; }
   .stat-grid, .network-summary-grid, .telemetry-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -474,7 +477,7 @@ html[data-theme=dark] .subsystem-icon--nms { color: #b4c2d4; background: rgba(18
 
 /* 三系统联动：全局搜索、设备资产与地址视图、资产与 IP 台账关联列 */
 .topbar-search { display: flex; min-width: 0; align-items: center; }
-.topbar-search .global-search { width: clamp(240px, 24vw, 336px); max-width: 34vw; }
+.topbar-search .global-search { width: clamp(240px, 24vw, 336px); max-width: 34vw; height: 34px; align-self: center; }
 .global-search .ant-input-affix-wrapper { height: 34px; padding-inline: 10px 8px; border: 1px solid var(--ant-color-border); border-radius: 8px; background: color-mix(in srgb, var(--ant-color-bg-container) 65%, transparent); transition: border-color .18s ease, box-shadow .18s ease, background .18s ease; }
 .global-search .ant-input-affix-wrapper:hover { border-color: color-mix(in srgb, var(--ant-color-primary) 45%, var(--ant-color-border)); background: var(--ant-color-bg-container); }
 .global-search .ant-input-affix-wrapper-focused,
