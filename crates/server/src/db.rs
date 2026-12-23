@@ -572,6 +572,7 @@ pub fn upload(
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     associate_new_device(&transaction, &payload)?;
     payload.client_id = resolve_client_id(&transaction, &payload.client_id)?;
+    crate::linkage::reject_deleted_client(&transaction, &payload.client_id)?;
     let origin = manual_origin(&transaction, &raw_id, &payload.client_id)?;
     let payload_json = serde_json::to_string(&payload).map_err(ApiError::internal)?;
     let fingerprint = serials_hash(&payload);
@@ -1206,6 +1207,8 @@ pub fn merge_identity(
         params![source, target],
     )?;
     refresh_identity_summary(&tx, target)?;
+    crate::linkage::on_identity_merge(&tx, source, target)?;
+    crate::linkage::reconcile(&tx)?;
     tx.commit()?;
     Ok(merge_id)
 }
@@ -1236,6 +1239,8 @@ pub fn undo_identity_merge(connection: &mut Connection, id: i64) -> Result<(), A
     )?;
     refresh_identity_summary(&tx, &source)?;
     refresh_identity_summary(&tx, &target)?;
+    crate::linkage::on_identity_undo(&tx, &source, &target)?;
+    crate::linkage::reconcile(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -1431,6 +1436,7 @@ pub fn ingest_telemetry(
     let backfill = std::mem::take(&mut payload.backfill);
     let raw_id = payload.client_id.clone();
     payload.client_id = resolve_client_id(connection, &payload.client_id)?;
+    crate::linkage::reject_deleted_client(connection, &payload.client_id)?;
     let origin = manual_origin(connection, &raw_id, &payload.client_id)?;
     let now = now();
     let payload_json = serde_json::to_string(&payload).map_err(ApiError::internal)?;
@@ -1894,6 +1900,7 @@ pub fn delete_client(connection: &mut Connection, client_id: &str) -> Result<(),
     if linked {
         return Err(ApiError::bad_request("请先撤销设备合并，再删除设备"));
     }
+    crate::linkage::on_client_deleted(&transaction, client_id)?;
     let removed = transaction.execute(
         "DELETE FROM clients WHERE client_id = ?1",
         params![client_id],

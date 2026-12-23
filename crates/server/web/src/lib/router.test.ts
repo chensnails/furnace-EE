@@ -51,5 +51,6 @@ describe('hash 路由解析', () => {
     expect(parseRoute('#/assets?tab=query')).toMatchObject({ page: 'assets', params: { tab: 'query' } });
     expect(parseRoute('#/ipam')).toMatchObject({ page: 'ipam', unknown: '' });
     expect(parseRoute('#/nms')).toMatchObject({ page: 'nms', unknown: '' });
+    expect(parseRoute('#/linkage')).toMatchObject({ page: 'linkage', unknown: '' });
   });
 });

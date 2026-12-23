@@ -475,3 +475,6 @@ html[data-theme=light] .main-nav .ant-menu-item-selected { color: #0958d9 !impor
 @media (max-width: 768px) {
   .topbar-search { display: none; }
 }
+
+.linkage-code { font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.linkage-page-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }

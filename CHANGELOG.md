@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2026-12-23
+
+### 联动噪声治理、异常处置与身份合并联动（2.2.1）
+- **虚拟网卡过滤**：地址绑定新增网卡名（`adapter`）与虚拟网卡标记（`virtual`）；识别 Hyper-V/WSL（vEthernet、vSwitch）、VMware（VMnet/VMware Network Adapter）、VirtualBox、VPN/隧道虚拟网卡（名称关键字）及虚拟化厂商 MAC 前缀（`0A:00:27`、`08:00:27`、`00:50:56`、`00:0C:29`、`00:15:5D`、`00:16:3E`、`52:54:00`、`02:42:*`、`00:FF:*` 等）。虚拟网卡绑定仅作为地址台账与设备视图的观测记录，不参与 `ip_conflict` 冲突判定；外接 USB 网卡等真实网卡仍正常参与冲突检测。设备「资产与地址」与 IP 台账为虚拟网卡显示标识。
+- **联动异常处置**：新增 `POST /api/admin/linkage/anomalies/{id}/ignore`（忽略并保留记录，后续对账保持忽略）与 `POST /api/admin/linkage/anomalies/{id}/reopen`（恢复为待处理，随下次对账重新判定）；异常列表支持 `status=all`，并返回 `subject_name` 与 `ip_conflict` 的 `detail.client_names`。新增管理端「联动异常」全局页面（`#/linkage`，导航「联动异常」）：按待处理/已忽略/已恢复/全部查看、忽略/恢复/重新检查、重新对账及对象深链；设备「资产与地址」与资产详情异常列表同步提供忽略操作。
+- **软删除与身份合并清理**：对账时释放已删除（含历史软删除/合并源）设备的活跃关联与地址绑定，并清空旧幽灵残留；快照/遥测上传若解析到已停用设备返回 410，停止写入幽灵数据。人工合并时把人工确认的资产关联与手工地址绑定迁移到目标设备（记录 `merged_from`），自动关联释放后按目标数据重建；撤销合并时迁回并清除来源标记、重建双方观测绑定。硬删除设备时同步清理其地址绑定、资产关联与设备级异常。
+- 新增/扩展字段：`device_ip_bindings.adapter`、`virtual`、`merged_from` 与 `device_asset_links.merged_from`；设备实体 `current_ips`/`history_ips` 与 IPAM 地址 `link` 增加 `adapter`、`virtual`。
+- 服务端版本提升至 2.2.1。
+
 ## 2026-12-22
 
 ### 设备 / 资产 / IP 三系统联动（2.2.0）

@@ -319,6 +319,7 @@ export default function AddressesTab({
                   {link.device_name || link.client_id}
                 </Button>
                 <Tag color={link.online ? 'green' : 'default'}>{link.online ? '在线' : '离线'}</Tag>
+                {link.virtual && <Tag color="purple">虚拟网卡</Tag>}
               </span>
               {meta && <Text type="secondary" className="ipam-link-meta" title={meta}>{meta}</Text>}
             </div>

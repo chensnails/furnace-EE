@@ -52,6 +52,7 @@ describe('资产与地址联动视图', () => {
     expect(await screen.findByText('10.0.0.8')).toBeInTheDocument();
     expect(screen.getByText('硬件序列号与资产序列号不一致')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '确认关联' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /忽\s*略/ })).toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: /查看资产/ }).length).toBeGreaterThan(0);
   });
 

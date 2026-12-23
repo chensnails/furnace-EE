@@ -92,6 +92,7 @@ export default function QueryTab({ api, version = 0, initialQuery = '', focusAss
   const [detailOpen, setDetailOpen] = useState(false);
   const [detail, setDetail] = useState<AssetRow | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [ignoringAnomaly, setIgnoringAnomaly] = useState<number | null>(null);
 
   const resetPaging = () => {
     setPage(1);
@@ -186,6 +187,21 @@ export default function QueryTab({ api, version = 0, initialQuery = '', focusAss
   useEffect(() => {
     if (focusAssetId) void openDetail(focusAssetId);
   }, [focusAssetId, openDetail]);
+
+  async function ignoreAnomaly(id: number) {
+    setIgnoringAnomaly(id);
+    try {
+      await api(`/api/admin/linkage/anomalies/${id}/ignore`, { method: 'POST', json: {} });
+      Toast.success({ content: '已忽略该联动异常' });
+      if (detail?.epandian_id) {
+        setDetail(await api(`/api/admin/it-assets/assets/${encodeURIComponent(detail.epandian_id)}`));
+      }
+    } catch (reason) {
+      Toast.error({ content: errorText(reason) });
+    } finally {
+      setIgnoringAnomaly(null);
+    }
+  }
 
   function resetFilters() {
     setKeyword('');
@@ -417,6 +433,7 @@ export default function QueryTab({ api, version = 0, initialQuery = '', focusAss
                         <li className="linkage-item" key={item.id}>
                           <div className="linkage-item-head">
                             <Tag color={item.severity === 'warning' ? 'orange' : 'blue'}>{LINK_ANOMALY_LABEL[item.kind] || item.kind}</Tag>
+                            <Button size="small" loading={ignoringAnomaly === item.id} onClick={() => void ignoreAnomaly(item.id)}>忽略</Button>
                           </div>
                           <div className="linkage-item-meta">{linkAnomalyText(item) || '—'}</div>
                         </li>

@@ -1,9 +1,9 @@
 // 轻量 hash 路由：URL 可直达页面、设备与详情标签，未知路由交给调用方兜底。
-// 四大子系统：桌面运维、资产系统、IP 管理系统、网络管理系统（待开发）。
-// 格式：#/devices、#/devices/<clientId>?tab=hardware、#/alerts、#/subsystems、#/assets、#/ipam、#/nms
-export type PageKey = 'subsystems' | 'devices' | 'alerts' | 'operations' | 'agents' | 'identity' | 'api' | 'assets' | 'ipam' | 'nms';
+// 四大子系统：桌面运维、资产系统、IP 管理系统、网络管理系统（待开发）；联动异常为跨系统处置页。
+// 格式：#/devices、#/devices/<clientId>?tab=hardware、#/alerts、#/linkage、#/subsystems、#/assets、#/ipam、#/nms
+export type PageKey = 'subsystems' | 'devices' | 'alerts' | 'operations' | 'agents' | 'identity' | 'api' | 'assets' | 'ipam' | 'nms' | 'linkage';
 
-export const PAGE_KEYS: PageKey[] = ['subsystems', 'devices', 'alerts', 'operations', 'agents', 'identity', 'api', 'assets', 'ipam', 'nms'];
+export const PAGE_KEYS: PageKey[] = ['subsystems', 'devices', 'alerts', 'operations', 'agents', 'identity', 'api', 'assets', 'ipam', 'nms', 'linkage'];
 
 const PAGE_ALIASES: Record<string, PageKey> = {
   subsystems: 'subsystems',
@@ -17,6 +17,7 @@ const PAGE_ALIASES: Record<string, PageKey> = {
   assets: 'assets',
   ipam: 'ipam',
   nms: 'nms',
+  linkage: 'linkage',
 };
 
 export interface AppRoute {

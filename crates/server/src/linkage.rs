@@ -87,6 +87,26 @@ fn parse_json_strings(text: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// 旧库升级：缺少列时补齐（SQLite 不支持 `ADD COLUMN IF NOT EXISTS`）。
+fn ensure_column(
+    db: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), ApiError> {
+    let exists = db
+        .prepare(&format!("PRAGMA table_info({table})"))?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == column);
+    if !exists {
+        db.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))?;
+    }
+    Ok(())
+}
+
 /* ---------------- 建表与历史回填 ---------------- */
 
 /// 创建关联层表结构，并做一次性的历史数据回填与首次对账。
@@ -106,6 +126,7 @@ pub fn migrate(connection: &Connection) -> Result<(), ApiError> {
             evidence_json TEXT NOT NULL DEFAULT '{}',
             confirmed_at TEXT,
             updated_at TEXT NOT NULL,
+            merged_from TEXT NOT NULL DEFAULT '',
             UNIQUE(client_id, scope, part_kind, serial_norm)
         );
         CREATE INDEX IF NOT EXISTS idx_device_asset_links_asset ON device_asset_links(epandian_id);
@@ -116,11 +137,14 @@ pub fn migrate(connection: &Connection) -> Result<(), ApiError> {
             address TEXT NOT NULL,
             network_id INTEGER,
             mac TEXT NOT NULL DEFAULT '',
+            adapter TEXT NOT NULL DEFAULT '',
+            virtual INTEGER NOT NULL DEFAULT 0,
             source TEXT NOT NULL DEFAULT 'agent' CHECK(source IN ('agent','arp','manual')),
             confidence INTEGER NOT NULL DEFAULT 100,
             state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','stale','conflict','released')),
             first_seen TEXT NOT NULL,
             last_seen TEXT NOT NULL,
+            merged_from TEXT NOT NULL DEFAULT '',
             PRIMARY KEY(client_id, address)
         );
         CREATE INDEX IF NOT EXISTS idx_device_ip_bindings_address ON device_ip_bindings(address);
@@ -140,6 +164,30 @@ pub fn migrate(connection: &Connection) -> Result<(), ApiError> {
             UNIQUE(kind, subject_type, subject_id)
         );
         CREATE INDEX IF NOT EXISTS idx_linkage_anomalies_status ON linkage_anomalies(status, kind);",
+    )?;
+    ensure_column(
+        connection,
+        "device_asset_links",
+        "merged_from",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        connection,
+        "device_ip_bindings",
+        "adapter",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        connection,
+        "device_ip_bindings",
+        "virtual",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        connection,
+        "device_ip_bindings",
+        "merged_from",
+        "TEXT NOT NULL DEFAULT ''",
     )?;
     let backfilled: Option<String> = connection
         .query_row(
@@ -367,7 +415,8 @@ fn upsert_manual_link_row(
             state = 'confirmed',
             evidence_json = excluded.evidence_json,
             confirmed_at = excluded.confirmed_at,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            merged_from = ''",
         params![
             client_id,
             scope,
@@ -395,39 +444,149 @@ fn network_for_address(db: &Connection, address: &str) -> Result<Option<i64>, Ap
         .optional()?)
 }
 
+/// 虚拟网卡名称关键字：命中时视为虚拟/隧道/回环类接口，不参与 IP 冲突判定。
+const VIRTUAL_INTERFACE_KEYWORDS: &[&str] = &[
+    "vethernet",
+    "vswitch",
+    "hyper-v",
+    "virtualbox",
+    "host-only",
+    "vmware",
+    "vmnet",
+    "loopback",
+    "bluetooth",
+    "蓝牙",
+    "wsl",
+    "docker",
+    "veth",
+    "virbr",
+    "tap-windows",
+    "wintun",
+    "wireguard",
+    "openvpn",
+    "anyconnect",
+    "globalprotect",
+    "zerotier",
+    "tailscale",
+    "clash",
+    "mihomo",
+    "sing-box",
+    "nordlynx",
+    "radmin",
+    "hamachi",
+    "isatap",
+    "teredo",
+    "6to4",
+    "ip-https",
+    "wan miniport",
+    "kernel debug",
+    "parallels",
+    "qemu",
+    "xen",
+    "npcap",
+    "virtual",
+    "虚拟",
+    "vpn",
+    "tunnel",
+    "pseudo",
+];
+
+/// 虚拟化/隧道常用的 MAC 前缀（VirtualBox、VMware、Hyper-V、Xen、QEMU、Docker、TAP）。
+const VIRTUAL_MAC_PREFIXES: &[&str] = &[
+    "0a:00:27", "08:00:27", "00:50:56", "00:0c:29", "00:05:69", "00:1c:14", "00:15:5d", "00:16:3e",
+    "52:54:00", "02:42:", "00:ff",
+];
+
+/// 判定网卡是否为虚拟/隧道类接口：名称关键字优先，其次看 MAC 厂商前缀。
+/// 外接 USB 网卡使用真实厂商 MAC 与普通接口名，不会被误判。
+pub fn is_virtual_interface(name: &str, mac: &str) -> bool {
+    let lowered = name.trim().to_lowercase();
+    if !lowered.is_empty()
+        && VIRTUAL_INTERFACE_KEYWORDS
+            .iter()
+            .any(|keyword| lowered.contains(keyword))
+    {
+        return true;
+    }
+    let normalized = mac.trim().to_lowercase().replace('-', ":");
+    VIRTUAL_MAC_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+}
+
+#[derive(Clone, Default)]
+struct AddressProbe {
+    mac: String,
+    adapter: String,
+    virtual_nic: bool,
+}
+
+fn make_probe(adapter: &str, mac: &str) -> AddressProbe {
+    AddressProbe {
+        mac: mac.trim().to_lowercase(),
+        adapter: adapter.trim().to_string(),
+        virtual_nic: is_virtual_interface(adapter, mac),
+    }
+}
+
 fn upsert_agent_binding(
     db: &Connection,
     client_id: &str,
     address: &str,
-    mac: &str,
+    probe: &AddressProbe,
     observed_at: &str,
 ) -> Result<(), ApiError> {
     let network_id = network_for_address(db, address)?;
     db.execute(
         "INSERT INTO device_ip_bindings
-            (client_id, address, network_id, mac, source, confidence, state, first_seen, last_seen)
-         VALUES (?1, ?2, ?3, ?4, 'agent', 100, 'active', ?5, ?5)
+            (client_id, address, network_id, mac, adapter, virtual, source, confidence, state,
+             first_seen, last_seen)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'agent', 100, 'active', ?7, ?7)
          ON CONFLICT(client_id, address) DO UPDATE SET
             network_id = COALESCE(excluded.network_id, device_ip_bindings.network_id),
             mac = CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE device_ip_bindings.mac END,
+            adapter = CASE WHEN excluded.adapter <> '' THEN excluded.adapter
+                           WHEN excluded.mac <> '' AND excluded.mac <> device_ip_bindings.mac THEN ''
+                           ELSE device_ip_bindings.adapter END,
+            virtual = excluded.virtual,
             source = CASE WHEN device_ip_bindings.source = 'manual' THEN 'manual' ELSE 'agent' END,
             confidence = MAX(device_ip_bindings.confidence, excluded.confidence),
             state = CASE WHEN device_ip_bindings.state = 'released' THEN 'released' ELSE 'active' END,
             last_seen = CASE
                 WHEN julianday(excluded.last_seen) >= julianday(device_ip_bindings.last_seen)
                 THEN excluded.last_seen ELSE device_ip_bindings.last_seen END",
-        params![client_id, address, network_id, mac, observed_at],
+        params![
+            client_id,
+            address,
+            network_id,
+            probe.mac,
+            probe.adapter,
+            i64::from(probe.virtual_nic),
+            observed_at
+        ],
     )?;
     Ok(())
 }
 
 /// 同一地址在 TTL 内被多台设备同时观测时记录 IP 冲突异常。
+/// 虚拟网卡（Hyper-V/WSL、VMware、VirtualBox、VPN 隧道等）各自使用隔离地址段，
+/// 同一地址在不同机器上重复出现属于正常现象，不参与冲突判定。
 fn check_address_conflict(db: &Connection, client_id: &str, address: &str) -> Result<(), ApiError> {
+    let current_virtual: Option<i64> = db
+        .query_row(
+            "SELECT virtual FROM device_ip_bindings WHERE client_id=?1 AND address=?2",
+            params![client_id, address],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if current_virtual.unwrap_or(0) != 0 {
+        return Ok(());
+    }
     let ttl = format!("-{IP_BINDING_TTL_DAYS} days");
     let others: Vec<String> = db
         .prepare(
             "SELECT client_id FROM device_ip_bindings
-             WHERE address=?1 AND client_id<>?2 AND state='active'
+             WHERE address=?1 AND client_id<>?2 AND state='active' AND virtual=0
                AND julianday(last_seen) >= julianday('now', ?3)
              ORDER BY client_id",
         )?
@@ -458,13 +617,13 @@ fn record_observations(
     client_id: &str,
     ips: &[String],
     macs: &[String],
-    pairs: &HashMap<String, String>,
+    probes: &HashMap<String, AddressProbe>,
     observed_at: &str,
 ) -> Result<Vec<String>, ApiError> {
-    let fallback_mac = if macs.len() == 1 {
-        macs[0].trim().to_lowercase()
+    let fallback = if macs.len() == 1 {
+        Some(make_probe("", &macs[0]))
     } else {
-        String::new()
+        None
     };
     let mut addresses = Vec::new();
     let mut seen = HashSet::new();
@@ -479,12 +638,24 @@ fn record_observations(
         if !seen.insert(address.clone()) {
             continue;
         }
-        let mac = pairs
-            .get(&address)
-            .cloned()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| fallback_mac.clone());
-        upsert_agent_binding(db, client_id, &address, &mac, observed_at)?;
+        let mut probe = match (probes.get(&address), &fallback) {
+            (Some(found), Some(extra)) => AddressProbe {
+                mac: if found.mac.is_empty() {
+                    extra.mac.clone()
+                } else {
+                    found.mac.clone()
+                },
+                adapter: found.adapter.clone(),
+                virtual_nic: found.virtual_nic,
+            },
+            (Some(found), None) => found.clone(),
+            (None, Some(extra)) => extra.clone(),
+            (None, None) => AddressProbe::default(),
+        };
+        if !probe.mac.is_empty() && is_virtual_interface("", &probe.mac) {
+            probe.virtual_nic = true;
+        }
+        upsert_agent_binding(db, client_id, &address, &probe, observed_at)?;
         addresses.push(address);
     }
     for address in &addresses {
@@ -504,50 +675,87 @@ pub fn record_address_observation(
     if ips.is_empty() {
         return Ok(());
     }
-    let pairs = HashMap::new();
-    record_observations(db, client_id, ips, macs, &pairs, observed_at)?;
+    let probes = HashMap::new();
+    record_observations(db, client_id, ips, macs, &probes, observed_at)?;
     Ok(())
 }
 
-/// 遥测上报时按网卡配对 MAC 后写入绑定；`payload.network` 提供 IP 与 MAC 的对应关系。
+/// 提取遥测中的地址、网卡名称与 MAC 对应关系；虚拟网卡标志随网卡一线写入绑定。
+fn collect_telemetry_addresses(
+    payload: &furnace_protocol::TelemetryPayload,
+) -> (Vec<String>, HashMap<String, AddressProbe>) {
+    let mut probes: HashMap<String, AddressProbe> = HashMap::new();
+    let mut addresses: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |address: String| {
+        if seen.insert(address.clone()) {
+            addresses.push(address);
+        }
+    };
+    for network in &payload.network {
+        let mac = network.mac_address.as_deref().unwrap_or("");
+        let probe = make_probe(&network.name, mac);
+        for ip in &network.ip_addresses {
+            if let Ok(parsed) = ip.trim().parse::<IpAddr>()
+                && !parsed.is_loopback()
+            {
+                let address = parsed.to_string();
+                probes.insert(address.clone(), probe.clone());
+                push(address);
+            }
+        }
+    }
+    for ip in &payload.ip_addresses {
+        if let Ok(parsed) = ip.trim().parse::<IpAddr>()
+            && !parsed.is_loopback()
+        {
+            push(parsed.to_string());
+        }
+    }
+    (addresses, probes)
+}
+
+/// 快照硬件网卡（物理网卡）提供地址与网卡名对应关系，作为遥测缺失时的补充。
+fn snapshot_probes(snapshot_json: Option<&str>) -> HashMap<String, AddressProbe> {
+    let Some(value) = snapshot_json.and_then(|text| serde_json::from_str::<Value>(text).ok())
+    else {
+        return HashMap::new();
+    };
+    let mut probes = HashMap::new();
+    let Some(adapters) = value.pointer("/hardware/network").and_then(Value::as_array) else {
+        return probes;
+    };
+    for adapter in adapters {
+        let name = adapter.get("name").and_then(Value::as_str).unwrap_or("");
+        let mac = adapter
+            .get("mac_address")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let probe = make_probe(name, mac);
+        let Some(ips) = adapter.get("ip_addresses").and_then(Value::as_array) else {
+            continue;
+        };
+        for ip in ips {
+            if let Some(parsed) = ip
+                .as_str()
+                .and_then(|raw| raw.trim().parse::<IpAddr>().ok())
+                .filter(|parsed| !parsed.is_loopback())
+            {
+                probes.insert(parsed.to_string(), probe.clone());
+            }
+        }
+    }
+    probes
+}
+
+/// 遥测上报时按网卡配对 MAC 与网卡名后写入绑定；`payload.network` 提供 IP、MAC 与接口名。
 pub fn record_telemetry_observations(
     db: &Connection,
     client_id: &str,
     payload: &furnace_protocol::TelemetryPayload,
     observed_at: &str,
 ) -> Result<(), ApiError> {
-    let mut pairs: HashMap<String, String> = HashMap::new();
-    let mut addresses: Vec<String> = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push = |raw: &str| {
-        if let Ok(parsed) = raw.trim().parse::<IpAddr>()
-            && !parsed.is_loopback()
-        {
-            let address = parsed.to_string();
-            if seen.insert(address.clone()) {
-                addresses.push(address);
-            }
-        }
-    };
-    for network in &payload.network {
-        let mac = network
-            .mac_address
-            .as_deref()
-            .map(|value| value.trim().to_lowercase())
-            .filter(|value| !value.is_empty());
-        for ip in &network.ip_addresses {
-            if let Ok(parsed) = ip.trim().parse::<IpAddr>() {
-                let address = parsed.to_string();
-                if let Some(mac) = &mac {
-                    pairs.insert(address.clone(), mac.clone());
-                }
-            }
-            push(ip);
-        }
-    }
-    for ip in &payload.ip_addresses {
-        push(ip);
-    }
+    let (addresses, probes) = collect_telemetry_addresses(payload);
     if addresses.is_empty() {
         return Ok(());
     }
@@ -556,7 +764,7 @@ pub fn record_telemetry_observations(
         client_id,
         &addresses,
         &payload.mac_addresses,
-        &pairs,
+        &probes,
         observed_at,
     )?;
     Ok(())
@@ -579,6 +787,7 @@ struct DeviceInfo {
     serial_norm: String,
     ips: Vec<String>,
     macs: Vec<String>,
+    snapshot_json: Option<String>,
     telemetry_json: Option<String>,
     telemetry_at: Option<String>,
     user_name: Option<String>,
@@ -596,6 +805,21 @@ struct LinkRow {
 /// 统一对账：资产/设备关联、IP 绑定过期与冲突、联动异常检测与恢复。
 pub fn reconcile(db: &Connection) -> Result<Value, ApiError> {
     let now = now_rfc3339();
+
+    // 已删除（含历史软删除/合并源）设备不再保留活跃关联与绑定，避免幽灵数据持续刷新。
+    // 合并时迁移到存活设备的手工关联已归属于目标设备，不受影响。
+    db.execute(
+        "UPDATE device_asset_links SET state='released', updated_at=?1
+         WHERE state <> 'released'
+           AND client_id IN (SELECT client_id FROM clients WHERE deleted_at IS NOT NULL)",
+        params![now],
+    )?;
+    db.execute(
+        "UPDATE device_ip_bindings SET state='released'
+         WHERE state <> 'released'
+           AND client_id IN (SELECT client_id FROM clients WHERE deleted_at IS NOT NULL)",
+        [],
+    )?;
 
     // 1. 资产存在状态投影到关联表：缺失标 stale，恢复后回到原状态。
     db.execute(
@@ -687,6 +911,7 @@ pub fn reconcile(db: &Connection) -> Result<Value, ApiError> {
                 serial_norm,
                 ips: parse_json_strings(row.get::<_, Option<String>>(3)?.as_deref()),
                 macs: parse_json_strings(row.get::<_, Option<String>>(4)?.as_deref()),
+                snapshot_json,
                 telemetry_json: row.get(5)?,
                 telemetry_at: row.get(6)?,
                 user_name: row.get(7)?,
@@ -827,30 +1052,15 @@ pub fn reconcile(db: &Connection) -> Result<Value, ApiError> {
 
     // 4. 设备地址观测写入绑定并刷新过期状态。
     for device in &devices {
-        let pairs: HashMap<String, String> = device
+        let mut probes = snapshot_probes(device.snapshot_json.as_deref());
+        if let Some(payload) = device
             .telemetry_json
             .as_deref()
             .and_then(|text| serde_json::from_str::<furnace_protocol::TelemetryPayload>(text).ok())
-            .map(|payload| {
-                let mut map = HashMap::new();
-                for network in &payload.network {
-                    let Some(mac) = network
-                        .mac_address
-                        .as_deref()
-                        .map(|value| value.trim().to_lowercase())
-                        .filter(|value| !value.is_empty())
-                    else {
-                        continue;
-                    };
-                    for ip in &network.ip_addresses {
-                        if let Ok(parsed) = ip.trim().parse::<IpAddr>() {
-                            map.insert(parsed.to_string(), mac.clone());
-                        }
-                    }
-                }
-                map
-            })
-            .unwrap_or_default();
+        {
+            let (_, telemetry_probes) = collect_telemetry_addresses(&payload);
+            probes.extend(telemetry_probes);
+        }
         let observed_at = device
             .telemetry_at
             .as_deref()
@@ -860,7 +1070,7 @@ pub fn reconcile(db: &Connection) -> Result<Value, ApiError> {
             &device.client_id,
             &device.ips,
             &device.macs,
-            &pairs,
+            &probes,
             observed_at,
         )?;
     }
@@ -875,11 +1085,11 @@ pub fn reconcile(db: &Connection) -> Result<Value, ApiError> {
     // 5. 联动异常检测。
     let mut detected: HashSet<(String, String, String)> = HashSet::new();
 
-    // 5.1 IP 冲突：活跃绑定中同一地址被多台设备观测。
+    // 5.1 IP 冲突：活跃绑定中同一地址被多台设备观测（排除虚拟/隧道网卡）。
     let binding_rows: Vec<(String, String)> = db
         .prepare(
             "SELECT address, client_id FROM device_ip_bindings
-             WHERE state='active' ORDER BY address, client_id",
+             WHERE state='active' AND virtual=0 ORDER BY address, client_id",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1188,9 +1398,10 @@ pub fn address_links(
 ) -> Result<HashMap<String, Value>, ApiError> {
     let mut result = HashMap::new();
     for address in addresses {
-        let binding: Option<(String, String, String, i64, String, String, String)> = db
+        let binding: Option<(String, String, String, i64, String, String, String, String, i64)> = db
             .query_row(
-                "SELECT b.client_id, b.mac, b.source, b.confidence, b.state, b.first_seen, b.last_seen
+                "SELECT b.client_id, b.mac, b.source, b.confidence, b.state, b.first_seen, b.last_seen,
+                        b.adapter, b.virtual
                  FROM device_ip_bindings b
                  WHERE b.address=?1 AND b.state <> 'released'
                  ORDER BY CASE b.state WHEN 'active' THEN 0 ELSE 1 END,
@@ -1206,11 +1417,23 @@ pub fn address_links(
                         row.get(4)?,
                         row.get(5)?,
                         row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((client_id, mac, source, confidence, state, first_seen, last_seen)) = binding
+        let Some((
+            client_id,
+            mac,
+            source,
+            confidence,
+            state,
+            first_seen,
+            last_seen,
+            adapter,
+            virtual_nic,
+        )) = binding
         else {
             continue;
         };
@@ -1249,6 +1472,8 @@ pub fn address_links(
                 "device_name": device_name,
                 "online": online(&device_last_seen),
                 "mac": mac,
+                "adapter": adapter,
+                "virtual": virtual_nic != 0,
                 "source": source,
                 "confidence": confidence,
                 "state": state,
@@ -1274,11 +1499,13 @@ fn device_bindings(db: &Connection, client_id: &str) -> Result<(Vec<Value>, Vec<
         i64,
         String,
         String,
+        i64,
+        String,
         String,
     )> = db
         .prepare(
             "SELECT b.address, b.network_id, COALESCE(n.cidr,''), b.mac, b.source, b.confidence,
-                    b.state, b.first_seen, b.last_seen
+                    b.state, b.adapter, b.virtual, b.first_seen, b.last_seen
              FROM device_ip_bindings b
              LEFT JOIN ipam_networks n ON n.id=b.network_id
              WHERE b.client_id=?1
@@ -1295,19 +1522,34 @@ fn device_bindings(db: &Connection, client_id: &str) -> Result<(Vec<Value>, Vec<
                 row.get(6)?,
                 row.get(7)?,
                 row.get(8)?,
+                row.get(9)?,
+                row.get(10)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut current = Vec::new();
     let mut history = Vec::new();
-    for (address, network_id, network, mac, source, confidence, state, first_seen, last_seen) in
-        rows
+    for (
+        address,
+        network_id,
+        network,
+        mac,
+        source,
+        confidence,
+        state,
+        adapter,
+        virtual_nic,
+        first_seen,
+        last_seen,
+    ) in rows
     {
         let item = json!({
             "address": address,
             "network_id": network_id,
             "network": network,
             "mac": mac,
+            "adapter": adapter,
+            "virtual": virtual_nic != 0,
             "source": source,
             "confidence": confidence,
             "state": state,
@@ -2129,7 +2371,8 @@ fn confirm_link_sync(db: &Connection, request: &ConfirmLinkRequest) -> Result<Va
             state = 'confirmed',
             evidence_json = excluded.evidence_json,
             confirmed_at = excluded.confirmed_at,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            merged_from = ''",
         params![
             client_id,
             scope,
@@ -2303,7 +2546,7 @@ fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Va
     if let Some(other) = db
         .query_row(
             "SELECT client_id FROM device_ip_bindings
-             WHERE address=?1 AND client_id<>?2 AND state='active' LIMIT 1",
+             WHERE address=?1 AND client_id<>?2 AND state='active' AND virtual=0 LIMIT 1",
             params![address, client_id],
             |row| row.get::<_, String>(0),
         )
@@ -2333,21 +2576,31 @@ fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Va
         .as_deref()
         .map(|value| value.trim().to_lowercase())
         .unwrap_or_default();
-    let now = now_rfc3339();
+    let (now, virtual_nic) = (now_rfc3339(), is_virtual_interface("", &mac));
     db.execute(
         "INSERT INTO device_ip_bindings
-            (client_id, address, network_id, mac, source, confidence, state, first_seen, last_seen)
-         VALUES (?1, ?2, ?3, ?4, 'manual', 100, 'active', ?5, ?5)
+            (client_id, address, network_id, mac, adapter, virtual, source, confidence, state,
+             first_seen, last_seen)
+         VALUES (?1, ?2, ?3, ?4, '', ?5, 'manual', 100, 'active', ?6, ?6)
          ON CONFLICT(client_id, address) DO UPDATE SET
             network_id = excluded.network_id,
             mac = CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE device_ip_bindings.mac END,
+            virtual = excluded.virtual,
             source = 'manual',
             confidence = 100,
             state = 'active',
             first_seen = CASE WHEN device_ip_bindings.state='released' THEN excluded.first_seen
                               ELSE device_ip_bindings.first_seen END,
-            last_seen = excluded.last_seen",
-        params![client_id, address, network_id, mac, now],
+            last_seen = excluded.last_seen,
+            merged_from = ''",
+        params![
+            client_id,
+            address,
+            network_id,
+            mac,
+            i64::from(virtual_nic),
+            now
+        ],
     )?;
     check_address_conflict(db, client_id, &address)?;
     audit(
@@ -2392,6 +2645,234 @@ fn release_address_sync(
         &format!("address={address}"),
     )?;
     Ok(json!({"ok": true}))
+}
+
+/* ---------------- 设备删除与身份合并联动 ---------------- */
+
+/// 设备被硬删除前清理其地址绑定、资产关联与设备级异常。
+pub fn on_client_deleted(db: &Connection, client_id: &str) -> Result<(), ApiError> {
+    db.execute(
+        "DELETE FROM device_ip_bindings WHERE client_id=?1",
+        params![client_id],
+    )?;
+    db.execute(
+        "DELETE FROM device_asset_links WHERE client_id=?1",
+        params![client_id],
+    )?;
+    db.execute(
+        "DELETE FROM linkage_anomalies WHERE subject_type='device' AND subject_id=?1",
+        params![client_id],
+    )?;
+    Ok(())
+}
+
+/// 已停用（软删除/合并源）设备仍在上报时拒绝写入，避免幽灵快照与绑定继续刷新。
+pub fn reject_deleted_client(db: &Connection, client_id: &str) -> Result<(), ApiError> {
+    let deleted: Option<Option<String>> = db
+        .query_row(
+            "SELECT deleted_at FROM clients WHERE client_id=?1",
+            params![client_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(Some(_)) = deleted {
+        return Err(ApiError::new(
+            StatusCode::GONE,
+            "设备已删除或已合并，停止接收该设备上报",
+        ));
+    }
+    Ok(())
+}
+
+/// 身份合并：人工确认的资产关联与手工地址绑定迁移到目标设备（保留来源标记以便撤销）；
+/// 自动建议与观测绑定释放，由合并后的对账依据目标设备数据重建。
+pub fn on_identity_merge(db: &Connection, source: &str, target: &str) -> Result<(), ApiError> {
+    let now = now_rfc3339();
+    let links: Vec<(i64, String, String, String)> = db
+        .prepare(
+            "SELECT id, scope, part_kind, serial_norm FROM device_asset_links
+             WHERE client_id=?1 AND source='manual' AND state <> 'released'",
+        )?
+        .query_map(params![source], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, scope, part_kind, serial_norm) in links {
+        let occupied: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM device_asset_links
+             WHERE client_id=?1 AND scope=?2 AND part_kind=?3 AND serial_norm=?4
+               AND state <> 'released')",
+            params![target, scope, part_kind, serial_norm],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            db.execute(
+                "UPDATE device_asset_links SET state='released', updated_at=?1 WHERE id=?2",
+                params![now, id],
+            )?;
+        } else {
+            db.execute(
+                "DELETE FROM device_asset_links
+                 WHERE client_id=?1 AND scope=?2 AND part_kind=?3 AND serial_norm=?4
+                   AND state='released'",
+                params![target, scope, part_kind, serial_norm],
+            )?;
+            db.execute(
+                "UPDATE device_asset_links
+                 SET client_id=?1, merged_from=?2, updated_at=?3 WHERE id=?4",
+                params![target, source, now, id],
+            )?;
+        }
+    }
+    db.execute(
+        "UPDATE device_asset_links SET state='released', updated_at=?1
+         WHERE client_id=?2 AND state <> 'released'",
+        params![now, source],
+    )?;
+
+    let bindings: Vec<String> = db
+        .prepare(
+            "SELECT address FROM device_ip_bindings
+             WHERE client_id=?1 AND source='manual' AND state <> 'released'",
+        )?
+        .query_map(params![source], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for address in bindings {
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT state FROM device_ip_bindings WHERE client_id=?1 AND address=?2",
+                params![target, address],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing.as_deref() {
+            Some(state) if state != "released" => {
+                db.execute(
+                    "UPDATE device_ip_bindings SET state='released'
+                     WHERE client_id=?1 AND address=?2",
+                    params![source, address],
+                )?;
+            }
+            Some(_) => {
+                db.execute(
+                    "DELETE FROM device_ip_bindings WHERE client_id=?1 AND address=?2",
+                    params![target, address],
+                )?;
+                db.execute(
+                    "UPDATE device_ip_bindings
+                     SET client_id=?1, merged_from=?2, state='active'
+                     WHERE client_id=?3 AND address=?4",
+                    params![target, source, source, address],
+                )?;
+            }
+            None => {
+                db.execute(
+                    "UPDATE device_ip_bindings SET client_id=?1, merged_from=?2
+                     WHERE client_id=?3 AND address=?4",
+                    params![target, source, source, address],
+                )?;
+            }
+        }
+    }
+    db.execute(
+        "UPDATE device_ip_bindings SET state='released'
+         WHERE client_id=?1 AND state <> 'released'",
+        params![source],
+    )?;
+    Ok(())
+}
+
+/// 撤销身份合并：把合并时迁移的人工资产关联与手工地址绑定迁回源设备并清除来源标记；
+/// 释放双方自动观测绑定，由随后对账按各自快照与遥测重建。
+pub fn on_identity_undo(db: &Connection, source: &str, target: &str) -> Result<(), ApiError> {
+    let now = now_rfc3339();
+    let links: Vec<(i64, String, String, String)> = db
+        .prepare(
+            "SELECT id, scope, part_kind, serial_norm FROM device_asset_links
+             WHERE client_id=?1 AND merged_from=?2 AND state <> 'released'",
+        )?
+        .query_map(params![target, source], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, scope, part_kind, serial_norm) in links {
+        let occupied: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM device_asset_links
+             WHERE client_id=?1 AND scope=?2 AND part_kind=?3 AND serial_norm=?4
+               AND state <> 'released')",
+            params![source, scope, part_kind, serial_norm],
+            |row| row.get(0),
+        )?;
+        if occupied {
+            db.execute(
+                "UPDATE device_asset_links SET state='released', updated_at=?1 WHERE id=?2",
+                params![now, id],
+            )?;
+        } else {
+            db.execute(
+                "DELETE FROM device_asset_links
+                 WHERE client_id=?1 AND scope=?2 AND part_kind=?3 AND serial_norm=?4
+                   AND state='released'",
+                params![source, scope, part_kind, serial_norm],
+            )?;
+            db.execute(
+                "UPDATE device_asset_links
+                 SET client_id=?1, merged_from='', updated_at=?2 WHERE id=?3",
+                params![source, now, id],
+            )?;
+        }
+    }
+
+    let bindings: Vec<String> = db
+        .prepare(
+            "SELECT address FROM device_ip_bindings
+             WHERE client_id=?1 AND merged_from=?2 AND state <> 'released'",
+        )?
+        .query_map(params![target, source], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for address in bindings {
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT state FROM device_ip_bindings WHERE client_id=?1 AND address=?2",
+                params![source, address],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing.as_deref() {
+            Some(state) if state != "released" => {
+                db.execute(
+                    "UPDATE device_ip_bindings SET state='released'
+                     WHERE client_id=?1 AND address=?2",
+                    params![target, address],
+                )?;
+            }
+            Some(_) => {
+                db.execute(
+                    "DELETE FROM device_ip_bindings WHERE client_id=?1 AND address=?2",
+                    params![source, address],
+                )?;
+                db.execute(
+                    "UPDATE device_ip_bindings
+                     SET client_id=?1, merged_from='', state='active'
+                     WHERE client_id=?2 AND address=?3",
+                    params![source, target, address],
+                )?;
+            }
+            None => {
+                db.execute(
+                    "UPDATE device_ip_bindings SET client_id=?1, merged_from=''
+                     WHERE client_id=?2 AND address=?3",
+                    params![source, target, address],
+                )?;
+            }
+        }
+    }
+    db.execute(
+        "UPDATE device_ip_bindings SET state='released'
+         WHERE client_id IN (?1, ?2) AND source <> 'manual' AND state='active'",
+        params![source, target],
+    )?;
+    Ok(())
 }
 
 /* ---------------- 旧部件确认接口的联动投影 ---------------- */
@@ -2503,6 +2984,127 @@ pub async fn reconcile_now(State(state): State<AppState>) -> Result<Json<Value>,
     Ok(Json(value))
 }
 
+fn client_display_name(db: &Connection, client_id: &str) -> Result<String, ApiError> {
+    Ok(db
+        .query_row(
+            "SELECT COALESCE(NULLIF(note,''), NULLIF(hostname,''), client_id)
+             FROM clients WHERE client_id=?1",
+            params![client_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| client_id.to_string()))
+}
+
+fn anomaly_subject_name(
+    db: &Connection,
+    subject_type: &str,
+    subject_id: &str,
+) -> Result<String, ApiError> {
+    let name: Option<String> = match subject_type {
+        "device" => client_display_name(db, subject_id).ok(),
+        "asset" => db
+            .query_row(
+                "SELECT COALESCE(NULLIF(asset_name,''), NULLIF(asset_code,''), epandian_id)
+                 FROM it_assets WHERE epandian_id=?1",
+                params![subject_id],
+                |row| row.get(0),
+            )
+            .optional()?,
+        _ => None,
+    };
+    Ok(name.unwrap_or_else(|| subject_id.to_string()))
+}
+
+fn enrich_anomaly_detail(db: &Connection, kind: &str, detail: &mut Value) -> Result<(), ApiError> {
+    if kind == "ip_conflict"
+        && let Some(clients) = detail.get("clients").and_then(Value::as_array)
+    {
+        let mut names = Vec::new();
+        for client in clients {
+            if let Some(id) = client.as_str() {
+                names.push(client_display_name(db, id)?);
+            }
+        }
+        if let Some(object) = detail.as_object_mut() {
+            object.insert("client_names".into(), json!(names));
+        }
+    }
+    Ok(())
+}
+
+fn anomaly_list_value(db: &Connection, status: &str, limit: i64) -> Result<Value, ApiError> {
+    let rows: Vec<(
+        i64,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    )> = db
+        .prepare(
+            "SELECT id, kind, severity, subject_type, subject_id, detail_json, status,
+                    first_seen, last_seen, resolved_at
+             FROM linkage_anomalies
+             WHERE (?1='all' OR status=?1)
+             ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'ignored' THEN 1 ELSE 2 END,
+                      last_seen DESC, id DESC
+             LIMIT ?2",
+        )?
+        .query_map(params![status, limit], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+                row.get(9)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut items = Vec::new();
+    for (
+        id,
+        kind,
+        severity,
+        subject_type,
+        subject_id,
+        detail_json,
+        row_status,
+        first_seen,
+        last_seen,
+        resolved_at,
+    ) in rows
+    {
+        let mut detail = serde_json::from_str::<Value>(&detail_json).unwrap_or(Value::Null);
+        enrich_anomaly_detail(db, &kind, &mut detail)?;
+        let subject_name = anomaly_subject_name(db, &subject_type, &subject_id)?;
+        items.push(json!({
+            "id": id,
+            "kind": kind,
+            "severity": severity,
+            "subject_type": subject_type,
+            "subject_id": subject_id,
+            "subject_name": subject_name,
+            "detail": detail,
+            "status": row_status,
+            "first_seen": first_seen,
+            "last_seen": last_seen,
+            "resolved_at": resolved_at,
+        }));
+    }
+    let total = items.len();
+    Ok(json!({"items": items, "total": total}))
+}
+
 pub async fn anomalies(
     State(state): State<AppState>,
     JsonQuery(query): JsonQuery<AnomalyQuery>,
@@ -2510,63 +3112,57 @@ pub async fn anomalies(
     let status = query
         .status
         .as_deref()
-        .filter(|value| matches!(*value, "open" | "resolved" | "ignored"))
+        .filter(|value| matches!(*value, "open" | "resolved" | "ignored" | "all"))
         .unwrap_or("open")
         .to_string();
-    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let limit = query.limit.unwrap_or(200).clamp(1, 500);
     let value = state
-        .with_database(move |db| {
-            let rows: Vec<(i64, String, String, String, String, String, String, String, Option<String>)> = db
-                .prepare(
-                    "SELECT id, kind, severity, subject_type, subject_id, detail_json, first_seen,
-                            last_seen, resolved_at
-                     FROM linkage_anomalies WHERE status=?1 ORDER BY last_seen DESC LIMIT ?2",
-                )?
-                .query_map(params![status, limit], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            let items: Vec<Value> = rows
-                .into_iter()
-                .map(
-                    |(
-                        id,
-                        kind,
-                        severity,
-                        subject_type,
-                        subject_id,
-                        detail_json,
-                        first_seen,
-                        last_seen,
-                        resolved_at,
-                    )| {
-                        json!({
-                            "id": id,
-                            "kind": kind,
-                            "severity": severity,
-                            "subject_type": subject_type,
-                            "subject_id": subject_id,
-                            "detail": serde_json::from_str::<Value>(&detail_json).unwrap_or(Value::Null),
-                            "status": status,
-                            "first_seen": first_seen,
-                            "last_seen": last_seen,
-                            "resolved_at": resolved_at,
-                        })
-                    },
-                )
-                .collect();
-            Ok(json!({"items": items, "total": items.len()}))
-        })
+        .with_database(move |db| anomaly_list_value(db, &status, limit))
+        .await?;
+    Ok(Json(value))
+}
+
+fn set_anomaly_status_sync(db: &Connection, id: i64, ignored: bool) -> Result<Value, ApiError> {
+    let now = now_rfc3339();
+    let updated = if ignored {
+        db.execute(
+            "UPDATE linkage_anomalies SET status='ignored', resolved_at=?1 WHERE id=?2",
+            params![now, id],
+        )?
+    } else {
+        db.execute(
+            "UPDATE linkage_anomalies SET status='open', resolved_at=NULL WHERE id=?1",
+            params![id],
+        )?
+    };
+    if updated == 0 {
+        return Err(ApiError::not_found("联动异常"));
+    }
+    let (action, status) = if ignored {
+        ("linkage.anomaly.ignore", "ignored")
+    } else {
+        ("linkage.anomaly.reopen", "open")
+    };
+    audit(db, action, &id.to_string(), status)?;
+    Ok(json!({"ok": true, "id": id, "status": status}))
+}
+
+pub async fn ignore_anomaly(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let value = state
+        .with_database(move |db| set_anomaly_status_sync(db, id, true))
+        .await?;
+    Ok(Json(value))
+}
+
+pub async fn reopen_anomaly(
+    State(state): State<AppState>,
+    JsonPath(id): JsonPath<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let value = state
+        .with_database(move |db| set_anomaly_status_sync(db, id, false))
         .await?;
     Ok(Json(value))
 }
@@ -2974,5 +3570,337 @@ mod tests {
             .filter_map(|item| item["kind"].as_str())
             .collect();
         assert!(asset_kinds.contains(&"serial_mismatch"));
+    }
+    fn telemetry(
+        client: &str,
+        networks: Vec<(&str, &str, Vec<&str>)>,
+    ) -> furnace_protocol::TelemetryPayload {
+        use furnace_protocol::{NetworkTelemetry, TelemetryPayload};
+        let mut ips = Vec::new();
+        let mut macs = Vec::new();
+        let network = networks
+            .into_iter()
+            .map(|(name, mac, addresses)| {
+                if !mac.is_empty() {
+                    macs.push(mac.to_string());
+                }
+                ips.extend(addresses.iter().map(|value| value.to_string()));
+                NetworkTelemetry {
+                    name: name.to_string(),
+                    mac_address: (!mac.is_empty()).then(|| mac.to_string()),
+                    ip_addresses: addresses.into_iter().map(str::to_string).collect(),
+                    interface_index: 0,
+                    interface_index_value: None,
+                    received_bytes_total: 0,
+                    sent_bytes_total: 0,
+                    receive_bytes_per_second: 0,
+                    send_bytes_per_second: 0,
+                    link_speed_bps: 0,
+                    link_speed_bps_value: None,
+                }
+            })
+            .collect();
+        TelemetryPayload {
+            client_id: client.to_string(),
+            network,
+            ip_addresses: ips,
+            mac_addresses: macs,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn 虚拟网卡不产生冲突而外部网卡冲突仍被检出() {
+        assert!(is_virtual_interface("vEthernet (WSL)", ""));
+        assert!(is_virtual_interface("以太网 3", "0A:00:27:00:00:23"));
+        assert!(is_virtual_interface("VMware Network Adapter VMnet8", ""));
+        assert!(is_virtual_interface("WLAN", "00:15:5D:00:00:01"));
+        assert!(!is_virtual_interface(
+            "Realtek USB GbE Family Controller",
+            "00:E0:4C:7C:6E:30"
+        ));
+        assert!(!is_virtual_interface("以太网", "90:65:84:E8:FD:41"));
+
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "c2", "PC2", &now);
+        insert_client(&db, "c3", "PC3", &now);
+        insert_client(&db, "c4", "PC4", &now);
+        record_telemetry_observations(
+            &db,
+            "c1",
+            &telemetry(
+                "c1",
+                vec![(
+                    "VirtualBox Host-Only Network",
+                    "0A:00:27:00:00:23",
+                    vec!["192.168.56.1"],
+                )],
+            ),
+            &now,
+        )
+        .unwrap();
+        record_telemetry_observations(
+            &db,
+            "c2",
+            &telemetry(
+                "c2",
+                vec![("以太网 2", "0A:00:27:00:00:09", vec!["192.168.56.1"])],
+            ),
+            &now,
+        )
+        .unwrap();
+        reconcile(&db).unwrap();
+        let virtual_rows: i64 = db
+            .query_row(
+                "SELECT count(*) FROM device_ip_bindings
+                 WHERE address='192.168.56.1' AND virtual=1 AND adapter<>''",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(virtual_rows, 2);
+        let conflict: i64 = db
+            .query_row(
+                "SELECT count(*) FROM linkage_anomalies
+                 WHERE kind='ip_conflict' AND subject_id='192.168.56.1' AND status='open'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflict, 0);
+
+        record_telemetry_observations(
+            &db,
+            "c3",
+            &telemetry(
+                "c3",
+                vec![("以太网", "00:E0:4C:11:22:33", vec!["10.20.30.40"])],
+            ),
+            &now,
+        )
+        .unwrap();
+        record_telemetry_observations(
+            &db,
+            "c4",
+            &telemetry(
+                "c4",
+                vec![("USB Ethernet", "00:E0:4C:44:55:66", vec!["10.20.30.40"])],
+            ),
+            &now,
+        )
+        .unwrap();
+        reconcile(&db).unwrap();
+        let conflict: i64 = db
+            .query_row(
+                "SELECT count(*) FROM linkage_anomalies
+                 WHERE kind='ip_conflict' AND subject_id='10.20.30.40' AND status='open'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflict, 1);
+    }
+
+    #[test]
+    fn 异常可忽略并在对账中保持与恢复() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "c2", "PC2", &now);
+        record_address_observation(
+            &db,
+            "c1",
+            &["10.0.0.5".to_string()],
+            &["AA:BB:CC:DD:EE:01".to_string()],
+            &now,
+        )
+        .unwrap();
+        record_address_observation(&db, "c2", &["10.0.0.5".to_string()], &[], &now).unwrap();
+        reconcile(&db).unwrap();
+        let id: i64 = db
+            .query_row(
+                "SELECT id FROM linkage_anomalies
+                 WHERE kind='ip_conflict' AND subject_id='10.0.0.5'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let ignored = set_anomaly_status_sync(&db, id, true).unwrap();
+        assert_eq!(ignored["status"], "ignored");
+        reconcile(&db).unwrap();
+        let status: String = db
+            .query_row(
+                "SELECT status FROM linkage_anomalies WHERE id=?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "ignored");
+
+        let listed = anomaly_list_value(&db, "ignored", 50).unwrap();
+        let item = listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        assert_eq!(item["subject_name"], "10.0.0.5");
+        assert_eq!(item["detail"]["client_names"].as_array().unwrap().len(), 2);
+        let open = anomaly_list_value(&db, "open", 50).unwrap();
+        assert_eq!(open["items"].as_array().unwrap().len(), 0);
+
+        set_anomaly_status_sync(&db, id, false).unwrap();
+        reconcile(&db).unwrap();
+        let status: String = db
+            .query_row(
+                "SELECT status FROM linkage_anomalies WHERE id=?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "open");
+        assert!(set_anomaly_status_sync(&db, 999_999, true).is_err());
+    }
+
+    #[test]
+    fn 身份合并迁移手工关联并支持撤销() {
+        let (_temp, mut db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "c2", "PC2", &now);
+        insert_snapshot(&db, "c1", "SN-ABC-123456");
+        insert_asset(&db, "a1", "IT-001", "台式机", "SN-ABC-123456", "张三");
+        confirm_link_sync(
+            &db,
+            &ConfirmLinkRequest {
+                client_id: "c1".into(),
+                epandian_id: "a1".into(),
+                scope: Some("host".into()),
+                part_kind: None,
+                serial: None,
+            },
+        )
+        .unwrap();
+        bind_address_sync(
+            &db,
+            &BindAddressRequest {
+                client_id: "c1".into(),
+                address: "10.1.1.1".into(),
+                network_id: None,
+                mac: Some("00:E0:4C:11:11:11".into()),
+            },
+        )
+        .unwrap();
+
+        let merge = crate::db::merge_identity(&mut db, "c1", "c2").unwrap();
+        let (client_id, merged_from, state): (String, String, String) = db
+            .query_row(
+                "SELECT client_id, merged_from, state FROM device_asset_links
+                 WHERE epandian_id='a1' AND state <> 'released'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (client_id.as_str(), merged_from.as_str(), state.as_str()),
+            ("c2", "c1", "confirmed")
+        );
+        let (bound_client, bound_from, bound_state): (String, String, String) = db
+            .query_row(
+                "SELECT client_id, merged_from, state FROM device_ip_bindings
+                 WHERE address='10.1.1.1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                bound_client.as_str(),
+                bound_from.as_str(),
+                bound_state.as_str()
+            ),
+            ("c2", "c1", "active")
+        );
+        let source_active: i64 = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM device_asset_links WHERE client_id='c1' AND state <> 'released')
+                      + (SELECT count(*) FROM device_ip_bindings WHERE client_id='c1' AND state <> 'released')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(source_active, 0);
+
+        crate::db::undo_identity_merge(&mut db, merge).unwrap();
+        let (client_id, merged_from, state): (String, String, String) = db
+            .query_row(
+                "SELECT client_id, merged_from, state FROM device_asset_links
+                 WHERE epandian_id='a1' AND state <> 'released'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (client_id.as_str(), merged_from.as_str(), state.as_str()),
+            ("c1", "", "confirmed")
+        );
+        let (bound_client, bound_state): (String, String) = db
+            .query_row(
+                "SELECT client_id, state FROM device_ip_bindings WHERE address='10.1.1.1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (bound_client.as_str(), bound_state.as_str()),
+            ("c1", "active")
+        );
+    }
+
+    #[test]
+    fn 软删除设备残留绑定释放并阻止继续上报() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "ghost", "GHOST", &now);
+        db.execute(
+            "UPDATE clients SET deleted_at=?1 WHERE client_id='ghost'",
+            params![now],
+        )
+        .unwrap();
+        record_address_observation(
+            &db,
+            "ghost",
+            &["10.9.9.9".to_string()],
+            &["AA:BB:CC:DD:EE:99".to_string()],
+            &now,
+        )
+        .unwrap();
+        reconcile(&db).unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT state FROM device_ip_bindings WHERE client_id='ghost' AND address='10.9.9.9'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "released");
+
+        let rejected = reject_deleted_client(&db, "ghost").unwrap_err();
+        assert_eq!(rejected.status, StatusCode::GONE);
+        assert!(reject_deleted_client(&db, "c1").is_ok());
+
+        record_address_observation(&db, "c1", &["10.9.9.8".to_string()], &[], &now).unwrap();
+        on_client_deleted(&db, "c1").unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT count(*) FROM device_ip_bindings WHERE client_id='c1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
     }
 }

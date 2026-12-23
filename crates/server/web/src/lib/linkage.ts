@@ -24,6 +24,21 @@ export const LINK_ANOMALY_LABEL: Record<string, string> = {
   ip_conflict: '同一 IP 被多台设备同时观测',
 };
 
+export const LINK_ANOMALY_STATUS_META: Record<string, { label: string; color: string }> = {
+  open: { label: '待处理', color: 'orange' },
+  resolved: { label: '已恢复', color: 'green' },
+  ignored: { label: '已忽略', color: 'default' },
+};
+
+/** 异常主体（设备 / 资产 / 地址）的深链地址。 */
+export function anomalySubjectHref(anomaly: any): string {
+  const id = encodeURIComponent(String(anomaly?.subject_id || ''));
+  if (anomaly?.subject_type === 'device') return `#/devices/${id}?tab=linkage`;
+  if (anomaly?.subject_type === 'asset') return `#/assets?tab=query&asset_id=${id}`;
+  if (anomaly?.subject_type === 'address') return `#/ipam?tab=addresses&search=${id}`;
+  return '#/linkage';
+}
+
 export function linkStateMeta(state?: string | null): { label: string; color: string } {
   return LINK_STATE_META[state || ''] || { label: state || '未知', color: 'default' };
 }

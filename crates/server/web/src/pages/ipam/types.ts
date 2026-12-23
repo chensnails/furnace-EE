@@ -19,6 +19,8 @@ export interface IpamAddressLink {
   device_name: string;
   online: boolean;
   mac?: string;
+  adapter?: string;
+  virtual?: boolean;
   source?: string;
   confidence?: number;
   state?: string;

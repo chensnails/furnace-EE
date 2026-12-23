@@ -529,6 +529,14 @@ pub fn router(state: AppState) -> Router {
         .route("/linkage/reconcile", post(linkage::reconcile_now))
         .route("/linkage/anomalies", get(linkage::anomalies))
         .route(
+            "/linkage/anomalies/{id}/ignore",
+            post(linkage::ignore_anomaly),
+        )
+        .route(
+            "/linkage/anomalies/{id}/reopen",
+            post(linkage::reopen_anomaly),
+        )
+        .route(
             "/linkage/device-asset",
             post(linkage::confirm_link).delete(linkage::release_link),
         )

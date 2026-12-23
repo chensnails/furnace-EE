@@ -284,7 +284,9 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 | GET | `/entities/asset/{epandian_id}` | 资产 360 视图：关联设备、当前 IP、联动异常 |
 | GET | `/search` | 全局搜索设备、资产与 IP（`q`，分组返回） |
 | POST | `/linkage/reconcile` | 立即执行一次联动对账 |
-| GET | `/linkage/anomalies` | 联动异常列表（`status` 取 `open`/`resolved`/`ignored`，`limit` 1–500） |
+| GET | `/linkage/anomalies` | 联动异常列表（`status` 取 `open`/`resolved`/`ignored`/`all`，`limit` 1–500；返回 `subject_name` 与 `detail.client_names`） |
+| POST | `/linkage/anomalies/{id}/ignore` | 忽略联动异常（保留记录，后续对账维持 `ignored`） |
+| POST | `/linkage/anomalies/{id}/reopen` | 恢复联动异常为 `open`，随下次对账重新判定 |
 | POST/DELETE | `/linkage/device-asset` | 人工确认/解除设备-资产关联 |
 | POST/DELETE | `/linkage/device-address` | 人工绑定/解除设备-IP 地址 |
 | POST | `/update/install` | 管理端触发更新操作 |
@@ -297,8 +299,10 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 
 - **人工确认/解除设备-资产**：`POST /api/admin/linkage/device-asset`，请求 `{client_id, epandian_id, scope?, part_kind?, serial?}`；`scope` 为 `host`（默认 `part_kind=computer`）或 `component`。主机确认会同步写入 `asset_code_override` 与 `user_name_override`，并解除同设备其他主机关联。`DELETE` 使用相同字段。
 - **人工绑定/解除地址**：`POST /api/admin/linkage/device-address`，请求 `{client_id, address, network_id?, mac?}`；若该地址已活跃绑定到其他设备返回 409。`DELETE` 请求 `{client_id, address}`。
-- **现有接口追加字段**：`/api/admin/it-assets/assets` 每行追加 `linkage`（单个关联设备摘要：`client_id, device_name, online, state, source, confidence, ip`）；`/api/admin/it-assets/assets/{id}` 追加 `linkage: {devices, anomalies}`；`/api/admin/ipam/addresses` 每行追加 `link: {client_id, device_name, online, mac, source, confidence, state, first_seen, last_seen, asset_epandian_id, asset_code, asset_name, asset_user}`。
-- **匹配与异常规则**：仅当设备硬件序列号（规范化后至少 8 位，过滤占位值）在设备间唯一且精确命中在用资产时生成 `suggested` 关联；人工确认优先且对账不会覆盖；资产缺失时关联变为 `stale`，恢复后回到 `suggested`/`confirmed`。异常类型包括 `asset_missing_online`、`serial_mismatch`、`asset_user_mismatch`、`ip_conflict`，未再检出时自动置为 `resolved`。
+- **现有接口追加字段**：`/api/admin/it-assets/assets` 每行追加 `linkage`（单个关联设备摘要：`client_id, device_name, online, state, source, confidence, ip`）；`/api/admin/it-assets/assets/{id}` 追加 `linkage: {devices, anomalies}`；`/api/admin/ipam/addresses` 每行追加 `link: {client_id, device_name, online, mac, adapter, virtual, source, confidence, state, first_seen, last_seen, asset_epandian_id, asset_code, asset_name, asset_user}`；设备 360 视图的 `current_ips`/`history_ips` 同样包含 `adapter` 与 `virtual`。
+- **匹配与异常规则**：仅当设备硬件序列号（规范化后至少 8 位，过滤占位值）在设备间唯一且精确命中在用资产时生成 `suggested` 关联；人工确认优先且对账不会覆盖；资产缺失时关联变为 `stale`，恢复后回到 `suggested`/`confirmed`。异常类型包括 `asset_missing_online`、`serial_mismatch`、`asset_user_mismatch`、`ip_conflict`，未再检出时自动置为 `resolved`；`ignored` 保持忽略直到调用 `reopen`。
+- **虚拟网卡与冲突判定**：遥测按 `payload.network[].name` 与 MAC 识别虚拟/隧道网卡（Hyper-V/WSL 的 `vEthernet`/`vSwitch`、`VMware`/`VMnet`、`VirtualBox`/`Host-Only`、VPN/隧道关键字，以及 `0A:00:27`、`08:00:27`、`00:50:56`、`00:0C:29`、`00:05:69`、`00:1C:14`、`00:15:5D`、`00:16:3E`、`52:54:00`、`02:42:*`、`00:FF:*` 等 MAC 前缀），写入 `device_ip_bindings.virtual=1` 并保留 `adapter`。虚拟网卡绑定不参与 `ip_conflict` 检测；外接 USB 网卡等真实网卡仍正常判定。绑定过期（7 天未观测）仅对非人工绑定生效。
+- **软删除与身份合并**：对账会释放 `clients.deleted_at` 非空设备（含历史软删除/合并源）的活跃关联与绑定。快照上传（`/upload`）与遥测上报解析到已停用设备时返回 `410`。人工合并设备时，人工确认的资产关联与手工地址绑定迁移至目标设备并记录 `merged_from`；撤销合并时迁回并清除标记；自动关联与观测绑定按合并/撤销后的快照与遥测重建。`POST/DELETE /api/admin/linkage/anomalies/{id}/*` 与合并/删除操作均写入审计日志。
 - **兼容投影**：旧 `/api/admin/assets/components/confirm` 与 `/unlink` 会同步写入/解除新关联表，旧接口行为不变。
 
 ## 6. 令牌管理接口

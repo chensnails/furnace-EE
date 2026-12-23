@@ -72,6 +72,10 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
     return run('reconcile', () => api('/api/admin/linkage/reconcile', { method: 'POST', json: {} }), '联动对账已完成');
   }
 
+  function ignoreAnomaly(id: number) {
+    return run(`ignore:${id}`, () => api(`/api/admin/linkage/anomalies/${id}/ignore`, { method: 'POST', json: {} }), '已忽略该联动异常');
+  }
+
   if (loading && !data) return <Card className="inner-card"><Skeleton active paragraph={{ rows: 6 }} /></Card>;
   if (error && !data) {
     return (
@@ -181,8 +185,10 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
                     <a href={`#/ipam?tab=addresses&search=${encodeURIComponent(item.address)}`}><b>{item.address}</b></a>
                     {stateTag(item.state)}
                     <Tag>{LINK_SOURCE_LABEL[item.source] || item.source}</Tag>
+                    {item.virtual && <Tag color="purple">虚拟网卡</Tag>}
                   </div>
                   <div className="linkage-item-meta">
+                    {item.adapter ? `网卡 ${item.adapter} · ` : ''}
                     {item.network ? `网段 ${item.network} · ` : ''}
                     MAC {item.mac || '—'} · 最近观测 {humanTime(item.last_seen)} · 首次 {humanTime(item.first_seen)}
                   </div>
@@ -206,8 +212,10 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
                           <a href={`#/ipam?tab=addresses&search=${encodeURIComponent(item.address)}`}><b>{item.address}</b></a>
                           {stateTag(item.state)}
                           <Tag>{LINK_SOURCE_LABEL[item.source] || item.source}</Tag>
+                          {item.virtual && <Tag color="purple">虚拟网卡</Tag>}
                         </div>
                         <div className="linkage-item-meta">
+                          {item.adapter ? `网卡 ${item.adapter} · ` : ''}
                           MAC {item.mac || '—'} · 最近观测 {humanTime(item.last_seen)}
                         </div>
                       </li>
@@ -231,6 +239,9 @@ export default function LinkageView({ api, clientId }: { api: any; clientId: str
                     <Typography.Text type="secondary">最近检出 {humanTime(item.last_seen)}</Typography.Text>
                   </div>
                   <div className="linkage-item-meta">{linkAnomalyText(item) || '—'}</div>
+                  <Space wrap size={6} className="linkage-item-actions">
+                    <Button size="small" loading={busy === `ignore:${item.id}`} onClick={() => void ignoreAnomaly(item.id)}>忽略</Button>
+                  </Space>
                 </li>
               ))}
             </ul>

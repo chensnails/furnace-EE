@@ -5,6 +5,7 @@ import {
   DesktopOutlined as IconDesktop, IdcardOutlined as IconIdentity, MenuFoldOutlined, MenuOutlined, MenuUnfoldOutlined, MoreOutlined as IconMore,
   RadarChartOutlined as IconActivity, ReloadOutlined as IconRefresh, ApiOutlined as IconApi, DatabaseOutlined as IconAssets,
   ClusterOutlined as IconNetwork, AppstoreOutlined as IconOverview, ApartmentOutlined as IconNms,
+  WarningOutlined as IconWarning,
 } from '@ant-design/icons';
 import AppErrorBoundary from './AppErrorBoundary';
 import { ErrorState, PageSkeleton } from '../components/StateViews';
@@ -35,6 +36,7 @@ const IdentityPage = lazy(() => import('../pages/IdentityPage'));
 const ApiPage = lazy(() => import('../pages/ApiPage'));
 const AssetsPage = lazy(() => import('../pages/AssetsPage'));
 const IpamPage = lazy(() => import('../pages/IpamPage'));
+const LinkagePage = lazy(() => import('../pages/LinkagePage'));
 const DeviceDetail = lazy(() => import('../pages/DeviceDetail'));
 
 // 把 antd App 上下文里的 message 实例注入 Toast 模块，确保提示跟随当前主题。
@@ -184,6 +186,7 @@ export default function App() {
   // 四大子系统分组：桌面运维、资产、IP 管理、网络管理（待开发）。
   const navItems: any = [
     { key: 'subsystems', label: '子系统总览', icon: <IconOverview /> },
+    { key: 'linkage', label: '联动异常', title: '资产与地址联动异常', icon: <IconWarning /> },
     {
       type: 'group',
       key: 'group-desktop',
@@ -216,9 +219,9 @@ export default function App() {
       children: [{ key: 'nms', label: <span className="nav-label">网络管理<Tag className="nav-tag" variant="filled">待开发</Tag></span>, title: '网络管理系统（待开发）', icon: <IconNms /> }],
     },
   ];
-  const pageLabels: Record<string, string> = { subsystems: '子系统总览', devices: '设备', alerts: '告警', operations: '运维', agents: '节点', identity: '身份', assets: '资产系统', ipam: 'IP 管理', api: '接口', nms: '网络管理系统' };
+  const pageLabels: Record<string, string> = { subsystems: '子系统总览', linkage: '联动异常', devices: '设备', alerts: '告警', operations: '运维', agents: '节点', identity: '身份', assets: '资产系统', ipam: 'IP 管理', api: '接口', nms: '网络管理系统' };
   const subsystemLabels: Record<string, string> = {
-    subsystems: '系统总览', devices: '桌面运维系统', alerts: '桌面运维系统', operations: '桌面运维系统', agents: '桌面运维系统', identity: '桌面运维系统', api: '桌面运维系统',
+    subsystems: '系统总览', linkage: '联动中心', devices: '桌面运维系统', alerts: '桌面运维系统', operations: '桌面运维系统', agents: '桌面运维系统', identity: '桌面运维系统', api: '桌面运维系统',
     assets: '资产系统', ipam: 'IP 管理系统', nms: '网络管理系统',
   };
   const mobileMenu: any = {
@@ -335,6 +338,7 @@ export default function App() {
             <AppErrorBoundary key={active}>
               <Suspense fallback={<PageSkeleton />}>
                 {active === 'subsystems' && <SubsystemsPage api={api} onNavigate={(page: any) => navigate(page)} />}
+                {active === 'linkage' && <LinkagePage api={api} />}
                 {active === 'devices' && !selectedId && (
                   <DevicesPage
                     api={api} onRefresh={refresh} devices={devices} total={devices.length} online={onlineCount} alerts={alerts.filter((item) => item.status !== 'acknowledged').length}
