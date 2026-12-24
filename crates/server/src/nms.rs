@@ -8,6 +8,7 @@
 //! - 所有写操作写入 `admin_audit_log`；LibreNMS 侧始终只读，不修改其设备/告警状态。
 //! - v0 设备响应中的 SNMP `community` 字段不解析、不落库、不进入日志。
 
+pub mod access;
 pub mod librenms;
 
 use crate::api::{AppState, audit};
@@ -16,7 +17,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use librenms::{
-    AlertRow, DeviceRow, LibreNmsClient, LinkRow, PortLive, PortRow, validate_base_url,
+    AlertRow, DeviceRow, FdbRow, LibreNmsClient, LinkRow, PortLive, PortRow, validate_base_url,
 };
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -423,7 +424,18 @@ pub fn migrate(connection: &Connection) -> Result<(), ApiError> {
             ack_at TEXT NOT NULL DEFAULT '',
             synced_at TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_nms_alerts_active ON nms_alerts(active);",
+        CREATE INDEX IF NOT EXISTS idx_nms_alerts_active ON nms_alerts(active);
+        CREATE TABLE IF NOT EXISTS nms_fdb (
+            id INTEGER PRIMARY KEY,
+            device_id INTEGER NOT NULL DEFAULT 0,
+            port_id INTEGER NOT NULL,
+            mac TEXT NOT NULL,
+            vlan INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT '',
+            synced_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_nms_fdb_mac ON nms_fdb(mac);
+        CREATE INDEX IF NOT EXISTS idx_nms_fdb_port ON nms_fdb(port_id);",
     )?;
     Ok(())
 }
@@ -440,6 +452,7 @@ pub struct SyncReport {
     pub ports: i64,
     pub links: i64,
     pub alerts: i64,
+    pub fdb: i64,
     pub linked_assets: i64,
     pub server_version: String,
     pub error: String,
@@ -636,6 +649,27 @@ fn upsert_alerts(db: &Connection, rows: &[AlertRow], synced_at: &str) -> Result<
     Ok(())
 }
 
+/// FDB 是纯只读快照，在 apply_snapshot 事务内全量替换，避免数万条 id 触发 SQLite 参数上限。
+fn upsert_fdb(db: &Connection, rows: &[FdbRow], synced_at: &str) -> Result<(), ApiError> {
+    db.execute("DELETE FROM nms_fdb", [])?;
+    let mut stmt = db.prepare(
+        "INSERT INTO nms_fdb (id, device_id, port_id, mac, vlan, updated_at, synced_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+    )?;
+    for row in rows {
+        stmt.execute(params![
+            row.id,
+            row.device_id,
+            row.port_id,
+            row.mac,
+            row.vlan,
+            row.updated_at,
+            synced_at,
+        ])?;
+    }
+    Ok(())
+}
+
 /// 自动关联：优先序列号精确匹配，其次资产名称含管理 IP / 系统名，再补 IPAM 地址备注。
 fn auto_link_assets(db: &Connection) -> Result<i64, ApiError> {
     let rows: Vec<(i64, String, String, String)> = {
@@ -745,6 +779,7 @@ fn apply_snapshot(
     ports: Vec<(i64, Vec<PortRow>)>,
     links: Vec<LinkRow>,
     alerts: Vec<AlertRow>,
+    fdb: Vec<FdbRow>,
 ) -> Result<SyncReport, ApiError> {
     let synced_at = now_text();
     let tx = db.transaction()?;
@@ -754,12 +789,14 @@ fn apply_snapshot(
     }
     upsert_links(&tx, &links, &synced_at)?;
     upsert_alerts(&tx, &alerts, &synced_at)?;
+    upsert_fdb(&tx, &fdb, &synced_at)?;
     let linked_assets = auto_link_assets(&tx)?;
     let device_count = i64::try_from(devices.len()).unwrap_or(i64::MAX);
     let port_count =
         i64::try_from(ports.iter().map(|(_, rows)| rows.len()).sum::<usize>()).unwrap_or(i64::MAX);
     let link_count = i64::try_from(links.len()).unwrap_or(i64::MAX);
     let alert_count = i64::try_from(alerts.len()).unwrap_or(i64::MAX);
+    let fdb_count = i64::try_from(fdb.len()).unwrap_or(i64::MAX);
     write_sync_status(
         &tx,
         &SyncStatus {
@@ -777,8 +814,8 @@ fn apply_snapshot(
          VALUES('nms.sync', 'librenms', ?1, ?2)",
         params![
             format!(
-                "同步 {} 台设备、{} 个端口、{} 条链路、{} 条告警，关联资产 {} 台",
-                device_count, port_count, link_count, alert_count, linked_assets
+                "同步 {} 台设备、{} 个端口、{} 条链路、{} 条告警、{} 条 FDB，关联资产 {} 台",
+                device_count, port_count, link_count, alert_count, fdb_count, linked_assets
             ),
             synced_at
         ],
@@ -790,6 +827,7 @@ fn apply_snapshot(
         ports: port_count,
         links: link_count,
         alerts: alert_count,
+        fdb: fdb_count,
         linked_assets,
         server_version: system.version.clone(),
         error: String::new(),
@@ -841,8 +879,9 @@ async fn sync_once_inner(state: &AppState) -> Result<SyncReport, ApiError> {
     }
     let links = client.links().await?;
     let alerts = client.alerts().await?;
+    let fdb = client.fdb().await?;
     state
-        .with_database(move |db| apply_snapshot(db, &system, devices, ports, links, alerts))
+        .with_database(move |db| apply_snapshot(db, &system, devices, ports, links, alerts, fdb))
         .await
 }
 
@@ -1456,6 +1495,7 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
             let alerts_active = scalar("SELECT count(*) FROM nms_alerts WHERE active=1")?;
             let alerts_ack =
                 scalar("SELECT count(*) FROM nms_alerts WHERE active=1 AND ack_at<>''")?;
+            let access = access::access_summary(db)?;
             let mut stmt = db.prepare(&format!(
                 "{DEVICE_SELECT} ORDER BY (d.status!='up'), d.display_name COLLATE NOCASE LIMIT 8"
             ))?;
@@ -1507,12 +1547,45 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
                     "active": alerts_active,
                     "acknowledged": alerts_ack,
                 },
+                "access": access,
                 "recent_devices": recent_devices,
                 "recent_alerts": recent_alerts,
                 "down_ports": down_ports,
                 "synced_at": settings.get("last_sync_at").cloned().unwrap_or(Value::Null),
             })))
         })
+        .await
+}
+
+#[derive(Deserialize)]
+pub struct AccessQuery {
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub limit: Option<String>,
+}
+
+/// 终端 → 接入交换机端口定位（按 IP / MAC / 主机名 / 资产线索查询）。
+pub async fn lookup_access(
+    State(state): State<AppState>,
+    Query(query): Query<AccessQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let q = query.q.clone();
+    let limit = access::parse_limit(query.limit);
+    state
+        .with_database(move |db| Ok(Json(access::query_access(db, &q, limit)?)))
+        .await
+}
+
+/// 单台交换机的端口 → 终端反查。
+pub async fn lookup_device_access(
+    State(state): State<AppState>,
+    Path(device_id): Path<i64>,
+    Query(query): Query<AccessQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let limit = access::parse_limit(query.limit);
+    state
+        .with_database(move |db| Ok(Json(access::device_access(db, device_id, limit)?)))
         .await
 }
 
@@ -1842,12 +1915,28 @@ mod tests {
         })))
     }
 
+    async fn mock_fdb(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+        check_legacy(&headers)?;
+        Ok(Json(json!({
+            "status": "ok",
+            "ports_fdb": [
+                {"ports_fdb_id": 501, "device_id": 1, "port_id": 100,
+                 "mac_address": "aa:bb:cc:dd:ee:01", "vlan": 10,
+                 "updated_at": "2026-12-24T01:00:00.000000Z"},
+                {"ports_fdb_id": 502, "device_id": 2, "port_id": 200,
+                 "mac_address": "aa:bb:cc:dd:ee:02", "vlan": 20,
+                 "updated_at": "2026-12-24T01:00:00.000000Z"}
+            ],
+        })))
+    }
+
     async fn spawn_mock() -> (String, tokio::task::JoinHandle<()>) {
         let app = axum::Router::new()
             .route("/api/v1/system", get(mock_system))
             .route("/api/v0/devices", get(mock_devices))
             .route("/api/v1/devices/{id}/ports", get(mock_ports))
             .route("/api/v0/resources/links", get(mock_links))
+            .route("/api/v0/resources/fdb", get(mock_fdb))
             .route("/api/v0/alerts", get(mock_alerts))
             .route(
                 "/api/v0/devices/{host}/ports/{*if_name}",
@@ -2041,6 +2130,25 @@ mod tests {
             [],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO ipam_addresses(address, network_id, notes, mac, updated_at)
+             VALUES('10.100.32.51', 1, '会议室笔记本', 'AA:BB:CC:DD:EE:01', '2026-12-24T00:30:00Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO clients(client_id, hostname, first_seen, last_seen)
+             VALUES('CL-1', 'DESKTOP-FURNACE', '2026-12-24T00:00:00Z', '2026-12-24T01:00:00Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO device_ip_bindings(client_id, address, mac, source, state, confidence, first_seen, last_seen)
+             VALUES('CL-1', '10.100.32.51', 'AA:BB:CC:DD:EE:01', 'agent', 'active', 100,
+                    '2026-12-24T00:00:00Z', '2026-12-24T01:00:00Z')",
+            [],
+        )
+        .unwrap();
         drop(db);
 
         let (status, report) = send_json(&app, "POST", "/api/admin/nms/sync", None).await;
@@ -2050,6 +2158,7 @@ mod tests {
         assert_eq!(report["ports"], 4);
         assert_eq!(report["links"], 1);
         assert_eq!(report["alerts"], 1);
+        assert_eq!(report["fdb"], 2);
         assert_eq!(report["linked_assets"], 1);
         assert_eq!(report["server_version"], "26.12.0");
 
@@ -2167,6 +2276,55 @@ mod tests {
         assert_eq!(overview["alerts"]["acknowledged"], 1);
         assert_eq!(overview["down_ports"][0]["name"], "GigabitEthernet1/0/1");
         assert_eq!(overview["down_ports"][0]["device_id"], 2);
+        assert_eq!(overview["access"]["fdb_entries"], 2);
+        assert_eq!(overview["access"]["known_macs"], 1);
+        assert_eq!(overview["access"]["total_client_macs"], 1);
+        assert_eq!(overview["access"]["coverage_percent"], 100.0);
+
+        // 终端 → 接入端口定位：按 IP、MAC、主机名与设备反查
+        let (status, located) =
+            send_json(&app, "GET", "/api/admin/nms/access?q=10.100.32.51", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(located["total"], 1);
+        assert_eq!(located["items"][0]["hostname"], "DESKTOP-FURNACE");
+        assert_eq!(located["items"][0]["mac_formatted"], "aa:bb:cc:dd:ee:01");
+        assert_eq!(located["items"][0]["confidence"], 95);
+        assert_eq!(located["items"][0]["port"]["name"], "GigabitEthernet1/0/1");
+        assert_eq!(located["items"][0]["port"]["device_id"], 1);
+        assert_eq!(located["items"][0]["port"]["vlan"], 10);
+        let evidence = located["items"][0]["evidence"].as_array().unwrap();
+        assert!(evidence.contains(&json!("终端网卡绑定")));
+        assert!(evidence.contains(&json!("IPAM 地址台账")));
+        assert!(evidence.contains(&json!("LibreNMS FDB")));
+
+        let (status, by_mac) = send_json(
+            &app,
+            "GET",
+            "/api/admin/nms/access?q=aa-bb-cc-dd-ee-02",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(by_mac["total"], 1);
+        // 无身份线索且落在 Down 端口，置信度由 70 降为 55
+        assert_eq!(by_mac["items"][0]["confidence"], 55);
+        assert_eq!(by_mac["items"][0]["evidence"], json!(["LibreNMS FDB"]));
+
+        let (status, by_host) =
+            send_json(&app, "GET", "/api/admin/nms/access?q=DESKTOP-FURNACE", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(by_host["total"], 1);
+
+        let (status, all_access) = send_json(&app, "GET", "/api/admin/nms/access", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(all_access["total"], 2);
+
+        let (status, device_access) =
+            send_json(&app, "GET", "/api/admin/nms/devices/1/access", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(device_access["total"], 1);
+        assert_eq!(device_access["active_ports"], 1);
+        assert_eq!(device_access["items"][0]["mac"], "aabbccddee01");
 
         let (status, subsystems) = send_json(&app, "GET", "/api/admin/subsystems", None).await;
         assert_eq!(status, StatusCode::OK);

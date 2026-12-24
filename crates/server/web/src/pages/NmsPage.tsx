@@ -9,11 +9,12 @@ import OverviewTab from './nms/OverviewTab';
 import DevicesTab from './nms/DevicesTab';
 import AlertsTab from './nms/AlertsTab';
 import LinksTab from './nms/LinksTab';
+import AccessTab from './nms/AccessTab';
 import SettingsTab from './nms/SettingsTab';
 import DeviceDetail from './nms/DeviceDetail';
 
-type TabKey = 'overview' | 'devices' | 'alerts' | 'links' | 'settings';
-const TAB_KEYS: TabKey[] = ['overview', 'devices', 'alerts', 'links', 'settings'];
+type TabKey = 'overview' | 'devices' | 'alerts' | 'links' | 'access' | 'settings';
+const TAB_KEYS: TabKey[] = ['overview', 'devices', 'alerts', 'links', 'access', 'settings'];
 
 /** 网络管理入口：设备详情走 #/nms/devices/<id>?tab=… 深链，列表工作台走 #/nms?tab=…。 */
 export default function NmsPage({ api, params = {}, deviceId = '', tab = '', onNavigate }: any) {
@@ -91,7 +92,7 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
     <PageHeader
       overline="NETWORK MANAGEMENT SYSTEM"
       title="网络管理"
-      description="对接现有 LibreNMS 采集与告警引擎，关联资产台账与 IPAM，提供统一门户、LLDP 链路视图与深链跳转。"
+      description="对接现有 LibreNMS 采集与告警引擎，融合资产台账、IPAM 与终端数据，提供接入端口定位、LLDP 链路与统一门户。"
       extra={
         <Space wrap size={8}>
           {overview && <Tag color="blue">{overview.devices.total} 台设备</Tag>}
@@ -174,6 +175,18 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
             key: 'links',
             label: '链路',
             children: <LinksTab api={api} refreshKey={version} onOpenDevice={(id: number) => openDevice(id)} />,
+          },
+          {
+            key: 'access',
+            label: '接入定位',
+            children: (
+              <AccessTab
+                api={api}
+                baseUrl={settings.base_url}
+                initialQuery={params?.q || ''}
+                onOpenDevice={openDevice}
+              />
+            ),
           },
           {
             key: 'settings',

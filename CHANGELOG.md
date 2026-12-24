@@ -2,6 +2,16 @@
 
 ## 2026-12-24
 
+### 终端接入端口定位（2.5.0）
+- **FDB 只读同步**：LibreNMS 适配器新增 `/api/v0/resources/fdb` 解析（白名单归一化 MAC、VLAN、端口 ID、更新时间；旧版本无该端点时降级为空），新增 `nms_fdb` 表并在单次同步事务内全量替换；同步报告与 `nms.sync` 审计增加 FDB 条数。现场实测 31885 条 FDB、3212 个终端 MAC、979 个活跃接入端口，端口 ID 与 `nms_interfaces.id` 100% 对齐。
+- **融合定位引擎**：新增 `crates/server/src/nms/access.rs`，只读融合 LibreNMS FDB 与 `device_ip_bindings`、`clients`、`ipam_addresses`，按 IP / MAC（任意分隔符）/ 主机名 / IPAM 与资产线索查询「终端 → 接入交换机端口」；输出端口、VLAN、速率、状态、证据链与置信度（终端 agent 95 / 人工 92 / IPAM 90 / 仅 FDB 70，Down 端口 −15、非物理端口 −20、多端口 −5，区间 30–99）。空查询返回已识别终端与最近活跃匿名 FDB；总览增加 `access` 覆盖率统计。
+- **接口**：新增 `GET /api/admin/nms/access?q=&limit=` 与 `GET /api/admin/nms/devices/{id}/access`（交换机端口 → 终端反查）；`/nms/overview` 增加 `access` 字段，同步报告增加 `fdb` 字段。
+- **管理端**：新增「接入定位」标签（统计卡 + 搜索 + 证据链/置信度表格 + LibreNMS 端口深链）与设备详情「接入终端」标签；总览增加终端接入定位概览卡片；深链支持 `#/nms?tab=access&q=...` 与 `#/nms/devices/<id>?tab=access`。
+- **文档与测试**：重写 `docs/nms-development-plan.md` 为方案 B 真实路线（原自研 P0–P3 已废弃）；更新 `README.md`、`docs/program-guide.md`、`docs/api-reference.md`。后端 mock 全链路测试覆盖 FDB 同步、按 IP/MAC/主机名查询、置信度扣分与设备端口反查；前端新增接入定位测试。全工作区 `cargo test`、Clippy、`pnpm verify` 通过。
+- 版本提升至 2.5.0；备份数据库时请一并备份 `nms.key`。
+
+## 2026-12-24
+
 ### 网络管理改为复用现有 LibreNMS（2.4.0）
 - **架构调整（方案 B）**：现场已有 LibreNMS 采集与告警引擎（64 台设备、3420 个端口、1478 个传感器、95 条 LLDP 链路），v2.4.0 将网络管理从 v2.3.0 的自研 SNMP v2c 轮询切换为「LibreNMS 负责采集/RRD/LLDP/告警，Furnace 负责只读快照、资产与 IPAM 关联、统一中文门户与权限审计」，避免重复开发 SNMP 轮询、指标存储与拓扑发现。
 - **LibreNMS 只读适配器**：新增 `crates/server/src/nms/librenms.rs`，隔离 v1（`Authorization: Bearer`）与 v0（`X-Auth-Token`）鉴权差异，支持 `/api/v1/system`、`/api/v0/devices`、`/api/v1/devices/{id}/ports`（分页）、`/api/v0/resources/links`、`/api/v0/alerts` 与 `/api/v0/devices/{host}/ports/{ifName}` 实时端口详情；响应按白名单解析，v0 设备中的明文 SNMP `community` 不落库、不记日志、不返回前端。

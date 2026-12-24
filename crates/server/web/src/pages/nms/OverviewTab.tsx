@@ -202,6 +202,21 @@ export default function OverviewTab({ overview, onOpenTab, onOpenDevice, onSync,
           }
         />
       )}
+      {overview.access && (
+        <Card
+          className="inner-card"
+          size="small"
+          title="终端接入定位"
+          extra={<Button size="small" onClick={() => onOpenTab('access')}>打开接入定位</Button>}
+        >
+          <Space wrap size={16}>
+            <Text>FDB 学习 <b>{overview.access.mac_addresses}</b> 个终端 MAC</Text>
+            <Text>已识别终端 <b>{overview.access.known_macs}</b> / {overview.access.total_client_macs}</Text>
+            <Text>定位覆盖率 <b>{overview.access.coverage_percent}%</b></Text>
+            <Text type="secondary">FDB 同步 {relativeTime(overview.access.fdb_synced_at)}</Text>
+          </Space>
+        </Card>
+      )}
       <Card
         className="inner-card"
         title="Down 物理端口 Top 8"

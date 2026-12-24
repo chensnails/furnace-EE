@@ -1,7 +1,7 @@
 //! LibreNMS 只读 API 客户端与响应解析。
 //!
 //! 新版 JSON:API（`/api/v1/*`）使用 `Authorization: Bearer`；旧版接口（`/api/v0/*`）
-//! 使用 `X-Auth-Token`，用于读取活动告警、LLDP 链路与端口实时速率。所有解析只提取
+//! 使用 `X-Auth-Token`，用于读取活动告警、LLDP 链路、FDB 地址表与端口实时速率。所有解析只提取
 //! 白名单字段，绝不读取或保存 v0 设备响应中的 SNMP `community` 明文。
 
 use crate::error::ApiError;
@@ -83,6 +83,16 @@ pub struct AlertRow {
     pub timestamp: String,
     pub notes: String,
     pub info_json: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FdbRow {
+    pub id: i64,
+    pub device_id: i64,
+    pub port_id: i64,
+    pub mac: String,
+    pub vlan: i64,
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -407,6 +417,47 @@ pub fn parse_links(body: &Value) -> Vec<LinkRow> {
         .collect()
 }
 
+/// 归一化 MAC 为 12 位小写十六进制；非法或全零地址返回空串。
+pub fn normalize_mac(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .filter(|ch| !matches!(ch, ':' | '-' | '.' | ' '))
+        .flat_map(|ch| ch.to_lowercase())
+        .collect();
+    if cleaned.len() != 12 || !cleaned.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return String::new();
+    }
+    if cleaned.chars().all(|ch| ch == '0') {
+        return String::new();
+    }
+    cleaned
+}
+
+pub fn parse_fdb(body: &Value) -> Vec<FdbRow> {
+    let Some(items) = body.get("ports_fdb").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let id = i64_value(item, "ports_fdb_id");
+            let port_id = i64_value(item, "port_id");
+            let mac = normalize_mac(&str_value(item, "mac_address"));
+            if id <= 0 || port_id <= 0 || mac.is_empty() {
+                return None;
+            }
+            Some(FdbRow {
+                id,
+                device_id: i64_value(item, "device_id"),
+                port_id,
+                mac,
+                vlan: i64_value(item, "vlan"),
+                updated_at: str_value(item, "updated_at"),
+            })
+        })
+        .collect()
+}
+
 pub fn parse_alerts(body: &Value) -> Vec<AlertRow> {
     let Some(items) = body.get("alerts").and_then(Value::as_array) else {
         return Vec::new();
@@ -610,6 +661,15 @@ impl LibreNmsClient {
     pub async fn alerts(&self) -> Result<Vec<AlertRow>, ApiError> {
         let body = self.get_json("/api/v0/alerts", true).await?;
         Ok(parse_alerts(&body))
+    }
+
+    /// LibreNMS 已采集的交换机 FDB（端口 MAC 学习表）；旧版本无该端点时返回空列表。
+    pub async fn fdb(&self) -> Result<Vec<FdbRow>, ApiError> {
+        match self.get_json("/api/v0/resources/fdb", true).await {
+            Ok(body) => Ok(parse_fdb(&body)),
+            Err(error) if error.message.contains("HTTP 404") => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn port_detail(&self, hostname: &str, if_name: &str) -> Result<PortLive, ApiError> {

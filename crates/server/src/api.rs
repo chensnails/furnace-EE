@@ -604,6 +604,11 @@ pub fn router(state: AppState) -> Router {
         .route("/nms/alerts", get(crate::nms::list_alerts))
         .route("/nms/alerts/{id}/ack", post(crate::nms::ack_alert))
         .route("/nms/links", get(crate::nms::list_links))
+        .route("/nms/access", get(crate::nms::lookup_access))
+        .route(
+            "/nms/devices/{id}/access",
+            get(crate::nms::lookup_device_access),
+        )
         .route(
             "/nms/settings",
             get(crate::nms::get_settings).put(crate::nms::update_settings),

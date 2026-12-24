@@ -137,10 +137,65 @@ export interface NmsOverview {
   interfaces: { physical_total: number; physical_up: number; physical_down: number };
   links: { active: number };
   alerts: { active: number; acknowledged: number };
+  access?: NmsAccessSummary;
   recent_devices: NmsDevice[];
   recent_alerts: NmsAlert[];
   down_ports: NmsDownPort[];
   synced_at: string;
+}
+
+export interface NmsAccessSummary {
+  fdb_entries: number;
+  mac_addresses: number;
+  active_ports: number;
+  known_macs: number;
+  total_client_macs: number;
+  coverage_percent: number;
+  fdb_synced_at: string;
+}
+
+export interface NmsAccessPort {
+  id: number;
+  device_id: number;
+  device_name: string;
+  device_ip: string;
+  device_asset_code: string;
+  device_asset_name: string;
+  name: string;
+  description: string;
+  oper_status: string;
+  speed_bps: number;
+  vlan: number;
+  is_physical: boolean;
+  fdb_updated_at: string;
+}
+
+export interface NmsAccessHit {
+  fdb_id: number;
+  mac: string;
+  mac_formatted: string;
+  client_id: string;
+  hostname: string;
+  ip_addresses: string[];
+  confidence: number;
+  confidence_label: string;
+  evidence: string[];
+  last_seen: string;
+  port: NmsAccessPort;
+}
+
+export interface NmsAccessResponse {
+  query: string;
+  summary: NmsAccessSummary;
+  total: number;
+  items: NmsAccessHit[];
+}
+
+export interface NmsDeviceAccessResponse {
+  device_id: number;
+  total: number;
+  active_ports: number;
+  items: NmsAccessHit[];
 }
 
 export interface NmsSyncReport {
@@ -288,4 +343,18 @@ export function syncStatusMeta(status?: string | null): { label: string; color: 
 
 export function alertSummary(alert: NmsAlert): string {
   return alert.message || alert.rule_name || 'LibreNMS 告警';
+}
+
+export function confidenceMeta(value?: number | null): { label: string; color: string } {
+  if (value == null) return { label: '未知', color: 'default' };
+  if (value >= 90) return { label: '高', color: 'green' };
+  if (value >= 70) return { label: '中', color: 'blue' };
+  return { label: '低', color: 'orange' };
+}
+
+export function evidenceMeta(label: string): { color: string } {
+  if (label.includes('终端')) return { color: 'green' };
+  if (label.includes('IPAM')) return { color: 'cyan' };
+  if (label.includes('冲突')) return { color: 'red' };
+  return { color: 'blue' };
 }

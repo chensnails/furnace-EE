@@ -16,11 +16,12 @@ import {
   type NmsDevice,
 } from '../../lib/nms';
 import InterfacesPanel from './InterfacesPanel';
+import DeviceAccessTab from './DeviceAccessTab';
 import LinksTab from './LinksTab';
 import AlertsTab from './AlertsTab';
 
 const { Text } = Typography;
-const DETAIL_TABS = ['overview', 'interfaces', 'links', 'metrics', 'alerts'];
+const DETAIL_TABS = ['overview', 'interfaces', 'access', 'links', 'metrics', 'alerts'];
 
 interface DeviceDetailProps {
   api: any;
@@ -276,6 +277,7 @@ export default function DeviceDetail({ api, deviceId, tab, onBack, onTabChange }
         items={[
           { key: 'overview', label: '概况', children: overview },
           { key: 'interfaces', label: `端口（${device.ports_total}）`, children: <InterfacesPanel api={api} deviceId={numericId} version={version} /> },
+          { key: 'access', label: '接入终端', children: <DeviceAccessTab api={api} deviceId={numericId} version={version} /> },
           { key: 'links', label: 'LLDP 链路', children: <LinksTab api={api} refreshKey={version} deviceId={numericId} /> },
           { key: 'metrics', label: '指标趋势', children: metricsCard },
           { key: 'alerts', label: `告警（${device.active_alerts}）`, children: <AlertsTab api={api} deviceId={numericId} refreshKey={version} onChanged={() => setVersion((value) => value + 1)} /> },

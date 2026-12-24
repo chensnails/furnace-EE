@@ -25,6 +25,15 @@ const overview = {
   interfaces: { physical_total: 3420, physical_up: 3400, physical_down: 20 },
   links: { active: 95 },
   alerts: { active: 2, acknowledged: 1 },
+  access: {
+    fdb_entries: 31885,
+    mac_addresses: 3212,
+    active_ports: 979,
+    known_macs: 32,
+    total_client_macs: 57,
+    coverage_percent: 56.1,
+    fdb_synced_at: '2026-12-24T01:00:00Z',
+  },
   recent_devices: [{
     id: 1,
     hostname: '10.100.10.1',
@@ -68,6 +77,39 @@ const overview = {
   synced_at: '2026-12-24T01:00:00Z',
 };
 
+const accessData = {
+  query: '',
+  summary: overview.access,
+  total: 1,
+  items: [{
+    fdb_id: 501,
+    mac: '9c65ebf17c00',
+    mac_formatted: '9c:65:eb:f1:7c:00',
+    client_id: 'CL-1',
+    hostname: 'DESKTOP-FURNACE',
+    ip_addresses: ['10.100.32.51'],
+    confidence: 95,
+    confidence_label: '高',
+    evidence: ['终端网卡绑定', 'LibreNMS FDB'],
+    last_seen: '2026-12-24T01:00:00Z',
+    port: {
+      id: 100,
+      device_id: 1,
+      device_name: '核心交换机',
+      device_ip: '10.100.10.1',
+      device_asset_code: 'AST-0001',
+      device_asset_name: '',
+      name: 'GigabitEthernet1/0/5',
+      description: '',
+      oper_status: 'up',
+      speed_bps: 1_000_000_000,
+      vlan: 10,
+      is_physical: true,
+      fdb_updated_at: '2026-12-24T01:00:00Z',
+    },
+  }],
+};
+
 describe('NmsPage（LibreNMS 集成模式）', () => {
   it('总览展示 LibreNMS 同步统计、Down 端口与活动告警', async () => {
     const api = vi.fn(() => Promise.resolve(overview));
@@ -77,6 +119,24 @@ describe('NmsPage（LibreNMS 集成模式）', () => {
     expect(screen.getAllByText('核心交换机').length).toBeGreaterThan(0);
     expect(screen.getByText('GigabitEthernet0/0/1')).toBeInTheDocument();
     expect(screen.getByText('GigabitEthernet0/0/1 is down')).toBeInTheDocument();
+    expect(screen.getByText('终端接入定位')).toBeInTheDocument();
+    expect(screen.getByText('56.1%')).toBeInTheDocument();
+  });
+
+  it('接入定位可按 IP 查询终端接入交换机端口', async () => {
+    const api = vi.fn((path) => {
+      if (path === '/api/admin/nms/overview') return Promise.resolve(overview);
+      if (path.startsWith('/api/admin/nms/access')) return Promise.resolve(accessData);
+      return Promise.resolve({});
+    });
+    render(<NmsPage api={api} params={{ tab: 'access' }} />);
+    expect(await screen.findByText('DESKTOP-FURNACE')).toBeInTheDocument();
+    expect(screen.getByText('9c:65:eb:f1:7c:00')).toBeInTheDocument();
+    expect(screen.getByText('GigabitEthernet1/0/5')).toBeInTheDocument();
+    expect(screen.getByText('终端网卡绑定')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('查询终端接入端口'), { target: { value: '10.100.32.51' } });
+    fireEvent.click(screen.getByRole('button', { name: /定位/ }));
+    await waitFor(() => expect(api.mock.calls.some(([path]) => path === '/api/admin/nms/access?q=10.100.32.51')).toBe(true));
   });
 
   it('接入设置可测试连接并执行同步', async () => {
