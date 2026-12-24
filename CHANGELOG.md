@@ -2,6 +2,9 @@
 
 ## 2026-12-24
 
+### 路线调整 · 取消拓扑可视化（不涉及 Furnace 版本）
+- 按现场决策**不做拓扑可视化**，原 v2.6.1 分层 SVG 拓扑方案取消；Furnace 继续以「链路」标签与 `GET /api/admin/nms/links` 提供 LLDP 链路查询，拓扑视图直接使用 LibreNMS 自带页面。后续候选项调整为「告警通知与协同」「配置备份（Oxidized/Rancid 评估）」「运维增强」，详见 `docs/nms-development-plan.md` 第 4 节。
+
 ### P0 · 数据与安全治理（现场运维，不涉及 Furnace 版本）
 - **LibreNMS API 令牌轮换**：撤销历史遗留的 3 条 `personal_access_tokens`（曾在对话中出现），在 LibreNMS 侧新建随机 40 字符令牌 `furnace-p0-20261224` 并经 Furnace `PUT /api/admin/nms/settings` 重新录入（AES-256-GCM 密文存于 `nms_integration_secrets`，接口不回传明文）；触发同步确认 `last_sync_status=ok`、64 台设备正常，`admin_audit_log` 的 `nms.settings.update` 仅记录 `token_updated=true`，无明文泄漏。
 - **未关联资产补齐**：11 台未关联设备均因 VRP 系列在 LibreNMS `devices.serial` 为空，而 `entPhysical` 表已采集机箱/主控板序列号；据此回填 10 台设备的 `devices.serial`（并同步到 `nms_devices`），触发同步后由 `auto_link_assets` 按序列号精确匹配，`linked_assets` **53 → 63**，且资产位置与设备 `location` 一致、无重复占用。仅剩 `10.130.20.6`（WiseWay UPS WEB 监控适配器，非网络设备、台账无对应资产）按人工例外置 `asset_override=1`，`operations` 中标注 `suspect_non_network=true`。
