@@ -244,7 +244,7 @@ pub async fn operations(
                     EXISTS(SELECT 1 FROM nms_fdb f WHERE f.port_id=i.id) AS fdb_seen
              FROM nms_interfaces i JOIN nms_devices d ON d.id=i.device_id
              WHERE i.is_physical=1 AND i.oper_status='down'
-             ORDER BY link_down DESC, fdb_seen DESC, i.speed_bps DESC, i.name LIMIT 500",
+             ORDER BY link_down DESC, fdb_seen DESC, i.speed_bps DESC, i.name",
         )?;
         let down_rows = stmt
             .query_map([], |row| {
