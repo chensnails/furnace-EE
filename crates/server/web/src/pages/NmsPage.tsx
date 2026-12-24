@@ -3,19 +3,19 @@ import { Alert, Button, Card, Skeleton, Space, Tabs, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import PageHeader from '../components/PageHeader';
 import { errorText, isAbortError } from '../lib/api';
-import { DEFAULT_SETTINGS, type NmsCredential, type NmsOverview, type NmsSettings } from '../lib/nms';
+import { DEFAULT_SETTINGS, type NmsOverview, type NmsSettings } from '../lib/nms';
 import { usePolling } from '../hooks/usePolling';
 import OverviewTab from './nms/OverviewTab';
 import DevicesTab from './nms/DevicesTab';
 import AlertsTab from './nms/AlertsTab';
-import CredentialsTab from './nms/CredentialsTab';
+import LinksTab from './nms/LinksTab';
 import SettingsTab from './nms/SettingsTab';
 import DeviceDetail from './nms/DeviceDetail';
 
-type TabKey = 'overview' | 'devices' | 'alerts' | 'credentials' | 'settings';
-const TAB_KEYS: TabKey[] = ['overview', 'devices', 'alerts', 'credentials', 'settings'];
+type TabKey = 'overview' | 'devices' | 'alerts' | 'links' | 'settings';
+const TAB_KEYS: TabKey[] = ['overview', 'devices', 'alerts', 'links', 'settings'];
 
-/** 网络管理系统入口：设备详情走 #/nms/devices/<id>?tab=… 深链，列表工作台走 #/nms?tab=…。 */
+/** 网络管理入口：设备详情走 #/nms/devices/<id>?tab=… 深链，列表工作台走 #/nms?tab=…。 */
 export default function NmsPage({ api, params = {}, deviceId = '', tab = '', onNavigate }: any) {
   if (deviceId) {
     return (
@@ -25,7 +25,6 @@ export default function NmsPage({ api, params = {}, deviceId = '', tab = '', onN
         tab={tab || 'overview'}
         onBack={() => onNavigate?.('nms', { params: { tab: 'devices' } })}
         onTabChange={(next: string) => onNavigate?.('nms', { deviceId, tab: next }, true)}
-        onOpenDevice={(id: number) => onNavigate?.('nms', { deviceId: String(id), tab: 'overview' })}
       />
     );
   }
@@ -37,21 +36,16 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
   const [tab, setTab] = useState<TabKey>(() => tabParam || 'overview');
   const [version, setVersion] = useState(0);
   const [overview, setOverview] = useState<NmsOverview | null>(null);
-  const [credentials, setCredentials] = useState<NmsCredential[]>([]);
   const [settings, setSettings] = useState<NmsSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [syncing, setSyncing] = useState(false);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [ov, creds, cfg] = await Promise.all([
-        api('/api/admin/nms/overview', signal ? { signal } : undefined),
-        api('/api/admin/nms/credentials', signal ? { signal } : undefined),
-        api('/api/admin/nms/settings', signal ? { signal } : undefined),
-      ]);
+      const ov = await api('/api/admin/nms/overview', signal ? { signal } : undefined);
       setOverview(ov || null);
-      setCredentials(Array.isArray(creds?.items) ? creds.items : []);
-      if (cfg && typeof cfg === 'object') setSettings({ ...DEFAULT_SETTINGS, ...cfg });
+      setSettings({ ...DEFAULT_SETTINGS, ...(ov?.settings || {}) });
       setError('');
       return true;
     } catch (reason) {
@@ -63,6 +57,17 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
   }, [api]);
 
   const refresh = useCallback(() => setVersion((value) => value + 1), []);
+
+  const syncNow = useCallback(async () => {
+    setSyncing(true);
+    try {
+      const report = await api('/api/admin/nms/sync', { method: 'POST' });
+      refresh();
+      return report;
+    } finally {
+      setSyncing(false);
+    }
+  }, [api, refresh]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -86,7 +91,7 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
     <PageHeader
       overline="NETWORK MANAGEMENT SYSTEM"
       title="网络管理"
-      description="交换机、路由器与防火墙的 SNMP v2c 纳管、端口与带宽监控、网络告警与轮询策略；团体字加密存储，接口不返回明文。"
+      description="对接现有 LibreNMS 采集与告警引擎，关联资产台账与 IPAM，提供统一门户、LLDP 链路视图与深链跳转。"
       extra={
         <Space wrap size={8}>
           {overview && <Tag color="blue">{overview.devices.total} 台设备</Tag>}
@@ -133,6 +138,8 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
                 overview={overview}
                 onOpenTab={(next: string) => setTab(next as TabKey)}
                 onOpenDevice={openDevice}
+                onSync={syncNow}
+                syncing={syncing}
               />
             ),
           },
@@ -142,11 +149,12 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
             children: (
               <DevicesTab
                 api={api}
-                credentials={credentials}
                 refreshKey={version}
-                onChanged={refresh}
                 onOpenDevice={(id: number) => openDevice(id)}
                 onOpenTab={(next: string) => setTab(next as TabKey)}
+                onSync={syncNow}
+                syncing={syncing}
+                baseUrl={settings.base_url}
               />
             ),
           },
@@ -163,14 +171,22 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
             ),
           },
           {
-            key: 'credentials',
-            label: '凭证',
-            children: <CredentialsTab api={api} credentials={credentials} onChanged={refresh} />,
+            key: 'links',
+            label: '链路',
+            children: <LinksTab api={api} refreshKey={version} onOpenDevice={(id: number) => openDevice(id)} />,
           },
           {
             key: 'settings',
-            label: '设置',
-            children: <SettingsTab api={api} settings={settings} onSaved={refresh} />,
+            label: '接入设置',
+            children: (
+              <SettingsTab
+                api={api}
+                settings={settings}
+                onSaved={refresh}
+                onSync={syncNow}
+                syncing={syncing}
+              />
+            ),
           },
         ]}
       />

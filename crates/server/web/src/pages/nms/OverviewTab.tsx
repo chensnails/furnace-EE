@@ -1,21 +1,28 @@
-import { Alert, Button, Card, Progress, Tag, Typography } from 'antd';
-import { ApartmentOutlined, CheckCircleOutlined, ThunderboltOutlined, WarningOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Space, Tag, Typography } from 'antd';
+import {
+  ApartmentOutlined,
+  CheckCircleOutlined,
+  LinkOutlined,
+  SyncOutlined,
+  ThunderboltOutlined,
+  WarningOutlined,
+} from '@ant-design/icons';
 import DataTable from '../../components/DataTable';
 import Empty from '../../components/Empty';
 import Stat from '../../components/Stat';
-import { formatPercent, humanTime, relativeTime } from '../../lib/format';
+import { humanTime, relativeTime } from '../../lib/format';
 import {
-  alertDetailSummary,
-  alertKindMeta,
-  alertSubjectText,
+  alertSummary,
+  assetMatchLabel,
   deviceStatusMeta,
   deviceTypeMeta,
-  formatBps,
+  formatSpeed,
   severityMeta,
+  syncStatusMeta,
   type NmsAlert,
-  type NmsDeviceSummary,
+  type NmsDevice,
+  type NmsDownPort,
   type NmsOverview,
-  type NmsTopInterface,
 } from '../../lib/nms';
 
 const { Text } = Typography;
@@ -24,60 +31,55 @@ interface OverviewTabProps {
   overview: NmsOverview | null;
   onOpenTab: (tab: string) => void;
   onOpenDevice: (id: number, tab?: string) => void;
+  onSync?: () => Promise<unknown>;
+  syncing?: boolean;
 }
 
-export default function OverviewTab({ overview, onOpenTab, onOpenDevice }: OverviewTabProps) {
+export default function OverviewTab({ overview, onOpenTab, onOpenDevice, onSync, syncing }: OverviewTabProps) {
   if (!overview) {
-    return <Empty title="暂无网络管理数据" description="读取总览失败或服务端尚未初始化，请稍后重试。" />;
+    return <Empty title="暂无网络管理数据" description="读取总览失败或服务端尚未完成 LibreNMS 同步，请稍后重试。" />;
   }
-  const { devices, interfaces, alerts } = overview;
-  const topColumns = [
+  const { devices, interfaces, links, alerts, settings } = overview;
+  const syncMeta = syncStatusMeta(settings.last_sync_status);
+  const downPortColumns = [
     {
       title: '设备',
       width: 200,
-      render: (_: unknown, row: NmsTopInterface) => (
-        <Button type="link" className="nms-link" onClick={() => onOpenDevice(row.device_id)}>{row.device_name || `设备 #${row.device_id}`}</Button>
-      ),
-    },
-    {
-      title: '端口',
-      width: 160,
-      render: (_: unknown, row: NmsTopInterface) => (
+      render: (_: unknown, row: NmsDownPort) => (
         <div>
-          <b>{row.if_name || `#${row.if_index}`}</b>
-          <div><Text type="secondary">ifIndex {row.if_index}</Text></div>
+          <Button type="link" className="nms-link" onClick={() => onOpenDevice(row.device_id, 'interfaces')}>{row.device_name || `设备 #${row.device_id}`}</Button>
+          <div><Text type="secondary">{row.device_ip}</Text></div>
         </div>
       ),
     },
-    { title: '链路速率', width: 110, render: (_: unknown, row: NmsTopInterface) => formatBps(row.speed_bps) },
-    { title: '入向', width: 110, render: (_: unknown, row: NmsTopInterface) => formatBps(row.in_bps) },
-    { title: '出向', width: 110, render: (_: unknown, row: NmsTopInterface) => formatBps(row.out_bps) },
+    { title: '端口', width: 170, render: (_: unknown, row: NmsDownPort) => <b>{row.name}</b> },
+    { title: '链路速率', width: 110, render: (_: unknown, row: NmsDownPort) => formatSpeed(row.speed_bps) },
     {
-      title: '利用率',
-      width: 190,
-      render: (_: unknown, row: NmsTopInterface) => (
-        <div className="nms-usage">
-          <Progress percent={Math.min(100, Math.round(row.utilization_percent || 0))} size="small" showInfo={false} status={row.utilization_percent >= overview.settings.utilization_threshold ? 'exception' : 'normal'} />
-          <span>{formatPercent(row.utilization_percent)}</span>
-        </div>
-      ),
+      title: '状态',
+      width: 90,
+      render: () => <Tag color="red">Down</Tag>,
+    },
+    {
+      title: '最近轮询',
+      width: 180,
+      render: (_: unknown, row: NmsDownPort) => <span title={humanTime(row.last_polled_at)}>{relativeTime(row.last_polled_at)}</span>,
     },
   ];
   const deviceColumns = [
     {
       title: '设备',
       width: 210,
-      render: (_: unknown, row: NmsDeviceSummary) => (
+      render: (_: unknown, row: NmsDevice) => (
         <div>
           <Button type="link" className="nms-link" onClick={() => onOpenDevice(row.id)}>{row.name}</Button>
-          <div><Text type="secondary">{row.mgmt_ip}</Text></div>
+          <div><Text type="secondary">{row.mgmt_ip || row.hostname}</Text></div>
         </div>
       ),
     },
     {
       title: '类型',
       width: 100,
-      render: (_: unknown, row: NmsDeviceSummary) => {
+      render: (_: unknown, row: NmsDevice) => {
         const meta = deviceTypeMeta(row.device_type);
         return <Tag color={meta.color}>{meta.label}</Tag>;
       },
@@ -85,36 +87,49 @@ export default function OverviewTab({ overview, onOpenTab, onOpenDevice }: Overv
     {
       title: '厂商 / 型号',
       width: 170,
-      render: (_: unknown, row: NmsDeviceSummary) => [row.vendor, row.model].filter(Boolean).join(' ') || '—',
+      render: (_: unknown, row: NmsDevice) => [row.vendor, row.model].filter(Boolean).join(' ') || '—',
     },
-    { title: '位置', width: 140, render: (_: unknown, row: NmsDeviceSummary) => row.location || '—' },
+    {
+      title: '资产关联',
+      width: 160,
+      render: (_: unknown, row: NmsDevice) => row.asset_code
+        ? (
+          <div>
+            <b>{row.asset_code}</b>
+            <div><Text type="secondary">{assetMatchLabel(row.asset_match)}</Text></div>
+          </div>
+        )
+        : <Text type="secondary">未关联</Text>,
+    },
     {
       title: '状态',
       width: 90,
-      render: (_: unknown, row: NmsDeviceSummary) => {
+      render: (_: unknown, row: NmsDevice) => {
         const meta = deviceStatusMeta(row.status);
         return <Tag color={meta.color}>{meta.label}</Tag>;
       },
     },
     {
+      title: 'Down 端口',
+      width: 100,
+      render: (_: unknown, row: NmsDevice) => row.ports_down > 0
+        ? <Tag color="orange">{row.ports_down}/{row.ports_total}</Tag>
+        : <Text type="secondary">0/{row.ports_total}</Text>,
+    },
+    {
       title: '告警',
-      width: 80,
-      render: (_: unknown, row: NmsDeviceSummary) => row.active_alerts > 0 ? <Tag color="red">{row.active_alerts}</Tag> : <Text type="secondary">0</Text>,
+      width: 76,
+      render: (_: unknown, row: NmsDevice) => row.active_alerts > 0 ? <Tag color="red">{row.active_alerts}</Tag> : <Text type="secondary">0</Text>,
     },
     {
       title: '最近轮询',
-      width: 200,
-      render: (_: unknown, row: NmsDeviceSummary) => (
-        <div>
-          <span title={row.last_poll_at || ''}>{relativeTime(row.last_poll_at)}</span>
-          {row.last_error && <div><Text type="secondary" className="nms-ellipsis" title={row.last_error}>{row.last_error}</Text></div>}
-        </div>
-      ),
+      width: 180,
+      render: (_: unknown, row: NmsDevice) => <span title={humanTime(row.last_polled_at)}>{relativeTime(row.last_polled_at)}</span>,
     },
     {
       title: '操作',
-      width: 90,
-      render: (_: unknown, row: NmsDeviceSummary) => <Button size="small" onClick={() => onOpenDevice(row.id)}>详情</Button>,
+      width: 82,
+      render: (_: unknown, row: NmsDevice) => <Button size="small" onClick={() => onOpenDevice(row.id)}>详情</Button>,
     },
   ];
   const alertColumns = [
@@ -123,20 +138,12 @@ export default function OverviewTab({ overview, onOpenTab, onOpenDevice }: Overv
       width: 180,
       render: (_: unknown, row: NmsAlert) => (
         <div>
-          <Button type="link" className="nms-link" onClick={() => onOpenDevice(row.device_id, 'alerts')}>{row.device_name}</Button>
+          <Button type="link" className="nms-link" onClick={() => onOpenDevice(row.device_id, 'alerts')}>{row.device_name || `设备 #${row.device_id}`}</Button>
           <div><Text type="secondary">{row.device_ip}</Text></div>
         </div>
       ),
     },
-    {
-      title: '类型',
-      width: 110,
-      render: (_: unknown, row: NmsAlert) => {
-        const meta = alertKindMeta(row.kind);
-        return <Tag color={meta.color}>{meta.label}</Tag>;
-      },
-    },
-    { title: '对象', width: 130, render: (_: unknown, row: NmsAlert) => alertSubjectText(row) },
+    { title: '规则', width: 170, render: (_: unknown, row: NmsAlert) => row.rule_name || '—' },
     {
       title: '级别',
       width: 80,
@@ -145,52 +152,73 @@ export default function OverviewTab({ overview, onOpenTab, onOpenDevice }: Overv
         return <Tag color={meta.color}>{meta.label}</Tag>;
       },
     },
+    { title: '详情', render: (_: unknown, row: NmsAlert) => <span className="nms-alert-detail" title={alertSummary(row)}>{alertSummary(row)}</span> },
     {
-      title: '详情',
-      render: (_: unknown, row: NmsAlert) => <span className="nms-alert-detail" title={alertDetailSummary(row)}>{alertDetailSummary(row)}</span>,
-    },
-    {
-      title: '最近发生',
-      width: 150,
-      render: (_: unknown, row: NmsAlert) => <span title={humanTime(row.last_seen_at)}>{relativeTime(row.last_seen_at)}</span>,
+      title: '发生时间',
+      width: 170,
+      render: (_: unknown, row: NmsAlert) => <span title={humanTime(row.timestamp)}>{relativeTime(row.timestamp)}</span>,
     },
   ];
 
+  const showNotConfigured = !settings.base_url || !settings.token_configured || devices.total === 0;
   return (
     <>
       <div className="stat-grid">
-        <Stat label="纳管网元" value={devices.total} description={`启用 ${devices.enabled} · 停用 ${Math.max(0, devices.total - devices.enabled)}`} icon={<ApartmentOutlined />} tone="blue" onClick={() => onOpenTab('devices')} actionLabel="查看网络设备" />
-        <Stat label="在线设备" value={devices.up} description={`离线 ${devices.down} · 未知 ${devices.unknown}`} icon={<CheckCircleOutlined />} tone={devices.down > 0 ? 'orange' : 'green'} onClick={() => onOpenTab('devices')} actionLabel="查看网络设备" />
-        <Stat label="物理端口在线" value={`${interfaces.physical_up}/${interfaces.physical_total}`} description={`Down ${interfaces.physical_down}`} icon={<ThunderboltOutlined />} tone={interfaces.physical_down > 0 ? 'orange' : 'blue'} onClick={() => onOpenTab('devices')} actionLabel="查看网络设备端口" />
-        <Stat label="活动告警" value={alerts.active} description={`严重 ${alerts.critical} · 警告 ${alerts.warning} · 已确认 ${alerts.acknowledged}`} icon={<WarningOutlined />} tone={alerts.active > 0 ? 'orange' : 'green'} onClick={() => onOpenTab('alerts')} actionLabel="查看网络告警" />
+        <Stat label="同步设备" value={devices.total} description={`在线 ${devices.up} · 离线 ${devices.down} · 已关联资产 ${devices.linked_assets}`} icon={<ApartmentOutlined />} tone="blue" onClick={() => onOpenTab('devices')} actionLabel="查看网络设备" />
+        <Stat label="物理端口" value={`${interfaces.physical_up}/${interfaces.physical_total}`} description={`Down ${interfaces.physical_down}`} icon={<ThunderboltOutlined />} tone={interfaces.physical_down > 0 ? 'orange' : 'green'} onClick={() => onOpenTab('devices')} actionLabel="查看设备端口" />
+        <Stat label="LLDP 链路" value={links.active} description="来自 LibreNMS 链路发现" icon={<LinkOutlined />} tone="blue" onClick={() => onOpenTab('links')} actionLabel="查看链路视图" />
+        <Stat label="活动告警" value={alerts.active} description={`已确认 ${alerts.acknowledged} · 由 LibreNMS 产生`} icon={<WarningOutlined />} tone={alerts.active > 0 ? 'orange' : 'green'} onClick={() => onOpenTab('alerts')} actionLabel="查看网络告警" />
       </div>
-      {alerts.active > 0 && (
+      {showNotConfigured ? (
         <Alert
           style={{ marginBottom: 8 }}
-          type={alerts.critical > 0 ? 'error' : 'warning'}
+          type="info"
           showIcon
-          title={`当前有 ${alerts.active} 条活动网络告警`}
-          description={`严重 ${alerts.critical} 条，警告 ${alerts.warning} 条，其中已确认 ${alerts.acknowledged} 条；最近轮询 ${relativeTime(overview.last_poll_at)}。`}
-          action={<Button size="small" onClick={() => onOpenTab('alerts')}>查看告警</Button>}
+          title="尚未完成 LibreNMS 接入或首次同步"
+          description="在“接入设置”中填写 LibreNMS 服务地址与只读 API 令牌，测试连接后执行同步，即可在此查看设备、端口、LLDP 链路与告警。"
+          action={
+            <Space size={8}>
+              <Button size="small" type="primary" onClick={() => onOpenTab('settings')}>去配置接入</Button>
+              {onSync && <Button size="small" loading={syncing} onClick={() => void onSync()}>立即同步</Button>}
+            </Space>
+          }
+        />
+      ) : (
+        <Alert
+          style={{ marginBottom: 8 }}
+          type={settings.last_sync_status === 'error' ? 'error' : 'success'}
+          showIcon
+          title={`LibreNMS ${settings.server_version || ''} · 同步状态：${syncMeta.label}`}
+          description={
+            settings.last_sync_status === 'error'
+              ? `最近同步失败：${settings.last_sync_error || '未知错误'}；已保留上一次成功同步的只读快照。`
+              : `服务端 ${settings.server_devices} 台设备 / ${settings.server_ports} 个端口 / ${settings.server_sensors} 个传感器；最近同步 ${humanTime(settings.last_sync_at)}（${relativeTime(settings.last_sync_at)}）。`
+          }
+          action={
+            <Space size={8}>
+              {onSync && <Button size="small" icon={<SyncOutlined />} loading={syncing} onClick={() => void onSync()}>立即同步</Button>}
+              <Button size="small" onClick={() => onOpenTab('settings')}>接入设置</Button>
+            </Space>
+          }
         />
       )}
       <Card
         className="inner-card"
-        title="高利用率端口 Top 6"
+        title="Down 物理端口 Top 8"
         extra={<Button size="small" onClick={() => onOpenTab('devices')}>查看设备</Button>}
       >
         <DataTable
-          columns={topColumns}
-          dataSource={overview.top_interfaces || []}
-          rowKey={(row: NmsTopInterface) => `${row.device_id}-${row.if_index}`}
+          columns={downPortColumns}
+          dataSource={overview.down_ports || []}
+          rowKey="id"
           pagination={false}
-          scroll={{ x: 900 }}
-          empty="暂无端口利用率数据（需至少一次成功轮询且端口具备链路速率）"
+          scroll={{ x: 750 }}
+          empty="当前没有 Down 状态的物理端口"
         />
       </Card>
       <Card
         className="inner-card"
-        title="最近轮询设备"
+        title="最近同步设备"
         extra={<Button size="small" onClick={() => onOpenTab('devices')}>全部设备</Button>}
       >
         <DataTable
@@ -198,8 +226,8 @@ export default function OverviewTab({ overview, onOpenTab, onOpenDevice }: Overv
           dataSource={overview.recent_devices || []}
           rowKey="id"
           pagination={false}
-          scroll={{ x: 1080 }}
-          empty="尚未纳管网络设备"
+          scroll={{ x: 1280 }}
+          empty="尚未同步到网络设备"
         />
       </Card>
       <Card
@@ -216,6 +244,9 @@ export default function OverviewTab({ overview, onOpenTab, onOpenDevice }: Overv
           empty="当前没有活动告警"
         />
       </Card>
+      <Text type="secondary" className="nms-form-hint">
+        <CheckCircleOutlined /> 设备、端口、链路与告警数据均由现有 LibreNMS 只读同步产生；Furnace 负责资产关联、IPAM 备注与统一门户。
+      </Text>
     </>
   );
 }

@@ -9,10 +9,7 @@ import { usePolling } from '../../hooks/usePolling';
 import {
   ALERT_SEVERITY_OPTIONS,
   ALERT_STATUS_OPTIONS,
-  alertDetailSummary,
-  alertKindMeta,
-  alertStatusMeta,
-  alertSubjectText,
+  alertSummary,
   severityMeta,
   type NmsAlert,
 } from '../../lib/nms';
@@ -21,14 +18,14 @@ const { Text } = Typography;
 
 interface AlertsTabProps {
   api: any;
-  refreshKey: number;
+  refreshKey?: number;
   onChanged: () => void;
   onOpenDevice?: (id: number) => void;
   deviceId?: number | null;
 }
 
-/** 网络告警中心：可按状态/级别筛选并确认告警；也可嵌入设备详情只看单台设备。 */
-export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, deviceId }: AlertsTabProps) {
+/** 网络告警中心：展示 LibreNMS 告警快照，并支持本地确认（不关闭 LibreNMS 告警）。 */
+export default function AlertsTab({ api, refreshKey = 0, onChanged, onOpenDevice, deviceId = null }: AlertsTabProps) {
   const [status, setStatus] = useState('active');
   const [severity, setSeverity] = useState('all');
   const [items, setItems] = useState<NmsAlert[]>([]);
@@ -78,7 +75,7 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
     setAcking(true);
     try {
       await api(`/api/admin/nms/alerts/${ackTarget.id}/ack`, { method: 'POST', json: { note: ackNote.trim() } });
-      Toast.success({ content: `已确认告警 #${ackTarget.id}` });
+      Toast.success({ content: `已本地确认告警 #${ackTarget.id}` });
       setAckTarget(null);
       setAckNote('');
       onChanged();
@@ -97,8 +94,8 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
       render: (_: unknown, row: NmsAlert) => (
         <div>
           {onOpenDevice
-            ? <Button type="link" className="nms-link" onClick={() => onOpenDevice(row.device_id)}>{row.device_name}</Button>
-            : <b>{row.device_name}</b>}
+            ? <Button type="link" className="nms-link" onClick={() => onOpenDevice(row.device_id)}>{row.device_name || `设备 #${row.device_id}`}</Button>
+            : <b>{row.device_name || `设备 #${row.device_id}`}</b>}
           <div><Text type="secondary">{row.device_ip}</Text></div>
         </div>
       ),
@@ -106,17 +103,13 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
   }
   columns.push(
     {
-      title: '类型',
-      width: 110,
-      render: (_: unknown, row: NmsAlert) => {
-        const meta = alertKindMeta(row.kind);
-        return <Tag color={meta.color}>{meta.label}</Tag>;
-      },
+      title: '规则',
+      width: 170,
+      render: (_: unknown, row: NmsAlert) => row.rule_name || <Text type="secondary">—</Text>,
     },
-    { title: '对象', width: 130, render: (_: unknown, row: NmsAlert) => alertSubjectText(row) },
     {
       title: '级别',
-      width: 76,
+      width: 80,
       render: (_: unknown, row: NmsAlert) => {
         const meta = severityMeta(row.severity);
         return <Tag color={meta.color}>{meta.label}</Tag>;
@@ -126,32 +119,28 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
       title: '状态',
       width: 96,
       render: (_: unknown, row: NmsAlert) => {
-        const meta = alertStatusMeta(row);
-        return <Tag color={meta.color} title={row.ack_at ? `确认时间 ${humanTime(row.ack_at)}${row.ack_by ? ` · ${row.ack_by}` : ''}` : undefined}>{meta.label}</Tag>;
+        if (!row.active) return <Tag>已恢复</Tag>;
+        if (row.ack_at) return <Tag color="blue" title={`确认时间 ${humanTime(row.ack_at)}${row.ack_by ? ` · ${row.ack_by}` : ''}`}>已确认</Tag>;
+        return <Tag color="red">活动</Tag>;
       },
     },
     {
-      title: '详情',
+      title: '告警内容',
       render: (_: unknown, row: NmsAlert) => (
         <div>
-          <span className="nms-alert-detail" title={alertDetailSummary(row)}>{alertDetailSummary(row)}</span>
+          <span className="nms-alert-detail" title={alertSummary(row)}>{alertSummary(row)}</span>
           {row.ack_note && <div><Text type="secondary">确认备注：{row.ack_note}</Text></div>}
         </div>
       ),
     },
     {
-      title: '首次 / 最近',
+      title: '发生时间',
       width: 170,
-      render: (_: unknown, row: NmsAlert) => (
-        <div>
-          <span title={humanTime(row.last_seen_at)}>{relativeTime(row.last_seen_at)}</span>
-          <div><Text type="secondary">首次 {humanTime(row.first_seen_at)}</Text></div>
-        </div>
-      ),
+      render: (_: unknown, row: NmsAlert) => <span title={humanTime(row.timestamp)}>{relativeTime(row.timestamp)}</span>,
     },
     {
       title: '操作',
-      width: 120,
+      width: 110,
       render: (_: unknown, row: NmsAlert) => {
         if (row.active && !row.ack_at) {
           return <Button size="small" type="primary" onClick={() => { setAckTarget(row); setAckNote(''); }}>确认</Button>;
@@ -159,7 +148,7 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
         if (row.active && row.ack_at) {
           return <Text type="secondary">已确认{row.ack_by ? ` · ${row.ack_by}` : ''}</Text>;
         }
-        return <Text type="secondary" title={row.resolved_at ? humanTime(row.resolved_at) : undefined}>{row.resolved_at ? relativeTime(row.resolved_at) : '—'}</Text>;
+        return <Text type="secondary">—</Text>;
       },
     },
   );
@@ -167,9 +156,11 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
   return (
     <Card className="inner-card">
       <div className="nms-toolbar">
-        <Select value={status} options={ALERT_STATUS_OPTIONS} onChange={setStatus} aria-label="按告警状态筛选" />
-        <Select value={severity} options={ALERT_SEVERITY_OPTIONS} onChange={setSeverity} aria-label="按严重级别筛选" />
-        <Tag color={activeCount > 0 ? 'red' : 'default'}>活动告警 {activeCount} 条</Tag>
+        <Space wrap size={8}>
+          <Select value={status} options={ALERT_STATUS_OPTIONS} onChange={setStatus} aria-label="按告警状态筛选" />
+          <Select value={severity} options={ALERT_SEVERITY_OPTIONS} onChange={setSeverity} aria-label="按严重级别筛选" />
+          <Tag color={activeCount > 0 ? 'red' : 'default'}>活动告警 {activeCount} 条</Tag>
+        </Space>
         <Space wrap size={8}>
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => { setLoading(true); void fetchAlerts(false); }}>刷新</Button>
         </Space>
@@ -190,12 +181,15 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
         rowKey="id"
         loading={loading}
         pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOpts: ['10', '20', '50'], stateKey: `furnace.nms.alerts.page${deviceId ? `.${deviceId}` : ''}`, showTotal: true }}
-        scroll={{ x: deviceId ? 980 : 1130 }}
+        scroll={{ x: deviceId ? 860 : 1040 }}
         empty={status === 'active' ? '当前没有活动网络告警' : '没有符合条件的网络告警'}
       />
+      <Text type="secondary" className="nms-form-hint">
+        告警由 LibreNMS 规则产生并同步到 Furnace；本地确认只记录知悉状态与备注，不会关闭 LibreNMS 告警，恢复与关闭以 LibreNMS 为准。
+      </Text>
       <Modal
         open={Boolean(ackTarget)}
-        title={`确认告警 · ${ackTarget ? alertKindMeta(ackTarget.kind).label : ''}`}
+        title={`确认告警 · ${ackTarget ? ackTarget.rule_name || 'LibreNMS 告警' : ''}`}
         onCancel={() => { if (!acking) setAckTarget(null); }}
         onOk={() => void submitAck()}
         okText="确认告警"
@@ -205,10 +199,10 @@ export default function AlertsTab({ api, refreshKey, onChanged, onOpenDevice, de
       >
         {ackTarget && (
           <Space orientation="vertical" size="small" style={{ width: '100%' }}>
-            <Text strong>{ackTarget.device_name} · {alertSubjectText(ackTarget)}</Text>
-            <Text type="secondary">{alertDetailSummary(ackTarget)}</Text>
-            <Text type="secondary">确认只表示已知悉该告警，不会关闭它；设备或端口恢复后告警会自动恢复。</Text>
-            <Input.TextArea rows={3} maxLength={200} showCount value={ackNote} onChange={(event) => setAckNote(event.target.value)} placeholder="确认备注（可选，最多 200 字）" />
+            <Text strong>{ackTarget.device_name} · {ackTarget.rule_name || 'LibreNMS 告警'}</Text>
+            <Text type="secondary">{alertSummary(ackTarget)}</Text>
+            <Text type="secondary">确认仅表示已知悉该告警，不会关闭它；设备或端口恢复后告警会自动恢复。</Text>
+            <Input.TextArea rows={3} maxLength={500} showCount value={ackNote} onChange={(event) => setAckNote(event.target.value)} placeholder="确认备注（可选，最多 500 字）" />
           </Space>
         )}
       </Modal>

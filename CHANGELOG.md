@@ -2,6 +2,17 @@
 
 ## 2026-12-24
 
+### 网络管理改为复用现有 LibreNMS（2.4.0）
+- **架构调整（方案 B）**：现场已有 LibreNMS 采集与告警引擎（64 台设备、3420 个端口、1478 个传感器、95 条 LLDP 链路），v2.4.0 将网络管理从 v2.3.0 的自研 SNMP v2c 轮询切换为「LibreNMS 负责采集/RRD/LLDP/告警，Furnace 负责只读快照、资产与 IPAM 关联、统一中文门户与权限审计」，避免重复开发 SNMP 轮询、指标存储与拓扑发现。
+- **LibreNMS 只读适配器**：新增 `crates/server/src/nms/librenms.rs`，隔离 v1（`Authorization: Bearer`）与 v0（`X-Auth-Token`）鉴权差异，支持 `/api/v1/system`、`/api/v0/devices`、`/api/v1/devices/{id}/ports`（分页）、`/api/v0/resources/links`、`/api/v0/alerts` 与 `/api/v0/devices/{host}/ports/{ifName}` 实时端口详情；响应按白名单解析，v0 设备中的明文 SNMP `community` 不落库、不记日志、不返回前端。
+- **接入配置与加密**：管理端「接入设置」填写 LibreNMS 根地址、同步周期（60–3600 秒）与只读 API 令牌，支持「测试连接」与「立即同步」。令牌沿用 `ring` AES-256-GCM 与 `<数据库目录>/nms.key` 主密钥加密保存至 `nms_integration_secrets`，接口只返回 `token_configured` / `token_masked`，不回显明文。调度器启动 15 秒后首次同步，之后按周期同步。
+- **只读快照与资产关联**：新表 `nms_integration_secrets`、`nms_devices`、`nms_interfaces`、`nms_links`、`nms_alerts`；检测到 v2.3.0 旧架构（`credential_id`/`deleted_at`）时自动清理旧凭证/采样/告警表并迁移，重复启动不清空同步缓存。自动关联优先 `it_assets.serial_no` 精确匹配，其次资产名称包含管理 IP 或系统名，再从 `ipam_addresses.notes` 补 IPAM 备注；支持人工关联/解除并置 `asset_override=1` 不被同步覆盖。
+- **接口与管理端**：移除本地 SNMP 凭证/导入/探测/轮询/指标采样接口，新增 `/nms/links`、`/nms/devices/{id}/asset`、`/nms/settings/test`、`/nms/sync`；`/nms/devices/{id}/interfaces` 按需并发读取 LibreNMS 实时速率/利用率/错包并缓存 60 秒；`/nms/devices/{id}` 返回 `device_url` / `ports_url` 深链。工作台标签改为「总览 / 设备 / 告警 / 链路 / 接入设置」，设备详情支持概况、端口、LLDP 链路、LibreNMS 图表入口与告警，告警支持本地确认（不关闭 LibreNMS 告警）。`/api/admin/subsystems` 同步适配新表；每日维护移除 `FURNACE_NMS_METRICS_RETENTION_DAYS`（不再有本地 NMS 采样表）。
+- **测试**：后端新增令牌加密不泄漏明文、解析器与地址校验、含 mock LibreNMS 服务的接入/同步/资产关联/端口实时值全链路、旧版架构迁移幂等测试；前端新增 NMS 总览与接入设置测试。全工作区 `cargo test`、Clippy、`pnpm verify` 通过。
+- 版本提升至 2.4.0；备份数据库时请一并备份 `nms.key`。
+
+## 2026-12-24
+
 ### 网络管理系统（NMS）P0+P1 交付（2.3.0）
 - **SNMP v2c 纳管底座**：新增纯 Rust SNMP v2c 客户端（GET / GETNEXT / GETBULK，UDP 超时 3 秒 × 2 次重试，GETBULK 失败自动回退 GETNEXT，无新增 crate 依赖）；按 `sysObjectID` 前缀与 `sysDescr` 识别厂商、型号与设备类型（华为、华三、思科、锐捷、中兴、飞塔、TP-Link、MikroTik、Aruba、HPE、Dell、Netgear、Juniper、Ubiquiti、Brocade、Net-SNMP 等），探测结果可一键填入表单并人工修正。
 - **凭证管理**：新增 `/api/admin/nms/credentials` 增删改查与测试连通接口；SNMP 团体字使用独立主密钥文件 `<数据库目录>/nms.key`（32 字节、首次启动生成、权限 0600）以 AES-256-GCM 加密保存，接口只返回掩码与引用设备数，不返回明文；被设备引用的凭证拒绝删除；所有写操作进入审计日志。

@@ -591,46 +591,25 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/ipam/alerts/capacity", get(ipam::capacity_alerts))
         .route("/nms/overview", get(crate::nms::overview))
+        .route("/nms/devices", get(crate::nms::list_devices))
+        .route("/nms/devices/{id}", get(crate::nms::get_device))
         .route(
-            "/nms/credentials",
-            get(crate::nms::list_credentials).post(crate::nms::create_credential),
-        )
-        .route(
-            "/nms/credentials/{id}",
-            put(crate::nms::update_credential).delete(crate::nms::delete_credential),
-        )
-        .route(
-            "/nms/credentials/{id}/test",
-            post(crate::nms::test_credential),
-        )
-        .route(
-            "/nms/devices",
-            get(crate::nms::list_devices).post(crate::nms::create_device),
-        )
-        .route("/nms/devices/import", post(crate::nms::import_devices))
-        .route("/nms/devices/probe", post(crate::nms::probe_new_device))
-        .route(
-            "/nms/devices/{id}",
-            get(crate::nms::get_device)
-                .put(crate::nms::update_device)
-                .delete(crate::nms::delete_device),
-        )
-        .route("/nms/devices/{id}/poll", post(crate::nms::poll_device_now))
-        .route(
-            "/nms/devices/{id}/probe",
-            post(crate::nms::probe_existing_device),
+            "/nms/devices/{id}/asset",
+            put(crate::nms::update_device_asset),
         )
         .route(
             "/nms/devices/{id}/interfaces",
             get(crate::nms::list_interfaces),
         )
-        .route("/nms/devices/{id}/metrics", get(crate::nms::device_metrics))
         .route("/nms/alerts", get(crate::nms::list_alerts))
         .route("/nms/alerts/{id}/ack", post(crate::nms::ack_alert))
+        .route("/nms/links", get(crate::nms::list_links))
         .route(
             "/nms/settings",
             get(crate::nms::get_settings).put(crate::nms::update_settings),
         )
+        .route("/nms/settings/test", post(crate::nms::test_settings))
+        .route("/nms/sync", post(crate::nms::sync_now))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         // 管理端接口只接收很小的 JSON（备注、更新触发），限制请求体

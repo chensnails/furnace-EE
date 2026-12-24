@@ -71,24 +71,14 @@ fn load_counts(db: &Connection, asset_configured: bool) -> Result<OverviewCounts
          JOIN clients c ON c.client_id=l.client_id AND c.deleted_at IS NULL
          WHERE l.scope='host' AND l.state IN ('suggested','confirmed')",
     )?;
-    let nms_devices = scalar(
-        db,
-        "SELECT count(*) FROM nms_devices WHERE deleted_at IS NULL",
-    )?;
-    let nms_up = scalar(
-        db,
-        "SELECT count(*) FROM nms_devices WHERE deleted_at IS NULL AND status='up'",
-    )?;
+    let nms_devices = scalar(db, "SELECT count(*) FROM nms_devices")?;
+    let nms_up = scalar(db, "SELECT count(*) FROM nms_devices WHERE status='up'")?;
     let nms_ports_down = scalar(
         db,
         "SELECT count(*) FROM nms_interfaces i JOIN nms_devices d ON d.id=i.device_id
-         WHERE d.deleted_at IS NULL AND i.is_physical=1 AND i.oper_status!=1",
+         WHERE i.is_physical=1 AND i.oper_status!='up'",
     )?;
-    let nms_alerts = scalar(
-        db,
-        "SELECT count(*) FROM nms_alerts a JOIN nms_devices d ON d.id=a.device_id
-         WHERE a.active=1 AND d.deleted_at IS NULL",
-    )?;
+    let nms_alerts = scalar(db, "SELECT count(*) FROM nms_alerts WHERE active=1")?;
     Ok(OverviewCounts {
         devices,
         active_alerts,
@@ -185,10 +175,10 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
                 "name": "网络管理系统",
                 "status": "active",
                 "status_label": "运行中",
-                "description": "网络设备纳管与 SNMP 探测、端口与链路监控、带宽/错包阈值告警与网络告警中心（拓扑与配置备份规划中）。",
+                "description": "对接现有 LibreNMS 采集与告警引擎，关联资产台账与 IPAM，提供网络设备、端口、LLDP 链路与告警的统一门户。",
                 "entry": "#/nms",
                 "pending": false,
-                "capabilities": ["设备纳管", "凭证管理", "端口监控", "指标趋势", "网络告警"],
+                "capabilities": ["LibreNMS 同步", "资产关联", "端口监控", "LLDP 链路", "网络告警"],
                 "metrics": [
                     {"label": "纳管网元", "value": counts.nms_devices},
                     {"label": "在线设备", "value": counts.nms_up},

@@ -1,14 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Skeleton, Space, Tabs, Tag, Typography } from 'antd';
-import {
-  ApiOutlined,
-  ArrowLeftOutlined,
-  ClockCircleOutlined,
-  ExclamationCircleOutlined,
-  ReloadOutlined,
-  ThunderboltOutlined,
-  WarningOutlined,
-} from '@ant-design/icons';
+import { Alert, Button, Card, Input, Modal, Skeleton, Space, Tabs, Tag, Typography } from 'antd';
+import { ArrowLeftOutlined, ExportOutlined, LinkOutlined, ReloadOutlined, WarningOutlined } from '@ant-design/icons';
 import PageHeader from '../../components/PageHeader';
 import { InfoCard } from '../../components/InfoCard';
 import Stat from '../../components/Stat';
@@ -17,20 +9,18 @@ import { humanTime, relativeTime } from '../../lib/format';
 import { Toast } from '../../lib/toast';
 import { usePolling } from '../../hooks/usePolling';
 import {
+  assetMatchLabel,
   deviceStatusMeta,
   deviceTypeMeta,
   formatUptime,
-  pollReportText,
-  probeSummary,
   type NmsDevice,
-  type NmsProbeResult,
 } from '../../lib/nms';
 import InterfacesPanel from './InterfacesPanel';
-import MetricsPanel from './MetricsPanel';
+import LinksTab from './LinksTab';
 import AlertsTab from './AlertsTab';
 
 const { Text } = Typography;
-const DETAIL_TABS = ['overview', 'interfaces', 'metrics', 'alerts'];
+const DETAIL_TABS = ['overview', 'interfaces', 'links', 'metrics', 'alerts'];
 
 interface DeviceDetailProps {
   api: any;
@@ -38,26 +28,32 @@ interface DeviceDetailProps {
   tab: string;
   onBack: () => void;
   onTabChange?: (tab: string) => void;
-  onOpenDevice?: (id: number) => void;
 }
 
-/** 网络设备详情：概况、端口、指标趋势与设备告警，随 URL ?tab= 深链切换。 */
+/** 网络设备详情：概况、端口、LLDP 链路、LibreNMS 图表入口与告警，随 URL ?tab= 深链切换。 */
 export default function DeviceDetail({ api, deviceId, tab, onBack, onTabChange }: DeviceDetailProps) {
   const numericId = Number(deviceId);
   const validId = Number.isInteger(numericId) && numericId > 0;
   const [device, setDevice] = useState<NmsDevice | null>(null);
+  const [deviceUrl, setDeviceUrl] = useState('');
+  const [portsUrl, setPortsUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
-  const [polling, setPolling] = useState(false);
-  const [probing, setProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<NmsProbeResult | null>(null);
+
+  const [bindOpen, setBindOpen] = useState(false);
+  const [bindQuery, setBindQuery] = useState('');
+  const [assetOptions, setAssetOptions] = useState<{ value: string; label: string }[]>([]);
+  const [assetLoading, setAssetLoading] = useState(false);
+  const [binding, setBinding] = useState(false);
 
   const load = useCallback(async (silent: boolean, signal?: AbortSignal) => {
     if (!validId) return false;
     try {
       const data = await api(`/api/admin/nms/devices/${numericId}`, signal ? { signal } : undefined);
-      setDevice(data || null);
+      setDevice(data?.device || null);
+      setDeviceUrl(String(data?.device_url || ''));
+      setPortsUrl(String(data?.ports_url || ''));
       setError('');
       return true;
     } catch (reason) {
@@ -85,34 +81,46 @@ export default function DeviceDetail({ api, deviceId, tab, onBack, onTabChange }
 
   usePolling(() => load(true), { intervalMs: 30_000, enabled: validId });
 
-  async function pollNow() {
+  useEffect(() => {
+    if (!bindOpen) return undefined;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setAssetLoading(true);
+      try {
+        const query = new URLSearchParams({ q: bindQuery.trim(), page: '1', page_size: '20' });
+        const data = await api(`/api/admin/it-assets/assets?${query}`, { signal: controller.signal });
+        const list = Array.isArray(data?.items) ? data.items : [];
+        setAssetOptions(list.map((item: any) => ({
+          value: String(item.epandian_id || item.asset_code || ''),
+          label: `${item.asset_code || item.epandian_id || ''} · ${item.asset_name || ''}`,
+        })).filter((item: { value: string }) => item.value));
+      } catch (reason) {
+        if (!isAbortError(reason)) Toast.error({ content: errorText(reason) });
+      } finally {
+        if (!controller.signal.aborted) setAssetLoading(false);
+      }
+    }, bindQuery ? 250 : 0);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [api, bindOpen, bindQuery]);
+
+  async function submitAsset(assetCode: string) {
     if (!validId) return;
-    setPolling(true);
+    setBinding(true);
     try {
-      const report = await api(`/api/admin/nms/devices/${numericId}/poll`, { method: 'POST' });
-      const content = pollReportText(report);
-      if (report?.ok) Toast.success({ content });
-      else Toast.warning({ content });
+      await api(`/api/admin/nms/devices/${numericId}/asset`, {
+        method: 'PUT',
+        json: { asset_code: assetCode },
+      });
+      Toast.success({ content: assetCode ? '已手动关联资产' : '已解除资产关联' });
+      setBindOpen(false);
       setVersion((value) => value + 1);
     } catch (reason) {
       Toast.error({ content: errorText(reason) });
     } finally {
-      setPolling(false);
-    }
-  }
-
-  async function probeSystem() {
-    if (!validId) return;
-    setProbing(true);
-    try {
-      const result = await api(`/api/admin/nms/devices/${numericId}/probe`, { method: 'POST' });
-      setProbeResult(result);
-      if (result?.ok) Toast.success({ content: probeSummary(result) });
-      else Toast.warning({ content: result?.error || '探测失败' });
-    } catch (reason) {
-      Toast.error({ content: errorText(reason) });
-    } finally {
-      setProbing(false);
+      setBinding(false);
     }
   }
 
@@ -122,13 +130,15 @@ export default function DeviceDetail({ api, deviceId, tab, onBack, onTabChange }
       overline="NETWORK DEVICE"
       title={device?.name || (validId ? `网络设备 #${deviceId}` : '网络设备')}
       description={device
-        ? `${device.mgmt_ip} · ${deviceTypeMeta(device.device_type).label} · ${[device.vendor, device.model].filter(Boolean).join(' ') || '厂商型号未知'}`
-        : '查看网络设备状态、端口、指标趋势与告警。'}
+        ? `${device.mgmt_ip || device.hostname} · ${deviceTypeMeta(device.device_type).label} · ${[device.vendor, device.model].filter(Boolean).join(' ') || '厂商型号未知'}`
+        : '查看从 LibreNMS 同步的网络设备状态、端口、链路与告警。'}
       extra={
         <Space wrap size={8}>
           {device && <Tag color={statusMeta.color}>{statusMeta.label}</Tag>}
-          <Button icon={<ReloadOutlined />} loading={polling} disabled={!validId} onClick={() => void pollNow()}>立即轮询</Button>
-          <Button icon={<ApiOutlined />} loading={probing} disabled={!validId} onClick={() => void probeSystem()}>探测系统信息</Button>
+          {deviceUrl && (
+            <Button icon={<ExportOutlined />} href={deviceUrl} target="_blank" rel="noreferrer">在 LibreNMS 打开</Button>
+          )}
+          <Button icon={<ReloadOutlined />} loading={loading} disabled={!validId} onClick={() => setVersion((value) => value + 1)}>刷新</Button>
           <Button icon={<ArrowLeftOutlined />} onClick={onBack}>返回设备列表</Button>
         </Space>
       }
@@ -163,88 +173,49 @@ export default function DeviceDetail({ api, deviceId, tab, onBack, onTabChange }
 
   const activeTab = DETAIL_TABS.includes(tab) ? tab : 'overview';
   const deviceItems: any[] = [
-    ['管理地址', device.mgmt_ip],
+    ['主机名 (hostname)', device.hostname],
+    ['管理地址', device.mgmt_ip || '—'],
+    ['系统名称', device.system_name || '—'],
     ['设备类型', <Tag key="type" color={deviceTypeMeta(device.device_type).color}>{deviceTypeMeta(device.device_type).label}</Tag>],
     ['厂商', device.vendor || '—'],
     ['型号', device.model || '—'],
     ['序列号', device.serial || '—'],
-    ['系统版本', device.os_version || '—'],
+    ['系统 / 版本', [device.os, device.os_version].filter(Boolean).join(' ') || '—'],
     ['位置', device.location || '—'],
-    ['机柜', device.rack || '—'],
     ['设备状态', <Tag key="status" color={statusMeta.color}>{statusMeta.label}</Tag>],
-    ['自动轮询', device.enabled ? '启用' : '停用'],
-    ['轮询间隔', `${device.effective_poll_interval_sec} 秒${device.poll_interval_sec > 0 ? '（设备自定义）' : '（全局默认）'}`],
-    ['SNMP 凭证', device.credential_name || '未绑定'],
-    ['最近轮询', device.last_poll_at ? `${humanTime(device.last_poll_at)}（${relativeTime(device.last_poll_at)}）` : '—'],
-    ['最近成功', humanTime(device.last_success_at)],
-    ['连续失败次数', device.consecutive_failures],
-    ['运行时长', formatUptime(device.uptime_seconds)],
-    ['系统位置 (sysLocation)', device.sys_location || '—'],
+    ['停用 / 忽略', `${device.disabled ? '已停用' : '未停用'} / ${device.ignored ? '已忽略' : '未忽略'}`],
+    ['最近轮询', device.last_polled_at ? `${humanTime(device.last_polled_at)}（${relativeTime(device.last_polled_at)}）` : '—'],
+    ['运行时长', formatUptime(device.uptime_sec)],
+    ['资产编码', device.asset_code || '—'],
+    ['资产名称', device.asset_name || '—'],
+    ['关联方式', device.asset_code ? `${assetMatchLabel(device.asset_match)}${device.asset_override ? '（人工覆盖）' : ''}` : '—'],
+    ['IPAM 备注', device.ipam_notes || '—'],
+    ['系统描述 (sysDescr)', device.sys_descr || '—', 2],
     ['系统联系人 (sysContact)', device.sys_contact || '—'],
     ['sysObjectID', device.sys_object_id || '—'],
-    ['创建时间', humanTime(device.created_at)],
-    ['更新时间', humanTime(device.updated_at)],
-    ['系统描述 (sysDescr)', device.sys_descr || '—', 2],
-    ['备注', device.notes || '—', 2],
+    ['LibreNMS 备注', device.notes || '—', 2],
+    ['快照同步时间', humanTime(device.synced_at)],
   ];
 
   const overview = (
     <>
-      {device.last_error && (
-        <Alert
-          style={{ marginBottom: 8 }}
-          type={device.status === 'down' ? 'error' : 'warning'}
-          showIcon
-          title="最近一次轮询错误"
-          description={device.last_error}
-        />
-      )}
       {device.active_alerts > 0 && (
         <Alert
           style={{ marginBottom: 8 }}
           type="warning"
           showIcon
           title={`该设备当前有 ${device.active_alerts} 条活动告警`}
+          description="告警由 LibreNMS 规则产生；可在“告警”页查看并本地确认。"
           action={<Button size="small" onClick={() => onTabChange?.('alerts')}>查看告警</Button>}
         />
-      )}
-      {probeResult && (
-        probeResult.ok ? (
-          <Alert
-            style={{ marginBottom: 8 }}
-            type="success"
-            showIcon
-            closable
-            onClose={() => setProbeResult(null)}
-            title={`系统探测成功：${probeSummary(probeResult)}`}
-            description={
-              <div className="nms-probe-box">
-                <div>识别结果：{deviceTypeMeta(probeResult.identification?.device_type).label} · {[probeResult.identification?.vendor, probeResult.identification?.model].filter(Boolean).join(' ') || '未识别厂商型号'}</div>
-                <div>系统名称：{probeResult.system?.name || '—'} · 位置：{probeResult.system?.location || '—'} · 联系人：{probeResult.system?.contact || '—'}</div>
-                <div>sysObjectID：{probeResult.system?.object_id || '—'} · 运行时长：{formatUptime(probeResult.system?.uptime_seconds)}</div>
-                <div>系统描述：{probeResult.system?.descr || '—'}</div>
-              </div>
-            }
-          />
-        ) : (
-          <Alert
-            style={{ marginBottom: 8 }}
-            type="error"
-            showIcon
-            closable
-            onClose={() => setProbeResult(null)}
-            title="系统探测失败"
-            description={probeResult.error || '设备未响应 SNMP 请求'}
-          />
-        )
       )}
       <div className="stat-grid">
         <Stat
           label="物理端口在线"
-          value={`${device.interfaces_up}/${device.physical_interfaces}`}
-          description={`Down ${device.interfaces_down} · 全部接口 ${device.interfaces_total}`}
-          icon={<ThunderboltOutlined />}
-          tone={device.interfaces_down > 0 ? 'orange' : 'blue'}
+          value={`${Math.max(0, device.ports_total - device.ports_down)}/${device.ports_total}`}
+          description={`Down ${device.ports_down}`}
+          icon={<LinkOutlined />}
+          tone={device.ports_down > 0 ? 'orange' : 'blue'}
           onClick={() => onTabChange?.('interfaces')}
           actionLabel="查看端口列表"
         />
@@ -258,22 +229,41 @@ export default function DeviceDetail({ api, deviceId, tab, onBack, onTabChange }
           actionLabel="查看设备告警"
         />
         <Stat
-          label="连续失败次数"
-          value={device.consecutive_failures}
-          description={`最近成功 ${relativeTime(device.last_success_at)}`}
-          icon={<ExclamationCircleOutlined />}
-          tone={device.consecutive_failures > 0 ? 'orange' : 'blue'}
+          label="资产关联"
+          value={device.asset_code || '未关联'}
+          description={device.asset_code ? `${assetMatchLabel(device.asset_match)}${device.asset_override ? ' · 人工覆盖' : ''}` : '可按序列号或管理 IP 自动匹配'}
+          icon={<LinkOutlined />}
+          tone={device.asset_code ? 'green' : 'blue'}
+          actionLabel="调整关联"
+          onClick={() => { setBindQuery(''); setBindOpen(true); }}
         />
         <Stat
           label="运行时长"
-          value={formatUptime(device.uptime_seconds)}
-          description={`最近轮询 ${relativeTime(device.last_poll_at)}`}
-          icon={<ClockCircleOutlined />}
+          value={formatUptime(device.uptime_sec)}
+          description={`最近轮询 ${relativeTime(device.last_polled_at)}`}
+          icon={<ReloadOutlined />}
           tone="blue"
         />
       </div>
-      <InfoCard title="设备信息" description="现场登记信息与最近一次 SNMP 采集到的系统信息" column={2} items={deviceItems} />
+      <InfoCard
+        title="设备信息"
+        description="由 LibreNMS 同步的系统信息及 Furnace 关联的资产 / IPAM 信息"
+        column={2}
+        items={deviceItems}
+      />
     </>
+  );
+
+  const metricsCard = (
+    <Card className="inner-card" title="LibreNMS 性能图表">
+      <Space orientation="vertical" size="small">
+        <Text>端口流量、错包、CPU / 内存 / 温度等历史 RRD 趋势与告警规则由现有 LibreNMS 提供，Furnace 不再重复采集与存储指标采样。</Text>
+        <Space wrap size={8}>
+          {deviceUrl && <Button icon={<ExportOutlined />} href={deviceUrl} target="_blank" rel="noreferrer">打开设备图表与传感器</Button>}
+          {portsUrl && <Button icon={<ExportOutlined />} href={portsUrl} target="_blank" rel="noreferrer">打开 LibreNMS 端口视图</Button>}
+        </Space>
+      </Space>
+    </Card>
   );
 
   return (
@@ -285,14 +275,53 @@ export default function DeviceDetail({ api, deviceId, tab, onBack, onTabChange }
         onChange={(key) => onTabChange?.(key)}
         items={[
           { key: 'overview', label: '概况', children: overview },
-          { key: 'interfaces', label: `端口（${device.physical_interfaces}）`, children: <InterfacesPanel api={api} deviceId={numericId} version={version} /> },
-          { key: 'metrics', label: '指标趋势', children: <MetricsPanel api={api} deviceId={numericId} version={version} /> },
+          { key: 'interfaces', label: `端口（${device.ports_total}）`, children: <InterfacesPanel api={api} deviceId={numericId} version={version} /> },
+          { key: 'links', label: 'LLDP 链路', children: <LinksTab api={api} refreshKey={version} deviceId={numericId} /> },
+          { key: 'metrics', label: '指标趋势', children: metricsCard },
           { key: 'alerts', label: `告警（${device.active_alerts}）`, children: <AlertsTab api={api} deviceId={numericId} refreshKey={version} onChanged={() => setVersion((value) => value + 1)} /> },
         ]}
       />
       <Text type="secondary" className="nms-form-hint">
-        提示：手工修改设备信息或更换凭证请在设备列表中编辑；“探测系统信息”只读取 SNMP 系统组，不会修改台账。
+        提示：设备采集与告警规则请在 LibreNMS 维护；资产关联可在上方“资产关联”卡片或设备详情中人工调整，人工关联优先于自动匹配。
       </Text>
+      <Modal
+        open={bindOpen}
+        title="手动关联资产"
+        onCancel={() => { if (!binding) setBindOpen(false); }}
+        footer={null}
+        destroyOnHidden
+      >
+        <Space orientation="vertical" size="small" style={{ width: '100%' }}>
+          <Text type="secondary">输入资产编码、名称或搜索关键字选择 IT 资产；人工关联后将覆盖自动匹配结果，且下一次同步不会被覆盖。</Text>
+          <Input.Search
+            allowClear
+            loading={assetLoading}
+            placeholder="搜索资产编码或名称"
+            value={bindQuery}
+            onChange={(event) => setBindQuery(event.target.value)}
+            onSearch={() => undefined}
+          />
+          <div className="nms-skipped-list">
+            {assetOptions.map((option) => (
+              <div key={option.value} className="nms-skipped-row">
+                <Button
+                  size="small"
+                  type="link"
+                  className="nms-link"
+                  loading={binding}
+                  onClick={() => void submitAsset(option.value)}
+                >
+                  {option.label}
+                </Button>
+              </div>
+            ))}
+            {!assetLoading && assetOptions.length === 0 && <Text type="secondary">未找到匹配资产</Text>}
+          </div>
+          {device.asset_code && (
+            <Button danger loading={binding} onClick={() => void submitAsset('')}>解除当前资产关联（{device.asset_code}）</Button>
+          )}
+        </Space>
+      </Modal>
     </>
   );
 }

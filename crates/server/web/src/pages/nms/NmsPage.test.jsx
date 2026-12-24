@@ -1,0 +1,96 @@
+import React from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import NmsPage from '../NmsPage';
+
+const settings = {
+  base_url: 'http://10.100.20.51:8000',
+  sync_interval_sec: 300,
+  token_configured: true,
+  token_masked: '••••••',
+  last_sync_at: '2026-12-24T01:00:00Z',
+  last_sync_status: 'ok',
+  last_sync_error: '',
+  server_version: '26.12.0',
+  server_devices: 64,
+  server_ports: 3420,
+  server_sensors: 1478,
+  encryption: 'ring AES-256-GCM (nms.key)',
+  api_mode: 'librenms-readonly',
+};
+
+const overview = {
+  settings,
+  devices: { total: 64, up: 62, down: 2, linked_assets: 18 },
+  interfaces: { physical_total: 3420, physical_up: 3400, physical_down: 20 },
+  links: { active: 95 },
+  alerts: { active: 2, acknowledged: 1 },
+  recent_devices: [{
+    id: 1,
+    hostname: '10.100.10.1',
+    mgmt_ip: '10.100.10.1',
+    name: '核心交换机',
+    system_name: 'gl-idc-core-10.1',
+    vendor: 'Huawei',
+    model: 'S5720',
+    device_type: 'switch',
+    status: 'up',
+    ports_down: 1,
+    ports_total: 48,
+    active_alerts: 1,
+    asset_code: 'AST-0001',
+    asset_match: 'serial',
+    last_polled_at: '2026-12-24T01:00:00Z',
+  }],
+  recent_alerts: [{
+    id: 9,
+    device_id: 1,
+    device_name: '核心交换机',
+    device_ip: '10.100.10.1',
+    rule_name: 'Port Down',
+    severity: 'critical',
+    message: 'GigabitEthernet0/0/1 is down',
+    timestamp: '2026-12-24T00:50:00Z',
+    active: true,
+    ack_note: '',
+    ack_at: '',
+  }],
+  down_ports: [{
+    id: 5,
+    device_id: 1,
+    device_name: '核心交换机',
+    device_ip: '10.100.10.1',
+    name: 'GigabitEthernet0/0/1',
+    oper_status: 'down',
+    speed_bps: 1_000_000_000,
+    last_polled_at: '2026-12-24T01:00:00Z',
+  }],
+  synced_at: '2026-12-24T01:00:00Z',
+};
+
+describe('NmsPage（LibreNMS 集成模式）', () => {
+  it('总览展示 LibreNMS 同步统计、Down 端口与活动告警', async () => {
+    const api = vi.fn(() => Promise.resolve(overview));
+    render(<NmsPage api={api} params={{ tab: 'overview' }} />);
+    expect(await screen.findByText('LibreNMS 26.12.0 · 同步状态：同步正常')).toBeInTheDocument();
+    expect(screen.getAllByText('64').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('核心交换机').length).toBeGreaterThan(0);
+    expect(screen.getByText('GigabitEthernet0/0/1')).toBeInTheDocument();
+    expect(screen.getByText('GigabitEthernet0/0/1 is down')).toBeInTheDocument();
+  });
+
+  it('接入设置可测试连接并执行同步', async () => {
+    const api = vi.fn((path, options) => {
+      if (path === '/api/admin/nms/overview') return Promise.resolve(overview);
+      if (path === '/api/admin/nms/settings/test') return Promise.resolve({ ok: true, version: '26.12.0', devices: 64, ports: 3420, sensors: 1478 });
+      if (path === '/api/admin/nms/sync') return Promise.resolve({ ok: true, devices: 64, ports: 3420, links: 95, alerts: 0, linked_assets: 18, server_version: '26.12.0' });
+      return Promise.resolve({});
+    });
+    render(<NmsPage api={api} params={{ tab: 'settings' }} />);
+    expect(await screen.findByDisplayValue('http://10.100.20.51:8000')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+    expect(await screen.findByText('连接正常 · LibreNMS 26.12.0')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /立即同步/ }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/api/admin/nms/sync', { method: 'POST' }));
+  });
+});
