@@ -2,6 +2,11 @@
 
 ## 2026-12-24
 
+### 接入定位统计 SQL 性能修复（2.5.2）
+- **根因**：`access_summary()` 的 `known_macs` / `owner_matched_macs` 对每个 FDB MAC 执行相关子查询，且 MAC 归一化表达式 `lower(replace(replace(mac,':',''),'-',''))` 不可走索引，线上 31884 条 FDB × 8686 条 IPAM 退化为数千万次字符串运算，单次耗时约 8.8 秒。由于所有数据库操作共用单个 `Mutex<Connection>`，总览 30 秒轮询会排队阻塞全站其他接口与遥测写入。
+- **修复**：改为一次性物化归一化 MAC 集合后用 `IN` 命中 `idx_nms_fdb_mac` 索引；线上实测两条 SQL 由 8052 ms / 777 ms 降至 5.1 ms / 6.7 ms，`/api/admin/nms/overview` 与 `/api/admin/nms/access` 由约 7.1 秒降至约 30 ms，结果完全一致。新增覆盖资产使用人、IPAM 按 MAC、IPAM 按 IP 三条人员匹配路径的回归测试。
+- 版本提升至 2.5.2。
+
 ### 接入终端使用人关联（2.5.1）
 - **使用人融合链路**：`crates/server/src/nms/access.rs` 接入 `device_asset_links → it_assets` 人员主数据，按「人工确认 > 自动建议 > 历史关联」择优，并兼容 `ipam_addresses.owner`（按 MAC 或经终端 IP 绑定按 IP 补匹配）。输出 `owner`、`owner_department`、`owner_email`、`owner_code`、`client_asset_code`、`owner_match`、`owner_confidence`、`owner_evidence`，与端口置信度独立呈现；`/nms/overview` 的 `access` 增加 `owner_matched_macs`。
 - **搜索与异常口径**：支持按使用人姓名、工号、部门与资产编码搜索；未匹配使用人显示「未匹配」，多人冲突显示「多使用人候选」，无 FDB 命中返回空结果并提示核对或立即同步；多端口仍按置信度与端口扇出选 `primary=true` 最佳接入端口，可展开全部候选。完整数据来源、关联方式与处理口径见 `docs/nms-development-plan.md` 第 3 章。

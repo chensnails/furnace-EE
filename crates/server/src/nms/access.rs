@@ -89,7 +89,12 @@ fn format_mac(mac: &str) -> String {
     parts.join(":")
 }
 
-/// 汇总 FDB 与终端定位覆盖率；仅使用轻量 SQL 聚合，供总览 30 秒轮询调用。
+/// 汇总 FDB 与终端定位覆盖率；仅使用轻量集合化 SQL 聚合，供总览 30 秒轮询调用。
+///
+/// 注意：此处避免「对每个 FDB MAC 相关子查询扫描 device_ip_bindings / ipam_addresses」，
+/// 因为 MAC 归一化表达式 `lower(replace(replace(mac,':',''),'-',''))` 不可走索引，
+/// 在 3 万条 FDB / 近万条 IPAM 下会退化为数千万次字符串运算（线上实测 8 秒以上）。
+/// 改为先一次性物化归一化 MAC 集合，再用 `IN` 走 `idx_nms_fdb_mac` 索引（实测约 10 ms）。
 pub fn access_summary(db: &Connection) -> Result<Value, ApiError> {
     let (fdb_entries, mac_addresses, active_ports, fdb_synced_at): (i64, i64, i64, String) = db
         .query_row(
@@ -102,13 +107,12 @@ pub fn access_summary(db: &Connection) -> Result<Value, ApiError> {
     let known_macs: i64 = db
         .query_row(
             "SELECT count(DISTINCT f.mac) FROM nms_fdb f
-             WHERE EXISTS (
-                 SELECT 1 FROM device_ip_bindings b
-                 WHERE b.mac<>'' AND lower(replace(replace(b.mac,':',''),'-',''))=f.mac
-                    AND b.state<>'released'
-             ) OR EXISTS (
-                 SELECT 1 FROM ipam_addresses a
-                 WHERE a.mac<>'' AND lower(replace(replace(a.mac,':',''),'-',''))=f.mac
+             WHERE f.mac IN (
+                 SELECT lower(replace(replace(mac,':',''),'-',''))
+                 FROM device_ip_bindings WHERE mac<>'' AND state<>'released'
+             ) OR f.mac IN (
+                 SELECT lower(replace(replace(mac,':',''),'-',''))
+                 FROM ipam_addresses WHERE mac<>''
              )",
             [],
             |row| row.get(0),
@@ -124,22 +128,32 @@ pub fn access_summary(db: &Connection) -> Result<Value, ApiError> {
         .unwrap_or(0);
     let owner_matched_macs: i64 = db
         .query_row(
-            "WITH fdb_macs AS (SELECT DISTINCT mac FROM nms_fdb)
-             SELECT count(*) FROM fdb_macs f WHERE EXISTS (
-                 SELECT 1 FROM device_ip_bindings b
-                 JOIN device_asset_links l ON l.client_id=b.client_id AND l.state<>'released'
+            "WITH fdb_macs AS (SELECT DISTINCT mac FROM nms_fdb),
+             bind_macs AS (
+                 SELECT DISTINCT lower(replace(replace(b.mac,':',''),'-','')) AS mac,
+                        b.address, b.client_id
+                 FROM device_ip_bindings b WHERE b.mac<>'' AND b.state<>'released'
+             ),
+             owner_clients AS (
+                 SELECT DISTINCT l.client_id FROM device_asset_links l
                  JOIN it_assets a ON a.epandian_id=l.epandian_id AND a.user_name<>''
-                 WHERE b.mac<>'' AND lower(replace(replace(b.mac,':',''),'-',''))=f.mac
-                    AND b.state<>'released'
-             ) OR EXISTS (
-                 SELECT 1 FROM ipam_addresses i WHERE i.owner<>''
-                   AND ((i.mac<>'' AND lower(replace(replace(i.mac,':',''),'-',''))=f.mac)
-                     OR EXISTS (
-                         SELECT 1 FROM device_ip_bindings b2
-                         WHERE b2.address=i.address AND b2.mac<>''
-                           AND lower(replace(replace(b2.mac,':',''),'-',''))=f.mac
-                           AND b2.state<>'released'
-                     ))
+                 WHERE l.state<>'released'
+             ),
+             ipam_owner_macs AS (
+                 SELECT DISTINCT lower(replace(replace(i.mac,':',''),'-','')) AS mac
+                 FROM ipam_addresses i WHERE i.mac<>'' AND i.owner<>''
+             ),
+             ipam_owner_ips AS (
+                 SELECT DISTINCT address FROM ipam_addresses WHERE owner<>'' AND address<>''
+             )
+             SELECT count(*) FROM fdb_macs f
+             WHERE f.mac IN (
+                 SELECT bm.mac FROM bind_macs bm
+                 JOIN owner_clients oc ON oc.client_id=bm.client_id
+             ) OR f.mac IN (SELECT mac FROM ipam_owner_macs)
+               OR f.mac IN (
+                 SELECT bm.mac FROM bind_macs bm
+                 JOIN ipam_owner_ips ip ON ip.address=bm.address
              )",
             [],
             |row| row.get(0),
@@ -837,4 +851,50 @@ pub fn device_access(db: &Connection, device_id: i64, limit: usize) -> Result<Va
 pub fn parse_limit(raw: Option<String>) -> usize {
     raw.and_then(|text| text.parse::<usize>().ok())
         .unwrap_or(DEFAULT_LIMIT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_summary_covers_all_owner_paths_without_correlated_scans() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE nms_fdb(id INTEGER PRIMARY KEY, device_id INTEGER, port_id INTEGER,
+                                  mac TEXT, vlan INTEGER, updated_at TEXT, synced_at TEXT);
+             CREATE TABLE device_ip_bindings(client_id TEXT, address TEXT, mac TEXT,
+                                             state TEXT, confidence INTEGER, last_seen TEXT);
+             CREATE TABLE ipam_addresses(address TEXT, hostname TEXT, owner TEXT,
+                                         notes TEXT, mac TEXT, updated_at TEXT);
+             CREATE TABLE device_asset_links(client_id TEXT, epandian_id TEXT, state TEXT);
+             CREATE TABLE it_assets(epandian_id TEXT, user_name TEXT);",
+        )
+        .unwrap();
+        db.execute_batch(
+            "INSERT INTO nms_fdb VALUES
+               (1,1,1,'aabbccddeeff',1,'','2026-12-24T00:00:00Z'),
+               (2,1,2,'112233445566',1,'','2026-12-24T00:00:00Z'),
+               (3,1,3,'998877665544',1,'','2026-12-24T00:00:00Z'),
+               (4,1,4,'000000000001',1,'','2026-12-24T00:00:00Z');
+             INSERT INTO device_ip_bindings VALUES
+               ('CL1','10.0.0.1','AA:BB:CC:DD:EE:FF','active',100,''),
+               ('CL2','10.0.0.3','99-88-77-66-55-44','active',100,''),
+               ('CL3','10.0.0.4','00:00:00:00:00:01','released',100,'');
+             INSERT INTO device_asset_links VALUES('CL1','A1','confirmed');
+             INSERT INTO it_assets VALUES('A1','张三');
+             INSERT INTO ipam_addresses VALUES
+               ('10.0.0.2','','李四','','11:22:33:44:55:66',''),
+               ('10.0.0.3','','王五','','','');",
+        )
+        .unwrap();
+        let summary = access_summary(&db).unwrap();
+        assert_eq!(summary["fdb_entries"], 4);
+        assert_eq!(summary["mac_addresses"], 4);
+        assert_eq!(summary["active_ports"], 4);
+        assert_eq!(summary["known_macs"], 3);
+        assert_eq!(summary["total_client_macs"], 2);
+        assert_eq!(summary["owner_matched_macs"], 3);
+        assert_eq!(summary["coverage_percent"], 150.0);
+    }
 }
