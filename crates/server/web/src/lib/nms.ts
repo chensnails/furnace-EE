@@ -372,6 +372,54 @@ export function evidenceMeta(label: string): { color: string } {
   return { color: 'blue' };
 }
 
+export interface NmsUnifiedAlert {
+  uid: string;
+  source: 'network' | 'client';
+  source_id: number | string;
+  target: string;
+  detail: string;
+  rule: string;
+  severity: string;
+  status: 'pending' | 'acknowledged';
+  timestamp: string;
+  message: string;
+  ack_by?: string | null;
+  ack_note?: string | null;
+  device_id?: number;
+  client_id?: string;
+  kind?: string;
+  ack_endpoint: string;
+}
+
+export interface NmsDownPort {
+  id: number;
+  device_id: number;
+  name: string;
+  description: string;
+  admin_status: string;
+  oper_status: string;
+  speed_bps: number;
+  device_name: string;
+  device_ip: string;
+  category: 'link_down' | 'recently_active' | 'idle';
+}
+
+export interface NmsUnlinkedDevice {
+  id: number;
+  name: string;
+  mgmt_ip: string;
+  serial: string;
+  vendor: string;
+  model: string;
+  system_name: string;
+  status: string;
+  ipam_notes: string;
+  last_polled_at: string;
+  serial_missing: boolean;
+  suspect_non_network: boolean;
+  asset_candidate?: string | null;
+}
+
 export function ownerMatchMeta(value?: string | null): { label: string; color: string } {
   switch (value) {
     case '人工确认': return { label: '人工确认', color: 'green' };

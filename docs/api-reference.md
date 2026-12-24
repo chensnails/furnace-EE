@@ -309,7 +309,7 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 
 ### 5.2 网络管理（NMS，LibreNMS 集成模式）接口
 
-v2.4.0 起 `/api/admin/nms/*` 对接现有 LibreNMS 只读 API，同步设备、端口、LLDP 链路、FDB 地址表与告警快照；v2.5.0 增加终端接入端口定位，v2.5.1 增加接入终端的具体使用人关联。采集、RRD 趋势与告警规则由 LibreNMS 负责，Furnace 提供资产/IPAM/终端关联与统一门户。所有接口需要管理员 Basic 认证，写操作写入管理审计日志。
+v2.4.0 起 `/api/admin/nms/*` 对接现有 LibreNMS 只读 API，同步设备、端口、LLDP 链路、FDB 地址表与告警快照；v2.5.0 增加终端接入端口定位，v2.5.1 增加接入终端的具体使用人关联，v2.6.0 增加统一告警、运维清单与资产对账。采集、RRD 趋势与告警规则由 LibreNMS 负责，Furnace 提供资产/IPAM/终端关联与统一门户。所有接口需要管理员 Basic 认证，写操作写入管理审计日志。
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -320,6 +320,9 @@ v2.4.0 起 `/api/admin/nms/*` 对接现有 LibreNMS 只读 API，同步设备、
 | GET | `/nms/devices/{id}/interfaces` | 端口列表；`include_virtual=1` 包含虚拟接口；返回 `{items, total, down, physical_total, ports_url, live_ttl_sec}`，实时速率/利用率/错包按需从 LibreNMS 读取并缓存 60 秒 |
 | GET | `/nms/alerts` | 告警列表；`status=active|acknowledged|resolved|all`（默认 `active`）、`severity`、`device_id`；返回 `{items, total, active}`，最多 500 条 |
 | POST | `/nms/alerts/{id}/ack` | 本地确认活动告警；请求 `{note?}`（最多 500 字），只记录确认人与时间，不关闭 LibreNMS 告警 |
+| GET | `/nms/unified-alerts` | 统一告警（v2.6.0）：只读合并 `nms_alerts` 与终端 `device_alerts` 的活动告警；`source=all|network|client`、`status=all|pending|acknowledged`、`q` 关键词；返回 `{items, total, counts{network,client,pending,acknowledged}, synced_at}`，条目含 `uid, source, target, rule, severity, status, timestamp, message, ack_endpoint` |
+| GET | `/nms/operations` | 运维清单与资产对账（v2.6.0）：`include_idle=1` 包含空闲预留 Down 口；返回 `down_ports{items, attention, idle_suppressed, include_idle, by_device}`、`unlinked_devices`（含 `serial_missing`、`suspect_non_network`、`asset_candidate`）、`reconciliation{unlinked, serial_missing, suspect_non_network, overrides, duplicate_asset, serial_mismatch, ipam_hint_unlinked}` |
+| GET | `/nms/high-utilization` | 高利用率端口 TopN（v2.6.0）：按需读取 LLDP 上联口与 FDB 高扇出端口的实时速率（最多 60 个候选，复用 60 秒缓存）；`limit` 1–50（默认 20）、`threshold` 1–100（默认 70）；返回 `{items, total, candidates, fetched, threshold, live_ttl_sec}` |
 | GET | `/nms/links` | LLDP 链路列表；`device_id` 可选，返回 `{items, total}` |
 | GET | `/nms/access` | 终端 → 接入交换机端口与使用人定位；`q` 为 IP、MAC（任意分隔符）、主机名、使用人/工号/部门或资产线索，`limit` 1–200（默认 50）；返回 `{query, summary, total, primary_total, items}` |
 | GET | `/nms/devices/{id}/access` | 单台交换机端口 → 终端反查；`limit` 1–200（默认 50）；返回 `{device_id, total, active_ports, items}` |
@@ -378,7 +381,7 @@ Content-Type: application/json
 - 路由、鉴权、OpenAPI：`crates/server/src/api.rs`
 - 内置资产系统与 IP 管理：`crates/server/src/assets.rs`、`crates/server/src/assets/epandian.rs`、`crates/server/src/ipam.rs`
 - 设备 / 资产 / IP 联动：`crates/server/src/linkage.rs`
-- 网络管理（NMS，LibreNMS 集成）：`crates/server/src/nms.rs`（接入配置、令牌加密、只读同步、资产关联与接口）、`crates/server/src/nms/librenms.rs`（LibreNMS v1/v0 API 客户端与白名单解析）、`crates/server/src/nms/access.rs`（FDB、终端绑定、IPAM 与资产使用人融合定位）
+- 网络管理（NMS，LibreNMS 集成）：`crates/server/src/nms.rs`（接入配置、令牌加密、只读同步、资产关联与接口）、`crates/server/src/nms/librenms.rs`（LibreNMS v1/v0 API 客户端与白名单解析）、`crates/server/src/nms/access.rs`（FDB、终端绑定、IPAM 与资产使用人融合定位）、`crates/server/src/nms/operations.rs`（统一告警、Down 端口降噪、资产对账与高利用率端口）
 - 四大子系统总览：`crates/server/src/subsystems.rs`
 - 请求/响应协议：`crates/protocol/src/lib.rs`
 - 硬件和序列号结构：`crates/hwinfo/src/model.rs`、`crates/hwinfo/src/serial.rs`

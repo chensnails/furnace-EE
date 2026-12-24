@@ -2,6 +2,14 @@
 
 ## 2026-12-24
 
+### 统一告警与资产对账（2.6.0）
+- **统一告警视图**：新增 `GET /api/admin/nms/unified-alerts`，只读合并 LibreNMS 活动告警快照（`nms_alerts`）与终端侧活动告警（`device_alerts` + `alert_acknowledgements`），统一输出 `source`(network/client)、`target`、`rule`、`severity`、`status`(pending/acknowledged)、`timestamp`、`ack_endpoint` 与分组计数；支持按来源、状态、关键词筛选。两类确认入口各自独立（`/nms/alerts/{id}/ack` 与 `/api/admin/alerts/{client_id}/{kind}/ack`），仅记录本地知悉状态，不修改 LibreNMS 或终端告警历史。
+- **运维清单与降噪**：新增 `GET /api/admin/nms/operations`，Down 物理端口按「活动 LLDP 链路中断 / 曾有 FDB 学习 / 空闲预留」分层，默认仅输出需关注项（线上 1745 个物理 Down 口降噪至 55 个，−97%），支持 `include_idle=1` 展开全部；同时输出未关联资产明细（标注序列号缺失、疑似非网络设备与按资产名/IP 的候选资产）及台账差异汇总（人工覆盖、重复关联、序列号不一致）。
+- **高利用率端口 TopN**：新增 `GET /api/admin/nms/high-utilization`，按需从 LibreNMS v0 实时读取 LLDP 上联口与 FDB 高扇出端口（最多 60 个，复用 60 秒缓存），按阈值（默认 70%）返回 Top 20，避免全量轮询 3420 个端口或依赖同步快照中恒为空的利用率字段。
+- **管理端**：「告警与对账」标签（`#/nms?tab=reconcile`）提供统一告警（筛选/本地确认）、Down 端口、资产对账、高利用率端口四个子视图。
+- **测试与校验**：新增后端全链路融合口径测试（合并告警、确认态、筛选、Down 端口降噪、资产差异与候选）与前端标签交互测试；全工作区 `cargo test`、Clippy、`pnpm verify`（72 passed，JS 493.68 KB / 500 KB）全绿。
+- 版本提升至 2.6.0。
+
 ### P3 · LibreNMS snmptrapd trap 流量排查与治理（现场运维，不涉及 Furnace 版本）
 - **现象**：`librenms_snmptrapd` 长期占用约 1 核（98–99% CPU），主机负载抬升；`furnace-server` 正常健壮，两者无直接因果但争抢采集资源。
 - **根因链（两层放大）**：

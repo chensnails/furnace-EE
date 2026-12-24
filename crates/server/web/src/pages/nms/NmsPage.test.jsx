@@ -167,4 +167,52 @@ describe('NmsPage（LibreNMS 集成模式）', () => {
     fireEvent.click(screen.getByRole('button', { name: /立即同步/ }));
     await waitFor(() => expect(api).toHaveBeenCalledWith('/api/admin/nms/sync', { method: 'POST' }));
   });
+
+  it('告警与对账合并网络与终端告警并展示 Down 端口降噪清单', async () => {
+    const unified = {
+      items: [
+        {
+          uid: 'network-7', source: 'network', target: '核心交换机', rule: 'Device Down',
+          severity: 'critical', status: 'pending', timestamp: '2026-12-24T01:00:00Z',
+          message: '设备失联', ack_endpoint: '/api/admin/nms/alerts/7/ack',
+        },
+        {
+          uid: 'client-CL-1-offline', source: 'client', target: 'DESKTOP-FURNACE',
+          rule: '终端离线', severity: 'critical', status: 'acknowledged',
+          timestamp: '2026-12-24T00:59:00Z', message: '终端离线',
+          ack_note: '已通知', ack_endpoint: '/api/admin/alerts/CL-1/offline/ack',
+        },
+      ],
+      total: 2,
+      counts: { network: 1, client: 1, pending: 1, acknowledged: 1 },
+    };
+    const ops = {
+      down_ports: {
+        items: [{ id: 10, device_id: 1, name: 'GE1/0/1', description: '', admin_status: 'up', oper_status: 'down', speed_bps: 1_000_000_000, device_name: '核心交换机', device_ip: '10.100.10.1', category: 'link_down' }],
+        attention: 1, idle_suppressed: 1744, include_idle: false, by_device: [{ device: '核心交换机', count: 1 }],
+      },
+      unlinked_devices: [{ id: 3, name: '候选交换机', mgmt_ip: '10.100.10.3', serial: '', vendor: '', model: '', system_name: '', status: 'up', ipam_notes: '', last_polled_at: '', serial_missing: true, suspect_non_network: false, asset_candidate: 'AST-2' }],
+      reconciliation: { unlinked: 1, serial_missing: 1, suspect_non_network: 0, overrides: 0, duplicate_asset: [], serial_mismatch: 0, ipam_hint_unlinked: 0 },
+    };
+    const api = vi.fn((path) => {
+      if (path === '/api/admin/nms/overview') return Promise.resolve(overview);
+      if (path.startsWith('/api/admin/nms/unified-alerts')) return Promise.resolve(unified);
+      if (path.startsWith('/api/admin/nms/operations')) return Promise.resolve(ops);
+      if (path.startsWith('/api/admin/nms/high-utilization')) return Promise.resolve({ items: [], total: 0, candidates: 60, fetched: 60, threshold: 70 });
+      return Promise.resolve({});
+    });
+    render(<NmsPage api={api} params={{ tab: 'reconcile' }} />);
+    expect(await screen.findByText('核心交换机')).toBeInTheDocument();
+    expect(screen.getByText('DESKTOP-FURNACE')).toBeInTheDocument();
+    expect(screen.getByText('网络设备')).toBeInTheDocument();
+    expect(screen.getByText('终端代理')).toBeInTheDocument();
+    expect(screen.getByText(/统一告警 2 条（网络 1 \/ 终端 1）/)).toBeInTheDocument();
+    expect(screen.getByText(/需关注 Down 口 1 个/)).toBeInTheDocument();
+    expect(screen.getByText(/未关联资产 1 台/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /Down 端口/ }));
+    expect(await screen.findByText('已折叠空闲预留口 1744 个')).toBeInTheDocument();
+    expect(screen.getByText('链路中断')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /资产对账/ }));
+    expect(await screen.findByText(/候选资产 AST-2/)).toBeInTheDocument();
+  });
 });

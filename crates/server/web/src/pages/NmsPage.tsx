@@ -8,13 +8,14 @@ import { usePolling } from '../hooks/usePolling';
 import OverviewTab from './nms/OverviewTab';
 import DevicesTab from './nms/DevicesTab';
 import AlertsTab from './nms/AlertsTab';
+import ReconcileTab from './nms/ReconcileTab';
 import LinksTab from './nms/LinksTab';
 import AccessTab from './nms/AccessTab';
 import SettingsTab from './nms/SettingsTab';
 import DeviceDetail from './nms/DeviceDetail';
 
-type TabKey = 'overview' | 'devices' | 'alerts' | 'links' | 'access' | 'settings';
-const TAB_KEYS: TabKey[] = ['overview', 'devices', 'alerts', 'links', 'access', 'settings'];
+type TabKey = 'overview' | 'devices' | 'alerts' | 'reconcile' | 'links' | 'access' | 'settings';
+const TAB_KEYS: TabKey[] = ['overview', 'devices', 'alerts', 'reconcile', 'links', 'access', 'settings'];
 
 /** 网络管理入口：设备详情走 #/nms/devices/<id>?tab=… 深链，列表工作台走 #/nms?tab=…。 */
 export default function NmsPage({ api, params = {}, deviceId = '', tab = '', onNavigate }: any) {
@@ -169,6 +170,18 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
                 refreshKey={version}
                 onChanged={refresh}
                 onOpenDevice={(id: number) => openDevice(id, 'alerts')}
+              />
+            ),
+          },
+          {
+            key: 'reconcile',
+            label: '告警与对账',
+            children: (
+              <ReconcileTab
+                api={api}
+                refreshKey={version}
+                onChanged={refresh}
+                onOpenDevice={openDevice}
               />
             ),
           },

@@ -1,6 +1,6 @@
 # 网络管理系统（NMS）开发计划（方案 B：LibreNMS 集成）
 
-> 版本：2026-12-24 修订，对应 v2.5.1；基线为现场已运行的 LibreNMS `26.12.0`（64 台设备、3420 个端口、1478 个传感器、95 条 LLDP 链路、31885 条 FDB 记录）。
+> 版本：2026-12-24 修订，对应 v2.6.0；基线为现场已运行的 LibreNMS `26.12.0`（64 台设备、3420 个端口、1478 个传感器、95 条 LLDP 链路、32343 条 FDB 记录）。
 >
 > **重要**：v2.3.0 曾按「纯自研 SNMP v2c 采集」路线交付 P0+P1；v2.4.0 已按方案 B 全面切换为「复用现有 LibreNMS 只读 API」，并移除自研 SNMP 凭证、轮询、本地采样与告警判定。原自研 P0–P3 设计已废弃，后续不再沿该路线开发。
 
@@ -36,6 +36,13 @@
 ### v2.5.1 · 接入终端使用人关联（本版本）
 
 在 v2.5.0 端口定位基础上补齐「具体使用人」关联：`access.rs` 接入 `device_asset_links → it_assets` 人员主数据，并按 IPAM 的 `owner` 与 IP 补匹配；输出 `owner/owner_department/owner_email/owner_code/client_asset_code/owner_match/owner_confidence/owner_evidence`，总览增加 `owner_matched_macs`；前端「接入定位」与设备详情「接入终端」新增使用人列并支持按使用人姓名、工号、部门与资产编码搜索。完整口径见下节。
+
+### v2.6.0 · 统一告警与资产对账（已交付）
+
+- 新增 `crates/server/src/nms/operations.rs` 与「告警与对账」标签（`#/nms?tab=reconcile`）：
+  - `GET /api/admin/nms/unified-alerts`：只读合并 LibreNMS 活动告警与终端 `device_alerts`，统一来源/状态/级别/确认入口与计数，支持来源、状态、关键词筛选；两类确认各自独立，仅记录本地知悉状态。
+  - `GET /api/admin/nms/operations`：Down 端口按「活动 LLDP 链路中断 / 曾有 FDB 学习 / 空闲预留」三级降噪（线上 1745 个物理 Down 口收敛至 55 个需关注项），并输出未关联资产明细、候选资产与台账差异汇总（人工覆盖、重复关联、序列号不一致）。
+  - `GET /api/admin/nms/high-utilization`：按需读取 LLDP 上联口与 FDB 高扇出端口（最多 60 个候选，复用 60 秒缓存）的实时利用率 TopN，不依赖同步快照中恒为空的利用率字段，也不轮询全部 3420 个端口。
 
 ## 3. 终端上线交换机定位与使用人关联（口径说明）
 
@@ -92,7 +99,7 @@ LibreNMS 旧版本不提供 `/api/v0/resources/fdb` 时降级为空表，其余�
 | 批次 | 版本 | 范围 | 说明 |
 |---|---|---|---|
 | 拓扑可视化 | v2.5.x | 基于 `nms_links` 95 条已解析 LLDP 链路渲染分层 SVG 拓扑（核心→汇聚→接入），叠加设备状态、Down 端口、资产编码、链路速率；支持搜索定位、点击进设备详情、布局坐标保存 | 不新做 LLDP/CDP 发现；发现已由 LibreNMS 完成。约 1.5–2 人日 |
-| 统一告警与对账 | v2.6.0 | 合并展示 NMS 告警与终端 `device_alerts`/`ping_*`；输出未关联资产设备、Down 端口清单、高利用率端口 TopN、设备↔资产台账差异对账 | 复用现有告警与资产接口 |
+| 统一告警与对账 | v2.6.0（已交付） | 合并展示 NMS 告警与终端 `device_alerts`；输出未关联资产设备、降噪 Down 端口清单、高利用率端口 TopN、设备↔资产台账差异对账 | 见第 2 节 v2.6.0 |
 | 配置备份 | 按需 | 先确认 LibreNMS 是否已接 Rancid/Oxidized；已有则只同步快照与差异摘要，不重复开发 SSH 客户端；没有再评估只读备份 | 避免自研全套 SSH 备份 |
 | 增强 | 按需 | 端口容量预测、合规基线检查、拓扑导出、通知通道、跨系统全局搜索纳入接入定位 | 视现场需求排期 |
 
@@ -123,6 +130,9 @@ LibreNMS 旧版本不提供 `/api/v0/resources/fdb` 时降级为空表，其余�
 | GET | `/links` | LLDP 链路列表，支持 `device_id` |
 | GET | `/alerts` | 告警列表，支持 `status/severity/device_id` |
 | POST | `/alerts/{id}/ack` | 告警本地确认（写审计，不修改 LibreNMS） |
+| GET | `/unified-alerts` | 合并网络与终端活动告警，支持 `source/status/q` |
+| GET | `/operations` | Down 端口降噪清单、未关联资产与台账差异，支持 `include_idle=1` |
+| GET | `/high-utilization` | 按需读取上联与高扇出端口实时利用率 TopN，支持 `limit/threshold` |
 | GET/PUT | `/settings` | 读取/保存 LibreNMS 地址、同步周期与只读令牌 |
 | POST | `/settings/test` | 测试连接，返回版本与规模统计 |
 | POST | `/sync` | 立即执行一次只读同步 |

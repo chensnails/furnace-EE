@@ -10,6 +10,7 @@
 
 pub mod access;
 pub mod librenms;
+pub mod operations;
 
 use crate::api::{AppState, audit};
 use crate::error::ApiError;
@@ -2597,5 +2598,82 @@ mod tests {
         assert_eq!(unmatched["items"][0]["owner_match"], "未匹配");
         assert_eq!(unmatched["items"][0]["owner_confidence"], 0);
         assert_eq!(unmatched["items"][0]["owner_evidence"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn 统一告警与运维清单融合口径() {
+        let (app, directory) = test_router();
+        let db_path = directory.path().join("nms-api.db");
+        {
+            let db = crate::db::open(&db_path).unwrap();
+            db.execute_batch(
+                "INSERT INTO clients(client_id,hostname,first_seen,last_seen) VALUES
+                  ('CL-1','PC-01','2026-12-24T00:00:00Z','2026-12-24T00:00:00Z'),
+                  ('CL-2','PC-02','2026-12-24T00:00:00Z','2026-12-24T00:00:00Z');
+                 INSERT INTO device_alerts(client_id,kind,active,updated_at) VALUES
+                  ('CL-1','offline',1,'2026-12-24T00:00:00Z'),
+                  ('CL-2','disk_low',1,'2026-12-24T00:01:00Z');
+                 INSERT INTO alert_acknowledgements(client_id,kind,acknowledged_at,note) VALUES
+                  ('CL-2','disk_low','2026-12-24T00:02:00Z','已通知');
+                 INSERT INTO nms_alerts(id,device_id,rule_name,severity,message,timestamp,active,synced_at)
+                 VALUES(7,1,'Device Down','critical','设备失联','2026-12-24T00:00:30Z',1,'2026-12-24T00:00:30Z');
+                 INSERT INTO nms_devices(id,hostname,mgmt_ip,display_name,serial,vendor,model,asset_id,asset_override,synced_at)
+                 VALUES(1,'sw-1','10.100.10.1','未关联交换机','','','','',0,'2026-12-24T00:00:00Z'),
+                       (2,'sw-2','10.100.10.2','已关联交换机','SN-1','Huawei','S5735','AST-1',1,'2026-12-24T00:00:00Z'),
+                       (3,'sw-3','10.100.10.3','候选交换机','SN-2','H3C','S5120','',0,'2026-12-24T00:00:00Z');
+                 INSERT INTO it_assets(epandian_id,asset_code,asset_name,serial_no,synced_at,raw_json)
+                 VALUES('AST-1','AST-1','已关联交换机','SN-DIFF','2026-12-24T00:00:00Z','{}'),
+                       ('AST-2','AST-2','候选交换机 10.100.10.3','SN-2','2026-12-24T00:00:00Z','{}');
+                 INSERT INTO nms_interfaces(id,device_id,name,is_physical,admin_status,oper_status,speed_bps,synced_at)
+                 VALUES(10,1,'GE1/0/1',1,'up','down',1000000000,'2026-12-24T00:00:00Z'),
+                       (11,1,'GE1/0/2',1,'up','down',1000000000,'2026-12-24T00:00:00Z'),
+                       (12,1,'GE1/0/3',1,'down','down',1000000000,'2026-12-24T00:00:00Z');
+                 INSERT INTO nms_links(id,local_device_id,local_port_id,active,synced_at)
+                 VALUES(1,1,10,1,'2026-12-24T00:00:00Z');
+                 INSERT INTO nms_fdb(id,device_id,port_id,mac,synced_at)
+                 VALUES(1,1,11,'aabbccddee01','2026-12-24T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let (_, unified) = send_json(&app, "GET", "/api/admin/nms/unified-alerts", None).await;
+        assert_eq!(unified["counts"]["network"], 1);
+        assert_eq!(unified["counts"]["client"], 2);
+        assert_eq!(unified["counts"]["pending"], 2);
+        assert_eq!(unified["counts"]["acknowledged"], 1);
+        let (_, filtered) = send_json(
+            &app,
+            "GET",
+            "/api/admin/nms/unified-alerts?source=client&status=acknowledged",
+            None,
+        )
+        .await;
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["items"][0]["client_id"], "CL-2");
+        assert_eq!(filtered["items"][0]["ack_note"], "已通知");
+        let (_, searched) =
+            send_json(&app, "GET", "/api/admin/nms/unified-alerts?q=PC-01", None).await;
+        assert_eq!(searched["total"], 1);
+        assert_eq!(searched["items"][0]["source"], "client");
+
+        let (_, ops) = send_json(&app, "GET", "/api/admin/nms/operations", None).await;
+        assert_eq!(ops["down_ports"]["attention"], 2);
+        assert_eq!(ops["down_ports"]["idle_suppressed"], 1);
+        assert_eq!(ops["down_ports"]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(ops["down_ports"]["items"][0]["category"], "link_down");
+        assert_eq!(ops["down_ports"]["items"][1]["category"], "recently_active");
+        assert_eq!(ops["unlinked_devices"].as_array().unwrap().len(), 2);
+        assert_eq!(ops["reconciliation"]["serial_missing"], 1);
+        assert_eq!(ops["reconciliation"]["suspect_non_network"], 1);
+        assert_eq!(ops["reconciliation"]["overrides"], 1);
+        assert_eq!(ops["reconciliation"]["serial_mismatch"], 1);
+        assert_eq!(ops["unlinked_devices"][0]["asset_candidate"], "AST-2");
+        let (_, ops_all) = send_json(
+            &app,
+            "GET",
+            "/api/admin/nms/operations?include_idle=1",
+            None,
+        )
+        .await;
+        assert_eq!(ops_all["down_ports"]["items"].as_array().unwrap().len(), 3);
     }
 }
