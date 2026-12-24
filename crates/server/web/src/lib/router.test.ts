@@ -46,11 +46,23 @@ describe('hash 路由解析', () => {
     expect(route.params).toEqual({ status: 'online', q: 'abc' });
   });
 
-  it('识别四大子系统页面与网络管理占位页', () => {
+  it('识别四大子系统页面与网络管理页', () => {
     expect(parseRoute('#/subsystems')).toMatchObject({ page: 'subsystems', unknown: '' });
     expect(parseRoute('#/assets?tab=query')).toMatchObject({ page: 'assets', params: { tab: 'query' } });
     expect(parseRoute('#/ipam')).toMatchObject({ page: 'ipam', unknown: '' });
     expect(parseRoute('#/nms')).toMatchObject({ page: 'nms', unknown: '' });
     expect(parseRoute('#/linkage')).toMatchObject({ page: 'linkage', unknown: '' });
+  });
+
+  it('支持网络设备详情与标签深链', () => {
+    expect(parseRoute('#/nms?tab=devices')).toMatchObject({ page: 'nms', deviceId: '', tab: '', params: { tab: 'devices' } });
+    expect(parseRoute('#/nms/devices/12')).toMatchObject({ page: 'nms', deviceId: '12', tab: 'overview' });
+    expect(parseRoute('#/nms/devices/12?tab=metrics')).toMatchObject({ page: 'nms', deviceId: '12', tab: 'metrics' });
+    expect(parseRoute('#/nms/devices')).toMatchObject({ page: 'nms', deviceId: '', tab: '' });
+    expect(routeHref('nms')).toBe('#/nms');
+    expect(routeHref('nms', { params: { tab: 'devices', q: '核心', status: 'all' } })).toBe('#/nms?tab=devices&q=%E6%A0%B8%E5%BF%83');
+    expect(routeHref('nms', { deviceId: '12' })).toBe('#/nms/devices/12');
+    expect(routeHref('nms', { deviceId: '12', tab: 'metrics' })).toBe('#/nms/devices/12?tab=metrics');
+    expect(routeHref('nms', { deviceId: '12', params: { tab: 'overview' } })).toBe('#/nms/devices/12');
   });
 });

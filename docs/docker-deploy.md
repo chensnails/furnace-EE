@@ -14,7 +14,7 @@ docker compose -f docker/compose.yaml ps
 docker compose -f docker/compose.yaml logs furnace-server
 ```
 
-服务默认监听 8787 端口，首次启动时在容器数据卷生成 `furnace-server.json`、管理员密码和 SQLite 数据库。查看初始管理账号与密码：
+服务默认监听 8787 端口，首次启动时在容器数据卷生成 `furnace-server.json`、管理员密码、SQLite 数据库与 NMS 主密钥 `nms.key`（权限 0600，用于加密 SNMP 凭证）。查看初始管理账号与密码：
 
 ```bash
 docker compose -f docker/compose.yaml logs furnace-server
@@ -39,6 +39,8 @@ Compose 使用持久化数据卷，重建容器不会删除该卷。备份运行
 docker compose -f docker/compose.yaml exec furnace-server sqlite3 /data/furnace-server.db '.backup /data/furnace-backup.db'
 docker compose -f docker/compose.yaml cp furnace-server:/data/furnace-backup.db ./furnace-backup.db
 ```
+
+如使用网络管理功能，请同时备份数据卷内的 `nms.key`；丢失该文件后已保存的 SNMP 凭证无法解密，需要重新录入。
 
 停止服务但保留数据卷：
 

@@ -8,6 +8,7 @@ mod ipam;
 mod linkage;
 mod maintenance;
 mod monitor;
+mod nms;
 mod subsystems;
 mod update;
 
@@ -65,13 +66,16 @@ async fn serve(config_path: Option<&Path>) -> Result<(), String> {
         )
     })?;
     let it_assets = assets::ItAssetsConfig::from_config(&loaded.config);
+    let nms_runtime = nms::NmsRuntime::init(&nms::key_path_for(&database_path))?;
     let state = AppState::new(
         connection,
         loaded.token_hash(),
         loaded.admin_hash(),
         it_assets,
+        nms_runtime,
     );
     ipam::start_scheduler(state.clone());
+    nms::start_scheduler(state.clone());
     assets::start_scheduler(state.clone());
     linkage::start_scheduler(state.clone());
     maintenance::start_scheduler(state.clone());

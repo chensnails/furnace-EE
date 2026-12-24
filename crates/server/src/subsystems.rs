@@ -1,4 +1,4 @@
-//! 四大子系统总览：桌面运维系统、资产系统、IP 管理系统、网络管理系统（待开发）。
+//! 四大子系统总览：桌面运维系统、资产系统、IP 管理系统、网络管理系统。
 //!
 //! 各子系统共用同一 Rust 服务端进程、同一 SQLite 数据库与同一套管理端鉴权；
 //! 本接口汇总各子系统的启用状态与关键指标，供管理端总览与导航分组使用。
@@ -24,6 +24,10 @@ struct OverviewCounts {
     ipam_used: i64,
     linkage_anomalies: i64,
     linked_devices: i64,
+    nms_devices: i64,
+    nms_up: i64,
+    nms_ports_down: i64,
+    nms_alerts: i64,
 }
 
 fn scalar(db: &Connection, sql: &str) -> Result<i64, ApiError> {
@@ -67,6 +71,24 @@ fn load_counts(db: &Connection, asset_configured: bool) -> Result<OverviewCounts
          JOIN clients c ON c.client_id=l.client_id AND c.deleted_at IS NULL
          WHERE l.scope='host' AND l.state IN ('suggested','confirmed')",
     )?;
+    let nms_devices = scalar(
+        db,
+        "SELECT count(*) FROM nms_devices WHERE deleted_at IS NULL",
+    )?;
+    let nms_up = scalar(
+        db,
+        "SELECT count(*) FROM nms_devices WHERE deleted_at IS NULL AND status='up'",
+    )?;
+    let nms_ports_down = scalar(
+        db,
+        "SELECT count(*) FROM nms_interfaces i JOIN nms_devices d ON d.id=i.device_id
+         WHERE d.deleted_at IS NULL AND i.is_physical=1 AND i.oper_status!=1",
+    )?;
+    let nms_alerts = scalar(
+        db,
+        "SELECT count(*) FROM nms_alerts a JOIN nms_devices d ON d.id=a.device_id
+         WHERE a.active=1 AND d.deleted_at IS NULL",
+    )?;
     Ok(OverviewCounts {
         devices,
         active_alerts,
@@ -80,6 +102,10 @@ fn load_counts(db: &Connection, asset_configured: bool) -> Result<OverviewCounts
         ipam_used,
         linkage_anomalies,
         linked_devices,
+        nms_devices,
+        nms_up,
+        nms_ports_down,
+        nms_alerts,
     })
 }
 
@@ -157,13 +183,18 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
             {
                 "key": "nms",
                 "name": "网络管理系统",
-                "status": "planned",
-                "status_label": "待开发",
-                "description": "网络设备纳管、拓扑发现、端口与链路监控、配置备份与网络告警（规划中）。",
-                "entry": null,
-                "pending": true,
-                "capabilities": [],
-                "metrics": [],
+                "status": "active",
+                "status_label": "运行中",
+                "description": "网络设备纳管与 SNMP 探测、端口与链路监控、带宽/错包阈值告警与网络告警中心（拓扑与配置备份规划中）。",
+                "entry": "#/nms",
+                "pending": false,
+                "capabilities": ["设备纳管", "凭证管理", "端口监控", "指标趋势", "网络告警"],
+                "metrics": [
+                    {"label": "纳管网元", "value": counts.nms_devices},
+                    {"label": "在线设备", "value": counts.nms_up},
+                    {"label": "端口 Down", "value": counts.nms_ports_down},
+                    {"label": "活动告警", "value": counts.nms_alerts},
+                ],
             },
         ],
     })))

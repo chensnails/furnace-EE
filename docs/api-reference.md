@@ -307,6 +307,40 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 - **软删除与身份合并**：对账会释放 `clients.deleted_at` 非空设备（含历史软删除/合并源）的活跃关联与绑定。快照上传（`/upload`）与遥测上报解析到已停用设备时返回 `410`。人工合并设备时，人工确认的资产关联与手工地址绑定迁移至目标设备并记录 `merged_from`；撤销合并时迁回并清除标记；自动关联与观测绑定按合并/撤销后的快照与遥测重建。`POST/DELETE /api/admin/linkage/anomalies/{id}/*` 与合并/删除操作均写入审计日志。
 - **兼容投影**：旧 `/api/admin/assets/components/confirm` 与 `/unlink` 会同步写入/解除新关联表，旧接口行为不变。
 
+### 5.2 网络管理（NMS）接口
+
+v2.3.0 起提供 `/api/admin/nms/*`，用于网络设备纳管、SNMP v2c 轮询、端口/指标查询与网络告警。所有接口需要管理员 Basic 认证，写操作写入管理审计日志。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/nms/overview` | 总览：`devices{total,enabled,up,down,unknown}`、`interfaces{physical_total,physical_up,physical_down}`、`alerts{active,critical,warning,acknowledged}`、`last_poll_at`、`top_interfaces`、`recent_devices`、`recent_alerts`、`settings` |
+| GET/POST | `/nms/credentials` | 凭证列表 / 创建凭证；创建 `{name, kind:"snmp_v2c", secret}`，重名返回 409 |
+| PUT/DELETE | `/nms/credentials/{id}` | 更新名称/团体字（`secret` 可选，留空表示不修改）/ 删除（被设备引用返回 400） |
+| POST | `/nms/credentials/{id}/test` | 用该凭证测试设备连通性；请求 `{host}`（IP、IP:端口或主机名），返回探测结果且不落库 |
+| GET/POST | `/nms/devices` | 设备列表（查询 `q`、`status` 取 `up/down/unknown`、`type` 取六种设备类型）/ 新增设备 |
+| POST | `/nms/devices/import` | 批量导入 `{lines, credential_id?, default_type?}`；`lines` 每行 `名称,管理IP[,类型[,位置]]`，最多 200 行，返回 `{created, skipped:[{line, reason}]}` |
+| POST | `/nms/devices/probe` | 用表单中的地址与凭证探测系统信息（不落库）：`{host, credential_id}` |
+| GET/PUT/DELETE | `/nms/devices/{id}` | 设备详情 / 更新字段 / 软删除（自动关闭该设备活动告警，历史采样保留） |
+| POST | `/nms/devices/{id}/poll` | 立即轮询一次并落库，返回 `{ok, status, error, warning, latency_ms, interfaces, interfaces_up, active_alerts}` |
+| POST | `/nms/devices/{id}/probe` | 用已保存的地址与凭证探测 SNMP 系统信息 |
+| GET | `/nms/devices/{id}/interfaces` | 端口快照与计数 `{device_id, include_virtual, items, counts:{total, physical, physical_up, physical_down}}`；`include_virtual=1` 时包含虚拟接口 |
+| GET | `/nms/devices/{id}/metrics` | 指标趋势：`range=1h|24h|7d`（默认 `24h`）、`if_index` 可选，返回 `interface_series` 与 `device_series` |
+| GET | `/nms/alerts` | 网络告警列表：`status=active|resolved|all`（默认 `active`）、`severity=critical|warning`、`device_id`；返回 `{items, total, active}`，最多 300 条 |
+| POST | `/nms/alerts/{id}/ack` | 确认告警；请求 `{note?}`（最多 200 字），只记录确认人与时间，不关闭告警 |
+| GET/PUT | `/nms/settings` | 读取/保存轮询与告警设置：`{poll_interval_sec, offline_failures, utilization_threshold, utilization_sustain_sec, error_rate_threshold}` |
+
+**凭证与加密**：`nms_credentials.encrypted_secret` 使用独立主密钥 `<数据库目录>/nms.key`（32 字节，首次启动生成、0600）做 AES-256-GCM 加密；接口响应只包含 `secret_configured: true`、`secret_masked: "••••••"` 与 `device_count`，任何接口都不返回明文团体字。当前仅支持 `snmp_v2c`。
+
+**设备字段与探测结果**：新增/更新设备字段为 `name`、`mgmt_ip`（支持 `IP` 或 `IP:端口`，缺省 161）、`device_type`（`switch/router/firewall/ap/server/other`）、`vendor`、`model`、`serial`、`os_version`、`location`、`rack`、`credential_id`、`poll_interval_sec`（0 表示继承全局默认）、`enabled`、`notes`。更新时 `credential_id: 0` 表示解除凭证绑定。设备详情附 `effective_poll_interval_sec` 与端口/告警汇总。探测结果结构为 `{ok, latency_ms, error?, system:{descr, object_id, name, uptime_seconds, contact, location}, identification:{vendor, model, device_type}}`；厂商识别基于 `sysObjectID` 前缀（华为 `2011`、华三 `25506`、思科 `9`、锐捷 `4881`、中兴 `3902`、飞塔 `12356`、TP-Link `11863`、MikroTik `14988`、Aruba `14823`、HPE `11`、Dell `674`、Netgear `4526`、Juniper `2636`、Ubiquiti `41112`、Brocade `1588`、Net-SNMP `8072`）并结合 `sysDescr` 推断型号与类型。`mgmt_ip` 与未删除设备冲突返回 409。
+
+**端口与指标**：`items` 每项包含 `if_index/if_name/if_descr/if_alias/if_type/admin_status/oper_status/speed_bps/mac_address/mtu/is_physical/last_change_at/in_bps/out_bps/utilization_percent/in_errors_delta/out_errors_delta/high_util_since/updated_at/last_poll_at`。轮询通过 IF-MIB `ifTable` + `ifXTable` 采集；`is_physical=false` 的接口（Loopback/VLANIF/Tunnel/Null 等）默认不返回且不参与端口告警。首次采集只建立计数器基线，后续按采样间隔差分计算 bps、利用率与错包增量；利用率分母为链路速率（`ifHighSpeed`/`ifSpeed`）。指标响应 `interface_series` 每项 `{at, in_bps, out_bps, in_errors, out_errors, samples}`：查询未指定 `if_index` 时按物理端口在同一次采样内求和，再取桶内平均（`in_errors/out_errors` 为桶内单次采样错包增量的最大值）；`device_series` 每项 `{at, cpu_percent, mem_percent, temperature_c, uptime_seconds}`，取桶内平均，设备不支持对应私有 MIB 时为 `null`。聚合桶：`1h` 为 60 秒、`24h` 为 300 秒、`7d` 为 1800 秒。
+
+**告警口径**：告警项包含 `id, device_id, device_name, device_ip, kind, subject, severity, active, detail, first_seen_at, last_seen_at, resolved_at, ack_by, ack_at, ack_note`。`kind` 取值：`device_offline`（`subject=""`，`severity=critical`，`detail={error, failures, offline_threshold, last_success_at}`，连续失败达到阈值触发，一次成功即恢复）、`port_down`（`subject=if_index`，`detail={if_index, if_name, if_descr, status, last_change_at}`，仅上次 Up 本次非 Up 触发，恢复 Up 关闭）、`utilization_high`（`detail={if_index, if_name, utilization_percent, threshold, sustain_seconds, since, speed_bps, in_bps, out_bps}`，达到阈值并持续窗口后触发，回落后关闭）、`errors_high`（`detail={if_index, if_name, errors, in_errors, out_errors, packets, ratio_percent, threshold}`，错包占比达到阈值且错包 ≥ 10 或报文 ≥ 100 时触发）。活动告警按 `(device_id, kind, subject)` 唯一，重复触发只刷新 `last_seen_at` 与详情；恢复写 `resolved_at`，再次触发生成新记录（`detail` 为 JSON 对象）。
+
+**设置校验**：`poll_interval_sec` 30–86400（默认 300）、`offline_failures` 1–20（默认 3）、`utilization_threshold` 1–100（默认 80）、`utilization_sustain_sec` 0–86400（默认 300）、`error_rate_threshold` 0.01–100（默认 1）。调度器启动 10 秒后首次扫描，此后每 15 秒挑选到期设备（并发上限 16）；指标采样由每日维护任务按 `FURNACE_NMS_METRICS_RETENTION_DAYS`（默认 30 天）清理。
+
+前端深链：`#/nms?tab=overview|devices|alerts|credentials|settings`、`#/nms/devices/<id>?tab=overview|interfaces|metrics|alerts`。
+
 ## 6. 令牌管理接口
 
 创建：
@@ -344,6 +378,7 @@ Content-Type: application/json
 - 路由、鉴权、OpenAPI：`crates/server/src/api.rs`
 - 内置资产系统与 IP 管理：`crates/server/src/assets.rs`、`crates/server/src/assets/epandian.rs`、`crates/server/src/ipam.rs`
 - 设备 / 资产 / IP 联动：`crates/server/src/linkage.rs`
+- 网络管理（NMS）：`crates/server/src/nms.rs`、`crates/server/src/nms/snmp.rs`（SNMP v2c 与厂商识别）、`crates/server/src/nms/poll.rs`（轮询落库与告警判定）
 - 四大子系统总览：`crates/server/src/subsystems.rs`
 - 请求/响应协议：`crates/protocol/src/lib.rs`
 - 硬件和序列号结构：`crates/hwinfo/src/model.rs`、`crates/hwinfo/src/serial.rs`

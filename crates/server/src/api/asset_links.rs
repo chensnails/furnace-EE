@@ -430,6 +430,7 @@ mod tests {
             [0; 32],
             [0; 32],
             crate::assets::ItAssetsConfig::default(),
+            crate::nms::NmsRuntime::ephemeral(),
         );
         let (found, rows) = preview(&state).await.unwrap();
         assert_eq!(found, generation);

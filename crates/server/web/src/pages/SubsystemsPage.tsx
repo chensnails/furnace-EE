@@ -30,7 +30,7 @@ function metricValue(value: unknown): string {
   return typeof value === 'number' ? value.toLocaleString('zh-CN') : String(value ?? '—');
 }
 
-/** 四大子系统总览：桌面运维、资产系统、IP 管理系统、网络管理系统（待开发）。 */
+/** 四大子系统总览：桌面运维、资产系统、IP 管理系统、网络管理系统。 */
 export default function SubsystemsPage({ api, onNavigate }: any) {
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);

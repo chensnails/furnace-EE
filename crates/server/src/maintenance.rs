@@ -3,6 +3,7 @@
 //! 配置通过环境变量控制（均可留空使用默认值）：
 //! - `FURNACE_TELEMETRY_RETENTION_DAYS`：遥测保留天数，默认 90；0 表示不清理
 //! - `FURNACE_SNAPSHOT_RETENTION_DAYS`：快照保留天数，默认 365；0 表示不清理
+//! - `FURNACE_NMS_METRICS_RETENTION_DAYS`：NMS 接口/设备指标采样保留天数，默认 30；0 表示不清理
 //! - `FURNACE_BACKUP_KEEP`：自动备份保留份数，默认 5；0 表示不自动备份
 //! - `FURNACE_BACKUP_DIR`：备份目录，默认 `<数据库目录>/backups`
 //!
@@ -16,6 +17,7 @@ use std::time::Duration as StdDuration;
 
 const DEFAULT_TELEMETRY_RETENTION_DAYS: i64 = 90;
 const DEFAULT_SNAPSHOT_RETENTION_DAYS: i64 = 365;
+const DEFAULT_NMS_METRICS_RETENTION_DAYS: i64 = 30;
 const DEFAULT_BACKUP_KEEP: usize = 5;
 const AUTO_BACKUP_PREFIX: &str = "furnace-server-auto-";
 const RUN_INTERVAL_SECONDS: u64 = 24 * 3600;
@@ -25,6 +27,7 @@ const FIRST_RUN_DELAY_SECONDS: u64 = 60;
 pub struct MaintenancePolicy {
     pub telemetry_retention_days: i64,
     pub snapshot_retention_days: i64,
+    pub nms_metrics_retention_days: i64,
     pub backup_keep: usize,
     pub backup_dir: Option<PathBuf>,
 }
@@ -47,6 +50,10 @@ impl MaintenancePolicy {
                 "FURNACE_SNAPSHOT_RETENTION_DAYS",
                 DEFAULT_SNAPSHOT_RETENTION_DAYS,
             ),
+            nms_metrics_retention_days: days(
+                "FURNACE_NMS_METRICS_RETENTION_DAYS",
+                DEFAULT_NMS_METRICS_RETENTION_DAYS,
+            ),
             backup_keep: std::env::var("FURNACE_BACKUP_KEEP")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
@@ -64,6 +71,7 @@ impl MaintenancePolicy {
 pub struct MaintenanceReport {
     pub telemetry_deleted: usize,
     pub snapshots_deleted: usize,
+    pub nms_metrics_deleted: usize,
     pub backup_file: Option<String>,
     pub backup_skipped: bool,
     pub backups_removed: usize,
@@ -78,7 +86,7 @@ pub fn purge_expired(
     db: &Connection,
     policy: &MaintenancePolicy,
     now: DateTime<Utc>,
-) -> Result<(usize, usize), String> {
+) -> Result<(usize, usize, usize), String> {
     let telemetry_deleted = if policy.telemetry_retention_days > 0 {
         db.execute(
             "DELETE FROM telemetry WHERE julianday(received_at) < julianday(?1)",
@@ -97,11 +105,29 @@ pub fn purge_expired(
     } else {
         0
     };
-    if telemetry_deleted + snapshots_deleted > 0 {
+    let nms_metrics_deleted = if policy.nms_metrics_retention_days > 0 {
+        let cutoff_text = cutoff(policy.nms_metrics_retention_days, now);
+        let interface_samples = db
+            .execute(
+                "DELETE FROM nms_interface_samples WHERE julianday(sampled_at) < julianday(?1)",
+                params![cutoff_text],
+            )
+            .map_err(|error| error.to_string())?;
+        let device_samples = db
+            .execute(
+                "DELETE FROM nms_device_samples WHERE julianday(sampled_at) < julianday(?1)",
+                params![cutoff_text],
+            )
+            .map_err(|error| error.to_string())?;
+        interface_samples + device_samples
+    } else {
+        0
+    };
+    if telemetry_deleted + snapshots_deleted + nms_metrics_deleted > 0 {
         // 把删除产生的旧 WAL 页截断；失败不阻断维护任务。
         let _ = db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
-    Ok((telemetry_deleted, snapshots_deleted))
+    Ok((telemetry_deleted, snapshots_deleted, nms_metrics_deleted))
 }
 
 fn main_database_path(db: &Connection) -> Result<PathBuf, String> {
@@ -200,10 +226,12 @@ pub fn run_daily(
     policy: &MaintenancePolicy,
     now: DateTime<Utc>,
 ) -> Result<MaintenanceReport, String> {
-    let (telemetry_deleted, snapshots_deleted) = purge_expired(db, policy, now)?;
+    let (telemetry_deleted, snapshots_deleted, nms_metrics_deleted) =
+        purge_expired(db, policy, now)?;
     let mut report = MaintenanceReport {
         telemetry_deleted,
         snapshots_deleted,
+        nms_metrics_deleted,
         ..Default::default()
     };
     if policy.backup_keep > 0 {
@@ -220,6 +248,7 @@ pub fn start_scheduler(state: AppState) {
     let policy = MaintenancePolicy::from_env();
     if policy.telemetry_retention_days == 0
         && policy.snapshot_retention_days == 0
+        && policy.nms_metrics_retention_days == 0
         && policy.backup_keep == 0
     {
         return;
@@ -242,13 +271,15 @@ pub fn start_scheduler(state: AppState) {
                 Ok(Ok(report)) => {
                     if report.telemetry_deleted > 0
                         || report.snapshots_deleted > 0
+                        || report.nms_metrics_deleted > 0
                         || report.backup_file.is_some()
                         || report.backups_removed > 0
                     {
                         eprintln!(
-                            "数据维护完成：清理遥测 {} 条、快照 {} 条；自动备份 {}；轮转删除 {} 份",
+                            "数据维护完成：清理遥测 {} 条、快照 {} 条、NMS 指标 {} 条；自动备份 {}；轮转删除 {} 份",
                             report.telemetry_deleted,
                             report.snapshots_deleted,
+                            report.nms_metrics_deleted,
                             report.backup_file.as_deref().unwrap_or("当日已存在，跳过"),
                             report.backups_removed
                         );
@@ -296,6 +327,7 @@ mod tests {
         let policy = MaintenancePolicy {
             telemetry_retention_days: 30,
             snapshot_retention_days: 365,
+            nms_metrics_retention_days: 30,
             backup_keep: 0,
             backup_dir: None,
         };
@@ -323,6 +355,7 @@ mod tests {
         let policy = MaintenancePolicy {
             telemetry_retention_days: 0,
             snapshot_retention_days: 0,
+            nms_metrics_retention_days: 0,
             backup_keep: 2,
             backup_dir: None,
         };
@@ -363,5 +396,45 @@ mod tests {
             .query_row("SELECT count(*) FROM clients", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn 清理过期_nms_指标采样() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&temp.path().join("test.db")).unwrap();
+        db.execute(
+            "INSERT INTO nms_devices(id,name,mgmt_ip,created_at,updated_at) VALUES(1,'sw','10.0.0.1','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO nms_interface_samples(device_id,if_index,sampled_at,in_bps,out_bps,oper_status)
+             VALUES(1,1,'2026-01-01T00:00:00Z',1,1,1),(1,1,'2026-12-20T00:00:00Z',1,1,1)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO nms_device_samples(device_id,sampled_at,cpu_percent) VALUES(1,'2026-01-01T00:00:00Z',1),(1,'2026-12-20T00:00:00Z',2)",
+            [],
+        )
+        .unwrap();
+        let policy = MaintenancePolicy {
+            telemetry_retention_days: 0,
+            snapshot_retention_days: 0,
+            nms_metrics_retention_days: 30,
+            backup_keep: 0,
+            backup_dir: None,
+        };
+        let report = run_daily(&db, &policy, at("2026-12-24T00:00:00Z")).unwrap();
+        assert_eq!(report.nms_metrics_deleted, 2);
+        let remaining_if: i64 = db
+            .query_row("SELECT count(*) FROM nms_interface_samples", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let remaining_dev: i64 = db
+            .query_row("SELECT count(*) FROM nms_device_samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((remaining_if, remaining_dev), (1, 1));
     }
 }

@@ -83,7 +83,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const { route, navigate } = useHashRoute();
   const active = route.page;
-  const selectedId = route.deviceId;
+  // 设备详情 id 仅对桌面运维系统生效；网络管理设备详情走 NMS 自己的接口，避免误请求 /api/clients。
+  const selectedId = active === 'devices' ? route.deviceId : '';
 
   const handleUnauthorized = useCallback(() => {
     setCredentials('');
@@ -194,7 +195,7 @@ export default function App() {
   }
 
   const pendingAlertCount = alerts.filter((item) => item.status !== 'acknowledged').length;
-  // 四大子系统分组：桌面运维、资产、IP 管理、网络管理（待开发）。
+  // 四大子系统分组：桌面运维、资产、IP 管理、网络管理。
   const navItems: any = [
     { key: 'subsystems', label: '子系统总览', icon: <IconOverview /> },
     { key: 'linkage', label: '联动异常', title: '资产与地址联动异常', icon: <IconWarning /> },
@@ -227,7 +228,7 @@ export default function App() {
       type: 'group',
       key: 'group-nms',
       label: '网络管理系统',
-      children: [{ key: 'nms', label: <span className="nav-label">网络管理<Tag className="nav-tag" variant="filled">待开发</Tag></span>, title: '网络管理系统（待开发）', icon: <IconNms /> }],
+      children: [{ key: 'nms', label: '网络管理', title: '网络管理系统', icon: <IconNms /> }],
     },
   ];
   const pageLabels: Record<string, string> = { subsystems: '子系统总览', linkage: '联动异常', devices: '设备', alerts: '告警', operations: '运维', agents: '节点', identity: '身份', assets: '资产系统', ipam: 'IP 管理', api: '接口', nms: '网络管理系统' };
@@ -367,7 +368,7 @@ export default function App() {
                 {active === 'assets' && <AssetsPage api={api} devices={devices} onOpenDevice={openDevice} params={route.params} />}
                 {active === 'ipam' && <IpamPage api={api} devices={devices} onOpenDevice={openDevice} params={route.params} />}
                 {active === 'api' && <ApiPage api={api} />}
-                {active === 'nms' && <NmsPage api={api} />}
+                {active === 'nms' && <NmsPage api={api} params={route.params} deviceId={route.deviceId} tab={route.tab} onNavigate={navigate} />}
               </Suspense>
             </AppErrorBoundary>
           </Content>

@@ -1,52 +1,108 @@
-import { useEffect, useState } from 'react';
-import { Alert, Button, Card, Skeleton, Space, Tag, Typography } from 'antd';
-import { ApartmentOutlined, ArrowLeftOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Card, Skeleton, Space, Tabs, Tag } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
 import PageHeader from '../components/PageHeader';
-import { errorText } from '../lib/api';
+import { errorText, isAbortError } from '../lib/api';
+import { DEFAULT_SETTINGS, type NmsCredential, type NmsOverview, type NmsSettings } from '../lib/nms';
+import { usePolling } from '../hooks/usePolling';
+import OverviewTab from './nms/OverviewTab';
+import DevicesTab from './nms/DevicesTab';
+import AlertsTab from './nms/AlertsTab';
+import CredentialsTab from './nms/CredentialsTab';
+import SettingsTab from './nms/SettingsTab';
+import DeviceDetail from './nms/DeviceDetail';
 
-const PLANNED = [
-  ['网络设备纳管', '交换机、路由器、防火墙等网络设备台账与厂商型号识别。'],
-  ['拓扑发现', '基于 LLDP/CDP/ARP 与邻居表自动发现链路并生成网络拓扑。'],
-  ['端口与链路监控', '端口状态、流量、错包与链路可用性监测。'],
-  ['配置备份', '设备配置定时采集、版本对比与变更留痕。'],
-  ['网络告警', '链路中断、端口异常与设备失联的统一告警收敛。'],
-];
+type TabKey = 'overview' | 'devices' | 'alerts' | 'credentials' | 'settings';
+const TAB_KEYS: TabKey[] = ['overview', 'devices', 'alerts', 'credentials', 'settings'];
 
-/** 网络管理系统占位页：该子系统处于规划阶段，先展示规划范围与现有可复用的能力。 */
-export default function NmsPage({ api }: any) {
-  const [item, setItem] = useState<any>(null);
+/** 网络管理系统入口：设备详情走 #/nms/devices/<id>?tab=… 深链，列表工作台走 #/nms?tab=…。 */
+export default function NmsPage({ api, params = {}, deviceId = '', tab = '', onNavigate }: any) {
+  if (deviceId) {
+    return (
+      <DeviceDetail
+        api={api}
+        deviceId={deviceId}
+        tab={tab || 'overview'}
+        onBack={() => onNavigate?.('nms', { params: { tab: 'devices' } })}
+        onTabChange={(next: string) => onNavigate?.('nms', { deviceId, tab: next }, true)}
+        onOpenDevice={(id: number) => onNavigate?.('nms', { deviceId: String(id), tab: 'overview' })}
+      />
+    );
+  }
+  return <NmsWorkspace api={api} params={params} onNavigate={onNavigate} />;
+}
+
+function NmsWorkspace({ api, params = {}, onNavigate }: any) {
+  const tabParam = TAB_KEYS.includes(params?.tab) ? (params.tab as TabKey) : null;
+  const [tab, setTab] = useState<TabKey>(() => tabParam || 'overview');
+  const [version, setVersion] = useState(0);
+  const [overview, setOverview] = useState<NmsOverview | null>(null);
+  const [credentials, setCredentials] = useState<NmsCredential[]>([]);
+  const [settings, setSettings] = useState<NmsSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const load = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const [ov, creds, cfg] = await Promise.all([
+        api('/api/admin/nms/overview', signal ? { signal } : undefined),
+        api('/api/admin/nms/credentials', signal ? { signal } : undefined),
+        api('/api/admin/nms/settings', signal ? { signal } : undefined),
+      ]);
+      setOverview(ov || null);
+      setCredentials(Array.isArray(creds?.items) ? creds.items : []);
+      if (cfg && typeof cfg === 'object') setSettings({ ...DEFAULT_SETTINGS, ...cfg });
+      setError('');
+      return true;
+    } catch (reason) {
+      if (!isAbortError(reason)) setError(errorText(reason));
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, [api]);
+
+  const refresh = useCallback(() => setVersion((value) => value + 1), []);
+
   useEffect(() => {
     const controller = new AbortController();
-    api('/api/admin/subsystems', { signal: controller.signal })
-      .then((data) => {
-        const found = (data?.items || []).find((entry: any) => entry.key === 'nms');
-        setItem(found || null);
-        setError('');
-      })
-      .catch((reason) => {
-        if (reason?.name !== 'AbortError') setError(errorText(reason));
-      })
-      .finally(() => setLoading(false));
+    void load(controller.signal);
     return () => controller.abort();
-  }, [api]);
+  }, [load, version]);
+
+  // 深链参数变化时切换到目标标签；用户手动切换标签不写回 URL，因此不会被覆盖。
+  const deepLinkKey = tabParam || '';
+  useEffect(() => {
+    if (tabParam) setTab(tabParam);
+  }, [deepLinkKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  usePolling(() => load(), { intervalMs: 30_000 });
+
+  const openDevice = useCallback((id: number, nextTab = 'overview') => {
+    onNavigate?.('nms', { deviceId: String(id), tab: nextTab });
+  }, [onNavigate]);
 
   const header = (
     <PageHeader
       overline="NETWORK MANAGEMENT SYSTEM"
-      title="网络管理系统"
-      description="网络设备、拓扑、端口链路监控与配置备份的统一管理（规划中，待开发）。"
-      extra={<Button icon={<ArrowLeftOutlined />} href="#/subsystems">返回子系统总览</Button>}
+      title="网络管理"
+      description="交换机、路由器与防火墙的 SNMP v2c 纳管、端口与带宽监控、网络告警与轮询策略；团体字加密存储，接口不返回明文。"
+      extra={
+        <Space wrap size={8}>
+          {overview && <Tag color="blue">{overview.devices.total} 台设备</Tag>}
+          {overview && <Tag color={overview.devices.up > 0 ? 'green' : 'default'}>{overview.devices.up} 台在线</Tag>}
+          {overview && overview.alerts.active > 0 && <Tag color="red">{overview.alerts.active} 条活动告警</Tag>}
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={refresh}>刷新</Button>
+        </Space>
+      }
     />
   );
 
-  if (loading) {
+  if (loading && !overview && !error) {
     return (
       <>
         {header}
-        <Card className="inner-card"><Skeleton active paragraph={{ rows: 4 }} /></Card>
+        <Card className="inner-card"><Skeleton active paragraph={{ rows: 6 }} /></Card>
       </>
     );
   }
@@ -54,38 +110,70 @@ export default function NmsPage({ api }: any) {
   return (
     <>
       {header}
-      {error && <Alert style={{ marginBottom: 8 }} type="error" showIcon title="无法读取子系统状态" description={error} />}
-      <Alert
-        style={{ marginBottom: 8 }}
-        type="info"
-        showIcon
-        icon={<ApartmentOutlined />}
-        title={`网络管理系统${item?.status_label ? `：${item.status_label}` : '待开发'}`}
-        description={item?.description || '网络设备纳管、拓扑发现、端口与链路监控、配置备份与网络告警（规划中）。'}
+      {error && (
+        <Alert
+          style={{ marginBottom: 8 }}
+          type="error"
+          showIcon
+          title="无法读取网络管理数据"
+          description={error}
+          action={<Button size="small" onClick={refresh}>重试</Button>}
+        />
+      )}
+      <Tabs
+        className="nms-tabs"
+        activeKey={tab}
+        onChange={(key) => setTab(key as TabKey)}
+        items={[
+          {
+            key: 'overview',
+            label: '总览',
+            children: (
+              <OverviewTab
+                overview={overview}
+                onOpenTab={(next: string) => setTab(next as TabKey)}
+                onOpenDevice={openDevice}
+              />
+            ),
+          },
+          {
+            key: 'devices',
+            label: '设备',
+            children: (
+              <DevicesTab
+                api={api}
+                credentials={credentials}
+                refreshKey={version}
+                onChanged={refresh}
+                onOpenDevice={(id: number) => openDevice(id)}
+                onOpenTab={(next: string) => setTab(next as TabKey)}
+              />
+            ),
+          },
+          {
+            key: 'alerts',
+            label: '告警',
+            children: (
+              <AlertsTab
+                api={api}
+                refreshKey={version}
+                onChanged={refresh}
+                onOpenDevice={(id: number) => openDevice(id, 'alerts')}
+              />
+            ),
+          },
+          {
+            key: 'credentials',
+            label: '凭证',
+            children: <CredentialsTab api={api} credentials={credentials} onChanged={refresh} />,
+          },
+          {
+            key: 'settings',
+            label: '设置',
+            children: <SettingsTab api={api} settings={settings} onSaved={refresh} />,
+          },
+        ]}
       />
-      <Card className="inner-card" title="规划能力">
-        <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
-          {PLANNED.map(([title, description]) => (
-            <div key={title}>
-              <Space size={8} wrap>
-                <Typography.Text strong>{title}</Typography.Text>
-                <Tag>待开发</Tag>
-              </Space>
-              <Typography.Paragraph type="secondary" style={{ margin: '4px 0 0' }}>{description}</Typography.Paragraph>
-            </div>
-          ))}
-          <Typography.Paragraph type="secondary" style={{ margin: 0 }}>
-            现有可复用能力：桌面运维系统已采集终端网卡地址与连通性探测数据；IP 管理系统已提供网段、地址台账与 ARP/Ping/TCP 探测。
-          </Typography.Paragraph>
-        </Space>
-      </Card>
-      <Card className="inner-card" title="相关子系统">
-        <Space wrap>
-          <Button href="#/ipam">进入 IP 管理系统</Button>
-          <Button href="#/devices">进入桌面运维系统</Button>
-          <Button href="#/subsystems">查看子系统总览</Button>
-        </Space>
-      </Card>
     </>
   );
 }

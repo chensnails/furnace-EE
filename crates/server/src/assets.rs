@@ -1576,7 +1576,17 @@ mod tests {
             person_lookup_url: None,
             api_base: Some(format!("http://{address}")),
         };
-        (temp, AppState::new(db, [0; 32], [0; 32], config), pages)
+        (
+            temp,
+            AppState::new(
+                db,
+                [0; 32],
+                [0; 32],
+                config,
+                crate::nms::NmsRuntime::ephemeral(),
+            ),
+            pages,
+        )
     }
 
     #[tokio::test]

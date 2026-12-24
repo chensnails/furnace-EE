@@ -38,6 +38,7 @@ pub struct AppState {
     token_hash: [u8; 32],
     admin_hash: [u8; 32],
     pub(crate) it_assets: ItAssetsConfig,
+    pub(crate) nms: crate::nms::NmsRuntime,
 }
 
 impl AppState {
@@ -46,12 +47,14 @@ impl AppState {
         token_hash: [u8; 32],
         admin_hash: [u8; 32],
         it_assets: ItAssetsConfig,
+        nms: crate::nms::NmsRuntime,
     ) -> Self {
         Self {
             database: Arc::new(Mutex::new(connection)),
             token_hash,
             admin_hash,
             it_assets,
+            nms,
         }
     }
 
@@ -587,6 +590,47 @@ pub fn router(state: AppState) -> Router {
             get(ipam::list_thresholds).post(ipam::save_threshold),
         )
         .route("/ipam/alerts/capacity", get(ipam::capacity_alerts))
+        .route("/nms/overview", get(crate::nms::overview))
+        .route(
+            "/nms/credentials",
+            get(crate::nms::list_credentials).post(crate::nms::create_credential),
+        )
+        .route(
+            "/nms/credentials/{id}",
+            put(crate::nms::update_credential).delete(crate::nms::delete_credential),
+        )
+        .route(
+            "/nms/credentials/{id}/test",
+            post(crate::nms::test_credential),
+        )
+        .route(
+            "/nms/devices",
+            get(crate::nms::list_devices).post(crate::nms::create_device),
+        )
+        .route("/nms/devices/import", post(crate::nms::import_devices))
+        .route("/nms/devices/probe", post(crate::nms::probe_new_device))
+        .route(
+            "/nms/devices/{id}",
+            get(crate::nms::get_device)
+                .put(crate::nms::update_device)
+                .delete(crate::nms::delete_device),
+        )
+        .route("/nms/devices/{id}/poll", post(crate::nms::poll_device_now))
+        .route(
+            "/nms/devices/{id}/probe",
+            post(crate::nms::probe_existing_device),
+        )
+        .route(
+            "/nms/devices/{id}/interfaces",
+            get(crate::nms::list_interfaces),
+        )
+        .route("/nms/devices/{id}/metrics", get(crate::nms::device_metrics))
+        .route("/nms/alerts", get(crate::nms::list_alerts))
+        .route("/nms/alerts/{id}/ack", post(crate::nms::ack_alert))
+        .route(
+            "/nms/settings",
+            get(crate::nms::get_settings).put(crate::nms::update_settings),
+        )
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         // 管理端接口只接收很小的 JSON（备注、更新触发），限制请求体
@@ -2586,6 +2630,7 @@ mod tests {
                 sha256(TOKEN.as_bytes()),
                 admin_hash_for(ADMIN_USER, ADMIN_PASSWORD),
                 ItAssetsConfig::default(),
+                crate::nms::NmsRuntime::ephemeral(),
             )),
             directory,
         )
@@ -3156,6 +3201,7 @@ mod tests {
             sha256(TOKEN.as_bytes()),
             admin_hash_for(ADMIN_USER, ADMIN_PASSWORD),
             ItAssetsConfig::default(),
+            crate::nms::NmsRuntime::ephemeral(),
         );
         let app = router(state.clone());
         let create = axum::http::Request::builder()
