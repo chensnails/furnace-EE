@@ -73,18 +73,29 @@ fn cutoff(days: i64, now: DateTime<Utc>) -> String {
     (now - Duration::days(days)).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// 删除超过保留期的遥测与快照，返回删除行数。快照按上传时间、遥测按接收时间计算。
+/// 删除超过保留期的遥测、连通性明细与快照，返回删除行数（遥测口径含连通性）。
+/// 快照按上传时间、遥测按接收时间、连通性按观测时间计算。
 pub fn purge_expired(
     db: &Connection,
     policy: &MaintenancePolicy,
     now: DateTime<Utc>,
 ) -> Result<(usize, usize), String> {
     let telemetry_deleted = if policy.telemetry_retention_days > 0 {
-        db.execute(
-            "DELETE FROM telemetry WHERE julianday(received_at) < julianday(?1)",
-            params![cutoff(policy.telemetry_retention_days, now)],
-        )
-        .map_err(|error| error.to_string())?
+        let cutoff = cutoff(policy.telemetry_retention_days, now);
+        let telemetry = db
+            .execute(
+                "DELETE FROM telemetry WHERE julianday(received_at) < julianday(?1)",
+                params![cutoff],
+            )
+            .map_err(|error| error.to_string())?;
+        // agnet_connectivity 是高频明细表，与遥测共享保留期，避免无上限增长。
+        let connectivity = db
+            .execute(
+                "DELETE FROM agnet_connectivity WHERE julianday(observed_at) < julianday(?1)",
+                params![cutoff],
+            )
+            .map_err(|error| error.to_string())?;
+        telemetry + connectivity
     } else {
         0
     };
@@ -299,16 +310,28 @@ mod tests {
             backup_keep: 0,
             backup_dir: None,
         };
+        db.execute(
+            "INSERT INTO agnet_connectivity(origin_client_id,observed_at,target,address,success,latency_ms)
+             VALUES('c1','2026-01-01T00:00:00Z','example.com','1.1.1.1',1,10),
+                    ('c1','2026-12-20T00:00:00Z','example.com','1.1.1.1',1,10)",
+            [],
+        )
+        .unwrap();
         let report = run_daily(&db, &policy, at("2026-12-24T00:00:00Z")).unwrap();
-        assert_eq!(report.telemetry_deleted, 1);
+        assert_eq!(report.telemetry_deleted, 2);
         assert_eq!(report.snapshots_deleted, 1);
         let telemetry: i64 = db
             .query_row("SELECT count(*) FROM telemetry", [], |row| row.get(0))
             .unwrap();
+        let connectivity: i64 = db
+            .query_row("SELECT count(*) FROM agnet_connectivity", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
         let snapshots: i64 = db
             .query_row("SELECT count(*) FROM snapshots", [], |row| row.get(0))
             .unwrap();
-        assert_eq!((telemetry, snapshots), (1, 1));
+        assert_eq!((telemetry, connectivity, snapshots), (1, 1, 1));
     }
 
     #[test]

@@ -460,28 +460,56 @@ fn load_identities(db: &Connection) -> Result<HashMap<String, Identity>, ApiErro
     Ok(result)
 }
 
-fn load_fdb(db: &Connection, device_id: Option<i64>) -> Result<Vec<FdbHit>, ApiError> {
-    let mut port_counts: HashMap<i64, i64> = HashMap::new();
-    {
-        let mut stmt = db.prepare("SELECT port_id, count(*) FROM nms_fdb GROUP BY port_id")?;
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
-        for row in rows {
-            let (port_id, count) = row?;
-            port_counts.insert(port_id, count);
-        }
-    }
-    let sql = "SELECT f.id, f.device_id, f.port_id, f.mac, f.vlan, f.updated_at,
+const FDB_SELECT: &str = "SELECT f.id, f.device_id, f.port_id, f.mac, f.vlan, f.updated_at,
                       coalesce(i.name,''), coalesce(i.description,''), coalesce(i.oper_status,'unknown'),
                       coalesce(i.speed_bps,0), coalesce(i.is_physical,1),
                       coalesce(d.display_name,''), coalesce(d.mgmt_ip,''),
                       coalesce(d.asset_code,''), coalesce(d.asset_name,'')
                FROM nms_fdb f
                LEFT JOIN nms_interfaces i ON i.id=f.port_id
-               LEFT JOIN nms_devices d ON d.id=f.device_id
-               WHERE (?1 IS NULL OR f.device_id=?1)";
-    let mut stmt = db.prepare(sql)?;
+               LEFT JOIN nms_devices d ON d.id=f.device_id";
+
+fn port_mac_counts(db: &Connection) -> Result<HashMap<i64, i64>, ApiError> {
+    let mut counts = HashMap::new();
+    let mut stmt = db.prepare("SELECT port_id, count(*) FROM nms_fdb GROUP BY port_id")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (port_id, count) = row?;
+        counts.insert(port_id, count);
+    }
+    Ok(counts)
+}
+
+fn load_fdb(db: &Connection, device_id: Option<i64>) -> Result<Vec<FdbHit>, ApiError> {
+    let port_counts = port_mac_counts(db)?;
+    let sql = format!("{FDB_SELECT} WHERE (?1 IS NULL OR f.device_id=?1)");
+    let mut stmt = db.prepare(&sql)?;
     let rows = stmt.query_map(params![device_id], fdb_row)?;
     let mut hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    for hit in &mut hits {
+        hit.mac_count = port_counts.get(&hit.port_id).copied().unwrap_or(1);
+    }
+    Ok(hits)
+}
+
+/// 按候选 MAC 精确取 FDB 行，命中 `idx_nms_fdb_mac`，避免有查询词时全量加载数万条记录。
+fn load_fdb_macs(db: &Connection, macs: &[String]) -> Result<Vec<FdbHit>, ApiError> {
+    if macs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let port_counts = port_mac_counts(db)?;
+    let mut hits = Vec::new();
+    for chunk in macs.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!("{FDB_SELECT} WHERE f.mac IN ({placeholders})");
+        let bound: Vec<&dyn rusqlite::ToSql> = chunk
+            .iter()
+            .map(|mac| mac as &dyn rusqlite::ToSql)
+            .collect();
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(bound.as_slice(), fdb_row)?;
+        hits.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+    }
     for hit in &mut hits {
         hit.mac_count = port_counts.get(&hit.port_id).copied().unwrap_or(1);
     }
@@ -674,59 +702,71 @@ fn matches_identity(identity: &Identity, needle: &str) -> bool {
 }
 
 /// 按 IP / MAC / 主机名 / 资产或 IPAM 线索查询接入端口；空查询返回已识别终端与最近活跃的匿名 FDB 终端。
-pub fn query_access(db: &Connection, query: &str, limit: usize) -> Result<Value, ApiError> {
+pub fn query_access(
+    db: &Connection,
+    query: &str,
+    limit: usize,
+    cached_summary: Option<Value>,
+) -> Result<Value, ApiError> {
     let limit = limit.clamp(1, MAX_LIMIT);
-    let summary = access_summary(db)?;
+    let summary = match cached_summary {
+        Some(value) => value,
+        None => access_summary(db)?,
+    };
     let needle = query.trim().to_ascii_lowercase();
     let mac_query = normalize_mac(&needle);
     let identities = load_identities(db)?;
-    let fdb = load_fdb(db, None)?;
 
-    let mut by_mac: HashMap<String, Vec<&FdbHit>> = HashMap::new();
-    for hit in &fdb {
-        by_mac.entry(hit.mac.clone()).or_default().push(hit);
-    }
-
-    let selected_macs: Vec<String> = if let Some(mac) = mac_query {
-        if by_mac.contains_key(&mac) {
-            vec![mac]
-        } else {
-            Vec::new()
+    // 有查询词时先由身份线索确定候选 MAC，只按索引读取对应 FDB 行；
+    // 空查询需要展示最近活跃的匿名终端，才全量加载 FDB。
+    let (fdb, selected_macs): (Vec<FdbHit>, Vec<String>) = if needle.is_empty() {
+        let fdb = load_fdb(db, None)?;
+        let mut by_mac: HashMap<&str, Vec<&FdbHit>> = HashMap::new();
+        for hit in &fdb {
+            by_mac.entry(hit.mac.as_str()).or_default().push(hit);
         }
-    } else if needle.is_empty() {
         let mut macs: Vec<String> = identities
             .keys()
-            .filter(|mac| by_mac.contains_key(*mac))
+            .filter(|mac| by_mac.contains_key(mac.as_str()))
             .cloned()
             .collect();
         let mut unknown: Vec<(String, String)> = by_mac
-            .keys()
-            .filter(|mac| !identities.contains_key(*mac))
-            .map(|mac| {
-                let updated = by_mac[mac]
+            .iter()
+            .filter(|(mac, _)| !identities.contains_key(**mac))
+            .map(|(mac, hits)| {
+                let updated = hits
                     .iter()
                     .map(|hit| hit.updated_at.as_str())
                     .max()
                     .unwrap_or("")
                     .to_owned();
-                (mac.clone(), updated)
+                ((**mac).to_owned(), updated)
             })
             .collect();
         unknown.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         unknown.truncate(limit);
         macs.extend(unknown.into_iter().map(|(mac, _)| mac));
-        macs
+        (fdb, macs)
     } else {
-        let mut macs: Vec<String> = identities
-            .iter()
-            .filter(|(mac, identity)| {
-                by_mac.contains_key(*mac) && matches_identity(identity, &needle)
-            })
-            .map(|(mac, _)| mac.clone())
-            .collect();
-        macs.sort();
-        macs
+        let macs = if let Some(mac) = mac_query {
+            vec![mac]
+        } else {
+            let mut macs: Vec<String> = identities
+                .iter()
+                .filter(|(_, identity)| matches_identity(identity, &needle))
+                .map(|(mac, _)| mac.clone())
+                .collect();
+            macs.sort();
+            macs
+        };
+        let fdb = load_fdb_macs(db, &macs)?;
+        (fdb, macs)
     };
+
+    let mut by_mac: HashMap<String, Vec<&FdbHit>> = HashMap::new();
+    for hit in &fdb {
+        by_mac.entry(hit.mac.clone()).or_default().push(hit);
+    }
 
     let mut candidates: Vec<(String, Option<&Identity>, &FdbHit, i64)> = Vec::new();
     for mac in selected_macs.into_iter().take(limit) {

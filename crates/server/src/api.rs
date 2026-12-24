@@ -1,6 +1,7 @@
 use crate::assets::ItAssetsConfig;
 use crate::config::{admin_hash_for, sha256};
 use crate::db::{self, ClientDetails, Comparison, SnapshotDetails, TelemetryHistory};
+use crate::db_pool::DbPool;
 use crate::error::{ApiError, error_body};
 use crate::ipam;
 use crate::linkage;
@@ -22,7 +23,6 @@ use rusqlite::{OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
 use tower_http::compression::CompressionLayer;
 
 mod ant_assets {
@@ -34,7 +34,7 @@ pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub database: Arc<Mutex<Connection>>,
+    pub database: DbPool,
     token_hash: [u8; 32],
     admin_hash: [u8; 32],
     pub(crate) it_assets: ItAssetsConfig,
@@ -50,7 +50,9 @@ impl AppState {
         nms: crate::nms::NmsRuntime,
     ) -> Self {
         Self {
-            database: Arc::new(Mutex::new(connection)),
+            database: DbPool::new(connection, None)
+                .map_err(|error| format!("初始化数据库连接池失败：{}", error.message))
+                .expect("数据库连接池必须可初始化"),
             token_hash,
             admin_hash,
             it_assets,
@@ -65,11 +67,11 @@ impl AppState {
     where
         T: Send + 'static,
     {
-        let database = Arc::clone(&self.database);
+        let database = self.database.clone();
         tokio::task::spawn_blocking(move || {
             let mut connection = database
                 .lock()
-                .map_err(|_| ApiError::internal("数据库锁已失效"))?;
+                .map_err(|error| ApiError::internal(error.0))?;
             operation(&mut connection)
         })
         .await

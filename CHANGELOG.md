@@ -2,6 +2,12 @@
 
 ## 2026-12-24
 
+### 数据库与前端轮询性能加固（2.5.3）
+- **P1 低成本加固**：`device_ip_bindings`、`ipam_addresses` 增加归一化 MAC 表达式索引；`access_summary` 增加 30 秒共享缓存并在 LibreNMS 同步后失效；`/nms/access` 有查询词时按 `idx_nms_fdb_mac` 精确取候选 MAC 的 FDB 行，避免每次全量加载 3 万条；NMS 总览轮询降为 60 秒且仅在总览标签启用，`usePolling` 支持随机抖动防多标签集中撞锁。
+- **P2 结构性改造**：新增 `crates/server/src/db_pool.rs`，将全局单 `Mutex<Connection>` 改为 WAL 模式下 4 连接 RAII 池（标准库 Condvar 实现，内存库自动退化为单连接），慢查询不再阻塞全站接口与遥测写入；每日维护同步清理 `agnet_connectivity` 超保留期明细，避免高频明细表无上限增长。
+- **验证**：全工作区 `cargo test`（server 116 passed / 1 ignored）、Clippy、`pnpm verify`（71 passed，JS 490.76 KB / 500 KB）全绿；新增连接池并发复用、汇总缓存失效、连通性保留清理测试。
+- 版本提升至 2.5.3。
+
 ### 接入定位统计 SQL 性能修复（2.5.2）
 - **根因**：`access_summary()` 的 `known_macs` / `owner_matched_macs` 对每个 FDB MAC 执行相关子查询，且 MAC 归一化表达式 `lower(replace(replace(mac,':',''),'-',''))` 不可走索引，线上 31884 条 FDB × 8686 条 IPAM 退化为数千万次字符串运算，单次耗时约 8.8 秒。由于所有数据库操作共用单个 `Mutex<Connection>`，总览 30 秒轮询会排队阻塞全站其他接口与遥测写入。
 - **修复**：改为一次性物化归一化 MAC 集合后用 `IN` 命中 `idx_nms_fdb_mac` 索引；线上实测两条 SQL 由 8052 ms / 777 ms 降至 5.1 ms / 6.7 ms，`/api/admin/nms/overview` 与 `/api/admin/nms/access` 由约 7.1 秒降至约 30 ms，结果完全一致。新增覆盖资产使用人、IPAM 按 MAC、IPAM 按 IP 三条人员匹配路径的回归测试。

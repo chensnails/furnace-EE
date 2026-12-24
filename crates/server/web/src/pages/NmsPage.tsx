@@ -82,7 +82,8 @@ function NmsWorkspace({ api, params = {}, onNavigate }: any) {
     if (tabParam) setTab(tabParam);
   }, [deepLinkKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  usePolling(() => load(), { intervalMs: 30_000 });
+  // 总览指标变化较慢：仅在总览标签启用 60 秒轮询（带抖动），避免多标签页集中撞后端锁。
+  usePolling(() => load(), { intervalMs: 60_000, enabled: tab === 'overview', jitter: true });
 
   const openDevice = useCallback((id: number, nextTab = 'overview') => {
     onNavigate?.('nms', { deviceId: String(id), tab: nextTab });

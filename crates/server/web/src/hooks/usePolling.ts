@@ -6,6 +6,8 @@ export interface PollingOptions {
   enabled?: boolean;
   /** 页面不可见时暂停轮询，重新可见时立即补一次 */
   pauseWhenHidden?: boolean;
+  /** 为轮询间隔加入随机抖动，避免多标签页在同一时刻集中请求后端 */
+  jitter?: boolean;
 }
 
 /**
@@ -13,7 +15,13 @@ export interface PollingOptions {
  * 组件卸载或禁用时自动清理定时器。
  */
 export function usePolling(task: () => Promise<boolean>, options: PollingOptions = {}): void {
-  const { intervalMs = 30_000, maxIntervalMs = 120_000, enabled = true, pauseWhenHidden = true } = options;
+  const {
+    intervalMs = 30_000,
+    maxIntervalMs = 120_000,
+    enabled = true,
+    pauseWhenHidden = true,
+    jitter = false,
+  } = options;
   const taskRef = useRef(task);
   taskRef.current = task;
 
@@ -21,7 +29,10 @@ export function usePolling(task: () => Promise<boolean>, options: PollingOptions
     if (!enabled) return undefined;
     let cancelled = false;
     let timer: number | undefined;
-    let delay = intervalMs;
+    const jitterMs = jitter ? Math.min(Math.round(intervalMs * 0.2), 5_000) : 0;
+    const nextDelay = (base: number) =>
+      base + (jitterMs > 0 ? Math.floor(Math.random() * jitterMs) : 0);
+    let delay = nextDelay(intervalMs);
 
     const schedule = () => {
       if (cancelled) return;
@@ -36,13 +47,15 @@ export function usePolling(task: () => Promise<boolean>, options: PollingOptions
       let ok = false;
       try { ok = await taskRef.current(); } catch { ok = false; }
       if (cancelled) return;
-      delay = ok ? intervalMs : Math.min(delay * 2, maxIntervalMs);
+      delay = ok
+        ? nextDelay(intervalMs)
+        : Math.min(nextDelay(Math.max(delay, intervalMs) * 2), maxIntervalMs);
       schedule();
     };
     const onVisible = () => {
       if (cancelled || document.hidden) return;
       window.clearTimeout(timer);
-      delay = intervalMs;
+      delay = nextDelay(intervalMs);
       void run();
     };
     document.addEventListener('visibilitychange', onVisible);

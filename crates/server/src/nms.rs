@@ -35,8 +35,10 @@ const SYNC_STATUS_META_KEY: &str = "nms.sync_status";
 const SECRETS_ROW_ID: i64 = 1;
 const SCHEDULER_STARTUP_DELAY_SEC: u64 = 15;
 const LIVE_CACHE_TTL_SEC: u64 = 60;
+const ACCESS_SUMMARY_TTL_SEC: u64 = 30;
 
 type LiveCache = Arc<std::sync::Mutex<HashMap<(i64, String), (Instant, PortLive)>>>;
+type AccessSummaryCache = Arc<std::sync::Mutex<Option<(Instant, Value)>>>;
 
 // ---------------------------------------------------------------------------
 // 运行时与令牌加密
@@ -46,6 +48,7 @@ type LiveCache = Arc<std::sync::Mutex<HashMap<(i64, String), (Instant, PortLive)
 pub struct NmsRuntime {
     key: Arc<[u8; 32]>,
     live_cache: LiveCache,
+    access_summary_cache: AccessSummaryCache,
     syncing: Arc<AtomicBool>,
 }
 
@@ -61,7 +64,32 @@ impl NmsRuntime {
         Self {
             key: Arc::new(key),
             live_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            access_summary_cache: Arc::new(std::sync::Mutex::new(None)),
             syncing: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// 接入定位汇总缓存：FDB 快照与终端绑定变化较慢，总览与接入定位按 TTL 共享结果。
+    pub fn cached_access_summary(&self) -> Option<Value> {
+        let guard = self.access_summary_cache.lock().ok()?;
+        let (at, value) = guard.as_ref()?;
+        (at.elapsed() < Duration::from_secs(ACCESS_SUMMARY_TTL_SEC)).then(|| value.clone())
+    }
+
+    pub fn access_summary(&self, db: &Connection) -> Result<Value, ApiError> {
+        if let Some(value) = self.cached_access_summary() {
+            return Ok(value);
+        }
+        let value = access::access_summary(db)?;
+        if let Ok(mut guard) = self.access_summary_cache.lock() {
+            *guard = Some((Instant::now(), value.clone()));
+        }
+        Ok(value)
+    }
+
+    pub fn invalidate_access_summary(&self) {
+        if let Ok(mut guard) = self.access_summary_cache.lock() {
+            *guard = None;
         }
     }
 
@@ -435,7 +463,13 @@ pub fn migrate(connection: &Connection) -> Result<(), ApiError> {
             synced_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_nms_fdb_mac ON nms_fdb(mac);
-        CREATE INDEX IF NOT EXISTS idx_nms_fdb_port ON nms_fdb(port_id);",
+        CREATE INDEX IF NOT EXISTS idx_nms_fdb_port ON nms_fdb(port_id);
+        -- 归一化 MAC 表达式索引：终端绑定、IPAM 台账与 nms_fdb.mac 做 MAC 关联时
+        -- 可直接命中索引，避免对每条 FDB MAC 全表扫描业务表。
+        CREATE INDEX IF NOT EXISTS idx_device_ip_bindings_norm_mac
+            ON device_ip_bindings(lower(replace(replace(mac,':',''),'-','')));
+        CREATE INDEX IF NOT EXISTS idx_ipam_addresses_norm_mac
+            ON ipam_addresses(lower(replace(replace(mac,':',''),'-','')));",
     )?;
     Ok(())
 }
@@ -880,9 +914,11 @@ async fn sync_once_inner(state: &AppState) -> Result<SyncReport, ApiError> {
     let links = client.links().await?;
     let alerts = client.alerts().await?;
     let fdb = client.fdb().await?;
-    state
+    let report = state
         .with_database(move |db| apply_snapshot(db, &system, devices, ports, links, alerts, fdb))
-        .await
+        .await?;
+    state.nms.invalidate_access_summary();
+    Ok(report)
 }
 
 fn record_sync_error(db: &Connection, error: &str) {
@@ -1477,6 +1513,7 @@ pub async fn list_links(
 }
 
 pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let runtime = state.nms.clone();
     state
         .with_database(move |db| {
             let settings = settings_json(db)?;
@@ -1495,7 +1532,7 @@ pub async fn overview(State(state): State<AppState>) -> Result<Json<Value>, ApiE
             let alerts_active = scalar("SELECT count(*) FROM nms_alerts WHERE active=1")?;
             let alerts_ack =
                 scalar("SELECT count(*) FROM nms_alerts WHERE active=1 AND ack_at<>''")?;
-            let access = access::access_summary(db)?;
+            let access = runtime.access_summary(db)?;
             let mut stmt = db.prepare(&format!(
                 "{DEVICE_SELECT} ORDER BY (d.status!='up'), d.display_name COLLATE NOCASE LIMIT 8"
             ))?;
@@ -1572,8 +1609,16 @@ pub async fn lookup_access(
 ) -> Result<Json<Value>, ApiError> {
     let q = query.q.clone();
     let limit = access::parse_limit(query.limit);
+    let runtime = state.nms.clone();
+    let cached = runtime.cached_access_summary();
     state
-        .with_database(move |db| Ok(Json(access::query_access(db, &q, limit)?)))
+        .with_database(move |db| {
+            let summary = match cached {
+                Some(value) => value,
+                None => runtime.access_summary(db)?,
+            };
+            Ok(Json(access::query_access(db, &q, limit, Some(summary))?))
+        })
         .await
 }
 
@@ -1993,6 +2038,20 @@ mod tests {
             .unwrap();
         let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
         (status, value)
+    }
+
+    #[test]
+    fn 接入汇总缓存按有效期复用且同步后可失效() {
+        let runtime = NmsRuntime::ephemeral();
+        assert!(runtime.cached_access_summary().is_none());
+        *runtime.access_summary_cache.lock().unwrap() =
+            Some((Instant::now(), json!({ "known_macs": 7 })));
+        assert_eq!(
+            runtime.cached_access_summary(),
+            Some(json!({ "known_macs": 7 }))
+        );
+        runtime.invalidate_access_summary();
+        assert!(runtime.cached_access_summary().is_none());
     }
 
     #[test]
@@ -2439,7 +2498,7 @@ mod tests {
                 .unwrap();
         }
         drop(stmt);
-        let result = access::query_access(&db, "10.100.32.51", 50).unwrap();
+        let result = access::query_access(&db, "10.100.32.51", 50, None).unwrap();
         assert_eq!(result["total"], 2);
         assert_eq!(result["primary_total"], 1);
         let items = result["items"].as_array().unwrap();
@@ -2508,7 +2567,7 @@ mod tests {
         }
         drop(stmt);
 
-        let result = access::query_access(&db, "10.100.32.51", 50).unwrap();
+        let result = access::query_access(&db, "10.100.32.51", 50, None).unwrap();
         assert_eq!(result["total"], 2);
         assert_eq!(result["primary_total"], 1);
         assert_eq!(result["items"][0]["owner"], "陈应强");
@@ -2522,17 +2581,17 @@ mod tests {
         assert_eq!(result["items"][1]["primary"], false);
         assert_eq!(result["items"][1]["owner"], "陈应强");
 
-        let by_owner = access::query_access(&db, "陈应强", 50).unwrap();
+        let by_owner = access::query_access(&db, "陈应强", 50, None).unwrap();
         assert_eq!(by_owner["total"], 2);
         assert_eq!(by_owner["primary_total"], 1);
 
-        let by_ipam = access::query_access(&db, "10.100.32.52", 50).unwrap();
+        let by_ipam = access::query_access(&db, "10.100.32.52", 50, None).unwrap();
         assert_eq!(by_ipam["total"], 1);
         assert_eq!(by_ipam["items"][0]["owner"], "徐盼平");
         assert_eq!(by_ipam["items"][0]["owner_match"], "IPAM 登记");
         assert_eq!(by_ipam["items"][0]["owner_confidence"], 90);
 
-        let unmatched = access::query_access(&db, "10.100.32.53", 50).unwrap();
+        let unmatched = access::query_access(&db, "10.100.32.53", 50, None).unwrap();
         assert_eq!(unmatched["total"], 1);
         assert_eq!(unmatched["items"][0]["owner"], "");
         assert_eq!(unmatched["items"][0]["owner_match"], "未匹配");

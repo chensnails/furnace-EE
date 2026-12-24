@@ -135,6 +135,7 @@ LibreNMS 旧版本不提供 `/api/v0/resources/fdb` 时降级为空表，其余�
 - LibreNMS 侧始终只读：不修改设备、告警、通知或轮询配置；不保存 v0 响应中的 SNMP `community`。
 - FDB 快照随周期同步全量替换（在单一事务内），约 3 万条记录写入开销可控；LibreNMS 旧版本无 `/api/v0/resources/fdb` 时降级为空表，不影响其余同步。
 - 接入定位结果为只读推断证据链，不写回终端绑定或 IPAM 台账；端口 Down、多端口命中会自动降低置信度。
+- 性能约束：数据库采用 WAL 模式 4 连接 RAII 池（`crates/server/src/db_pool.rs`），避免全局单锁；`device_ip_bindings`、`ipam_addresses` 建归一化 MAC 表达式索引；`access_summary` 30 秒共享缓存并在同步后失效；`/nms/access` 有查询词时按 `idx_nms_fdb_mac` 精确取候选 MAC 的 FDB 行；管理端总览 60 秒轮询且带随机抖动。**禁止**写回「按 FDB MAC 相关子查询 + `lower(replace(replace(...)))`」这类不可走索引的统计口径（v2.5.2 曾因此产生 8.8 秒全站阻塞）。
 
 ## 8. 测试与验证策略
 

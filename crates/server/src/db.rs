@@ -122,7 +122,7 @@ pub fn open(path: &Path) -> Result<Connection, ApiError> {
     Ok(connection)
 }
 
-fn configure(connection: &Connection) -> Result<(), ApiError> {
+pub(crate) fn configure(connection: &Connection) -> Result<(), ApiError> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;

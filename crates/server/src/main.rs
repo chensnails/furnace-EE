@@ -2,6 +2,7 @@ mod api;
 mod assets;
 mod config;
 mod db;
+mod db_pool;
 mod error;
 mod identity;
 mod ipam;
