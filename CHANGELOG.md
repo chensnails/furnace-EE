@@ -9,7 +9,8 @@
   2. 处理侧：`snmptrapd -m ALL -M /opt/librenms/mibs:/opt/librenms/mibs/cisco` 向 traphandle 子进程导出 `MIBS=ALL`/`MIBDIRS`，PHP `snmp` 扩展在 MINIT 阶段每次重新解析全量 MIB（含 Cisco UCS 大 MIB，产生 `Duplicate TEXTUAL-CONVENTION 'CucsStorageControllerId'` 警告），单条 trap CPU 从约 0.20 秒放大至约 1.35 秒（实测 `php -r 'echo 1;'` 带该环境变量即耗时 1.26 秒）；处理不过来还导致 UDP 丢包，掩盖了真实流量。
 - **修复（持久化于 LibreNMS compose）**：在 `/etc/s6-overlay/scripts/config-snmptrapd` 的 P3 覆盖脚本中，把 `traphandle default` 调整为经 `/usr/bin/env -u MIBS -u MIBDIRS` 启动 PHP（保留 snmptrapd 自身 OID 文本化），并将上述两类高频无 handler OID（`.1.3.6.1.2.1.192.0.1`、`.1.3.6.1.4.1.25506.2.22.1.3.0.1`）定向交给 `/bin/true`；原始 trap 仍由 `-Lo` 写入容器日志供审计，其他 OID 的 LibreNMS 处理链不受影响。涉事文件：`compose.yml`、`config-snmptrapd-p3.sh`、`snmptrapd-p3.conf`（原 `compose.yml` 已备份为 `compose.yml.bak-p3-20261224`）。
 - **实测**：容器 CPU 98.9% → **0.5–1.4%**，单条 PHP trap 处理 1.35 秒 → 约 0.20 秒（吞吐由 0.7 条/秒恢复到 3 条/秒），eventlog 不再被无效 trap 刷屏；发送非过滤 OID 测试 trap 验证 PHP 分派与规则执行仍正常；`furnace-server` 与 LibreNMS 其余容器健康。
-- **后续建议（设备侧，需网络管理员确认）**：为 `192.168.60.1` 的 SSH 服务配置源地址 ACL（仅允许管理网段），从源头终止公网 root 爆破，并在 Comware `info-center` 侧关闭 SSHS 登录日志送 SNMP trap。
+- **设备侧 ACL 落地与复验**：用户已在 `192.168.60.1` 上配置基本 ACL 2000（`permit source 10.100.0.0 0.0.255.255`、`permit source 192.168.0.0 0.0.255.255`，显式 `deny source any`）并绑定 `ssh server acl 2000`（配置文本与回滚步骤见本次对话）。复验：管理主机 `10.100.20.51` SSH 握手正常，剩余 SSH trap 仅来自 `10.100.20.51` / `10.100.32.51` 的 `admin` 正常登录，公网爆破源已消失；trap 速率由约 180 条/分钟降至约 15 条/分钟（约 −92%），eventlog 近 5 分钟仅 5 条，`librenms_snmptrapd` CPU 0.00%。
+- **后续可选**：在 Comware `info-center` 侧关闭 SSHS 登录日志送 SNMP trap，并按实际运维跳板清单收窄 ACL 网段。
 
 ### 数据库与前端轮询性能加固（2.5.3）
 - **P1 低成本加固**：`device_ip_bindings`、`ipam_addresses` 增加归一化 MAC 表达式索引；`access_summary` 增加 30 秒共享缓存并在 LibreNMS 同步后失效；`/nms/access` 有查询词时按 `idx_nms_fdb_mac` 精确取候选 MAC 的 FDB 行，避免每次全量加载 3 万条；NMS 总览轮询降为 60 秒且仅在总览标签启用，`usePolling` 支持随机抖动防多标签集中撞锁。
