@@ -150,6 +150,7 @@ export interface NmsAccessSummary {
   active_ports: number;
   known_macs: number;
   total_client_macs: number;
+  owner_matched_macs?: number;
   coverage_percent: number;
   fdb_synced_at: string;
 }
@@ -178,6 +179,14 @@ export interface NmsAccessHit {
   client_id: string;
   hostname: string;
   ip_addresses: string[];
+  owner: string;
+  owner_department: string;
+  owner_email: string;
+  owner_code: string;
+  client_asset_code: string;
+  owner_match: string;
+  owner_confidence: number;
+  owner_evidence: string[];
   confidence: number;
   confidence_label: string;
   primary: boolean;
@@ -357,7 +366,19 @@ export function confidenceMeta(value?: number | null): { label: string; color: s
 
 export function evidenceMeta(label: string): { color: string } {
   if (label.includes('终端')) return { color: 'green' };
+  if (label.includes('资产使用人')) return { color: 'purple' };
   if (label.includes('IPAM')) return { color: 'cyan' };
   if (label.includes('冲突')) return { color: 'red' };
   return { color: 'blue' };
+}
+
+export function ownerMatchMeta(value?: string | null): { label: string; color: string } {
+  switch (value) {
+    case '人工确认': return { label: '人工确认', color: 'green' };
+    case '自动建议': return { label: '自动建议', color: 'blue' };
+    case 'IPAM 登记': return { label: 'IPAM 登记', color: 'cyan' };
+    case '历史关联': return { label: '历史关联', color: 'orange' };
+    case '多使用人候选': return { label: '多使用人候选', color: 'orange' };
+    default: return { label: '未匹配', color: 'default' };
+  }
 }

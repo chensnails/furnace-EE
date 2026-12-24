@@ -1,7 +1,8 @@
 //! 终端 → 接入交换机端口定位（只读融合查询）。
 //!
-//! 融合 LibreNMS FDB（端口 MAC 学习表）与 Furnace 的终端网卡绑定、IPAM 地址台账，
-//! 回答「某台电脑 / 某个 IP / 某个 MAC 接在哪个交换机端口」，并给出证据链与置信度。
+//! 融合 LibreNMS FDB（端口 MAC 学习表）与 Furnace 的终端网卡绑定、IPAM 地址台账、
+//! 终端↔资产关联与 IT 资产台账，回答「某台电脑 / 某个 IP / 某个 MAC 接在哪个交换机端口、
+//! 归谁使用」，并给出证据链、端口置信度与人员匹配置信度。
 //! 所有查询只读，不修改 LibreNMS 或本地业务数据。
 
 use crate::error::ApiError;
@@ -18,9 +19,41 @@ struct Identity {
     ip_addresses: BTreeSet<String>,
     hostnames: BTreeSet<String>,
     asset_names: BTreeSet<String>,
+    owners: BTreeSet<String>,
+    owner_codes: BTreeSet<String>,
+    owner_departments: BTreeSet<String>,
+    owner_emails: BTreeSet<String>,
+    client_asset_codes: BTreeSet<String>,
+    owner_evidence: BTreeSet<String>,
+    owner_match: String,
+    owner_confidence: i64,
     evidence: BTreeSet<String>,
     confidence: i64,
     last_seen: String,
+}
+
+#[derive(Debug, Clone)]
+struct AssetOwner {
+    names: BTreeSet<String>,
+    codes: BTreeSet<String>,
+    departments: BTreeSet<String>,
+    emails: BTreeSet<String>,
+    asset_codes: BTreeSet<String>,
+    search_names: BTreeSet<String>,
+    evidence: String,
+    match_label: String,
+    confidence: i64,
+    updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+struct IpamIdentity {
+    address: String,
+    hostname: String,
+    owner: String,
+    notes: String,
+    mac: String,
+    updated_at: String,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +122,29 @@ pub fn access_summary(db: &Connection) -> Result<Value, ApiError> {
             |row| row.get(0),
         )
         .unwrap_or(0);
+    let owner_matched_macs: i64 = db
+        .query_row(
+            "WITH fdb_macs AS (SELECT DISTINCT mac FROM nms_fdb)
+             SELECT count(*) FROM fdb_macs f WHERE EXISTS (
+                 SELECT 1 FROM device_ip_bindings b
+                 JOIN device_asset_links l ON l.client_id=b.client_id AND l.state<>'released'
+                 JOIN it_assets a ON a.epandian_id=l.epandian_id AND a.user_name<>''
+                 WHERE b.mac<>'' AND lower(replace(replace(b.mac,':',''),'-',''))=f.mac
+                    AND b.state<>'released'
+             ) OR EXISTS (
+                 SELECT 1 FROM ipam_addresses i WHERE i.owner<>''
+                   AND ((i.mac<>'' AND lower(replace(replace(i.mac,':',''),'-',''))=f.mac)
+                     OR EXISTS (
+                         SELECT 1 FROM device_ip_bindings b2
+                         WHERE b2.address=i.address AND b2.mac<>''
+                           AND lower(replace(replace(b2.mac,':',''),'-',''))=f.mac
+                           AND b2.state<>'released'
+                     ))
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
     let coverage = if total_clients > 0 {
         (known_macs as f64 / total_clients as f64 * 1000.0).round() / 10.0
     } else {
@@ -100,13 +156,189 @@ pub fn access_summary(db: &Connection) -> Result<Value, ApiError> {
         "active_ports": active_ports,
         "known_macs": known_macs,
         "total_client_macs": total_clients,
+        "owner_matched_macs": owner_matched_macs,
         "coverage_percent": coverage,
         "fdb_synced_at": fdb_synced_at,
     }))
 }
 
+/// 从终端 ↔ 资产关联与 IT 资产台账读取使用人；同一终端多条关联时按「人工确认 > 自动建议 > 历史」择优。
+fn load_asset_owners(db: &Connection) -> Result<HashMap<String, AssetOwner>, ApiError> {
+    let mut result: HashMap<String, AssetOwner> = HashMap::new();
+    let mut stmt = db.prepare(
+        "SELECT coalesce(l.client_id,''), coalesce(l.asset_code,''), coalesce(l.source,''),
+                coalesce(l.state,''), coalesce(l.confidence,0), coalesce(l.updated_at,''),
+                coalesce(a.asset_code,''), coalesce(a.asset_name,''),
+                coalesce(a.user_name,''), coalesce(a.user_code,''),
+                coalesce(a.user_email,''), coalesce(a.user_department,'')
+         FROM device_asset_links l
+         JOIN it_assets a ON a.epandian_id=l.epandian_id
+         WHERE l.state<>'released'",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
+            row.get::<_, String>(7)?,
+            row.get::<_, String>(8)?,
+            row.get::<_, String>(9)?,
+            row.get::<_, String>(10)?,
+            row.get::<_, String>(11)?,
+        ))
+    })?;
+    for row in rows {
+        let (
+            client_id,
+            link_asset_code,
+            source,
+            state,
+            link_confidence,
+            updated_at,
+            asset_code,
+            asset_name,
+            user_name,
+            user_code,
+            user_email,
+            user_department,
+        ) = row?;
+        if client_id.is_empty()
+            || (user_name.is_empty()
+                && user_code.is_empty()
+                && user_email.is_empty()
+                && user_department.is_empty())
+        {
+            continue;
+        }
+        let (match_label, confidence) = match (state.as_str(), source.as_str()) {
+            ("confirmed", "manual") => ("人工确认", 98),
+            ("confirmed", _) => ("人工确认", 94),
+            ("stale", _) => ("历史关联", 70),
+            (_, "manual") => ("自动建议", 90),
+            _ => ("自动建议", 82),
+        };
+        let evidence = format!("资产使用人（{match_label}）");
+        let mut codes = BTreeSet::new();
+        for code in [asset_code, link_asset_code] {
+            if !code.is_empty() {
+                codes.insert(code);
+            }
+        }
+        let mut search_names = non_empty_set(asset_name);
+        search_names.extend(codes.iter().cloned());
+        let owner = AssetOwner {
+            names: non_empty_set(user_name),
+            codes: non_empty_set(user_code),
+            departments: non_empty_set(user_department),
+            emails: non_empty_set(user_email),
+            asset_codes: codes,
+            search_names,
+            evidence,
+            match_label: match_label.into(),
+            confidence,
+            updated_at,
+        };
+        let priority = confidence * 1000 + link_confidence.clamp(0, 100);
+        result
+            .entry(client_id)
+            .and_modify(|current| {
+                let current_priority = current.confidence * 1000;
+                if priority > current_priority
+                    || (priority == current_priority && owner.updated_at > current.updated_at)
+                {
+                    *current = owner.clone();
+                }
+            })
+            .or_insert(owner);
+    }
+    Ok(result)
+}
+
+fn non_empty_set(value: String) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    if !value.is_empty() {
+        set.insert(value);
+    }
+    set
+}
+
+fn apply_owner(identity: &mut Identity, owner: &AssetOwner) {
+    identity.owners.extend(owner.names.iter().cloned());
+    identity.owner_codes.extend(owner.codes.iter().cloned());
+    identity
+        .owner_departments
+        .extend(owner.departments.iter().cloned());
+    identity.owner_emails.extend(owner.emails.iter().cloned());
+    identity
+        .client_asset_codes
+        .extend(owner.asset_codes.iter().cloned());
+    identity
+        .asset_names
+        .extend(owner.search_names.iter().cloned());
+    identity.owner_evidence.insert(owner.evidence.clone());
+    if owner.confidence > identity.owner_confidence {
+        identity.owner_confidence = owner.confidence;
+        identity.owner_match = owner.match_label.clone();
+    }
+}
+
+fn load_ipam(db: &Connection) -> Result<Vec<IpamIdentity>, ApiError> {
+    let mut stmt = db.prepare(
+        "SELECT coalesce(address,''), coalesce(hostname,''), coalesce(owner,''),
+                coalesce(notes,''), coalesce(mac,''), coalesce(updated_at,'')
+         FROM ipam_addresses",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(IpamIdentity {
+            address: row.get(0)?,
+            hostname: row.get(1)?,
+            owner: row.get(2)?,
+            notes: row.get(3)?,
+            mac: row.get(4)?,
+            updated_at: row.get(5)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(ApiError::from)
+}
+
+fn merge_ipam(identity: &mut Identity, ipam: &IpamIdentity, by_ip: bool) {
+    identity.evidence.insert("IPAM 地址台账".into());
+    identity.confidence = identity.confidence.max(90);
+    if !ipam.address.is_empty() {
+        identity.ip_addresses.insert(ipam.address.clone());
+    }
+    if !ipam.hostname.is_empty() {
+        identity.hostnames.insert(ipam.hostname.clone());
+    }
+    if !ipam.notes.is_empty() {
+        identity.asset_names.insert(ipam.notes.clone());
+    }
+    if !ipam.owner.is_empty() {
+        identity.owners.insert(ipam.owner.clone());
+        identity.owner_evidence.insert(if by_ip {
+            "IPAM 使用人（按 IP 匹配）".into()
+        } else {
+            "IPAM 使用人".into()
+        });
+        if 90 > identity.owner_confidence {
+            identity.owner_confidence = 90;
+            identity.owner_match = "IPAM 登记".into();
+        }
+    }
+    if ipam.updated_at > identity.last_seen {
+        identity.last_seen = ipam.updated_at.clone();
+    }
+}
+
 fn load_identities(db: &Connection) -> Result<HashMap<String, Identity>, ApiError> {
     let mut result: HashMap<String, Identity> = HashMap::new();
+    let asset_owners = load_asset_owners(db)?;
+    let ipam_rows = load_ipam(db)?;
     {
         let mut stmt = db.prepare(
             "SELECT coalesce(b.client_id,''), coalesce(b.address,''), b.mac,
@@ -149,7 +381,10 @@ fn load_identities(db: &Connection) -> Result<HashMap<String, Identity>, ApiErro
             };
             let entry = result.entry(mac).or_default();
             if !client_id.is_empty() {
-                entry.client_ids.insert(client_id);
+                entry.client_ids.insert(client_id.clone());
+                if let Some(owner) = asset_owners.get(&client_id) {
+                    apply_owner(entry, owner);
+                }
             }
             if !address.is_empty() {
                 entry.ip_addresses.insert(address);
@@ -180,44 +415,31 @@ fn load_identities(db: &Connection) -> Result<HashMap<String, Identity>, ApiErro
             }
         }
     }
-    {
-        let mut stmt = db.prepare(
-            "SELECT coalesce(address,''), coalesce(hostname,''), coalesce(owner,''),
-                    coalesce(notes,''), mac, coalesce(updated_at,'')
-             FROM ipam_addresses WHERE mac<>''",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-            ))
-        })?;
-        for row in rows {
-            let (address, hostname, owner, notes, mac, updated_at) = row?;
-            let Some(mac) = normalize_mac(&mac) else {
-                continue;
-            };
-            let entry = result.entry(mac).or_default();
-            entry.evidence.insert("IPAM 地址台账".into());
-            entry.confidence = entry.confidence.max(90);
-            if !address.is_empty() {
-                entry.ip_addresses.insert(address);
+    for ipam in &ipam_rows {
+        let Some(mac) = normalize_mac(&ipam.mac) else {
+            continue;
+        };
+        merge_ipam(result.entry(mac).or_default(), ipam, false);
+    }
+    // IPAM 未登记 MAC 时，可用「终端 IP 绑定 → IPAM 地址」补一次人员关联。
+    let ipam_by_ip: HashMap<&str, Vec<&IpamIdentity>> = {
+        let mut map: HashMap<&str, Vec<&IpamIdentity>> = HashMap::new();
+        for ipam in &ipam_rows {
+            if !ipam.address.is_empty() && (!ipam.owner.is_empty() || !ipam.notes.is_empty()) {
+                map.entry(ipam.address.as_str()).or_default().push(ipam);
             }
-            if !hostname.is_empty() {
-                entry.hostnames.insert(hostname);
-            }
-            if !owner.is_empty() {
-                entry.asset_names.insert(owner);
-            }
-            if !notes.is_empty() {
-                entry.asset_names.insert(notes);
-            }
-            if updated_at > entry.last_seen {
-                entry.last_seen = updated_at;
+        }
+        map
+    };
+    let macs: Vec<String> = result.keys().cloned().collect();
+    for mac in macs {
+        let identity = result.get_mut(&mac).unwrap();
+        let ips = identity.ip_addresses.clone();
+        for ip in ips {
+            if let Some(rows) = ipam_by_ip.get(ip.as_str()) {
+                for ipam in rows {
+                    merge_ipam(identity, ipam, true);
+                }
             }
         }
     }
@@ -315,6 +537,57 @@ fn hit_json(hit: &FdbHit, identity: Option<&Identity>, score: i64, primary: bool
         ),
         None => (String::new(), String::new(), Vec::new()),
     };
+    let (
+        owner,
+        owner_department,
+        owner_email,
+        owner_code,
+        client_asset_code,
+        owner_match,
+        owner_confidence,
+        owner_evidence,
+    ) = match identity {
+        Some(item) => (
+            item.owners.iter().next().cloned().unwrap_or_default(),
+            item.owner_departments
+                .iter()
+                .next()
+                .cloned()
+                .unwrap_or_default(),
+            item.owner_emails.iter().next().cloned().unwrap_or_default(),
+            item.owner_codes.iter().next().cloned().unwrap_or_default(),
+            item.client_asset_codes
+                .iter()
+                .next()
+                .cloned()
+                .unwrap_or_default(),
+            if item.owners.len() > 1 {
+                "多使用人候选"
+            } else if !item.owners.is_empty() && !item.owner_match.is_empty() {
+                item.owner_match.as_str()
+            } else if !item.owners.is_empty() {
+                "IPAM 登记"
+            } else {
+                "未匹配"
+            },
+            if item.owners.is_empty() {
+                0
+            } else {
+                item.owner_confidence
+            },
+            item.owner_evidence.iter().cloned().collect::<Vec<_>>(),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            "未匹配",
+            0,
+            Vec::new(),
+        ),
+    };
     json!({
         "fdb_id": hit.id,
         "mac": hit.mac,
@@ -322,6 +595,14 @@ fn hit_json(hit: &FdbHit, identity: Option<&Identity>, score: i64, primary: bool
         "client_id": client_id,
         "hostname": hostname,
         "ip_addresses": ip_addresses,
+        "owner": owner,
+        "owner_department": owner_department,
+        "owner_email": owner_email,
+        "owner_code": owner_code,
+        "client_asset_code": client_asset_code,
+        "owner_match": owner_match,
+        "owner_confidence": owner_confidence,
+        "owner_evidence": owner_evidence,
         "confidence": score,
         "confidence_label": confidence_label(score),
         "primary": primary,
@@ -354,6 +635,22 @@ fn matches_identity(identity: &Identity, needle: &str) -> bool {
             .any(|text| text.to_ascii_lowercase().contains(needle))
         || identity
             .client_ids
+            .iter()
+            .any(|text| text.to_ascii_lowercase().contains(needle))
+        || identity
+            .owners
+            .iter()
+            .any(|text| text.to_ascii_lowercase().contains(needle))
+        || identity
+            .owner_codes
+            .iter()
+            .any(|text| text.to_ascii_lowercase().contains(needle))
+        || identity
+            .owner_departments
+            .iter()
+            .any(|text| text.to_ascii_lowercase().contains(needle))
+        || identity
+            .client_asset_codes
             .iter()
             .any(|text| text.to_ascii_lowercase().contains(needle))
         || identity

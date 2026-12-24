@@ -309,11 +309,11 @@ Invoke-RestMethod 'http://<服务器地址>:8787/api/v1/clients' -Headers $heade
 
 ### 5.2 网络管理（NMS，LibreNMS 集成模式）接口
 
-v2.4.0 起 `/api/admin/nms/*` 对接现有 LibreNMS 只读 API，同步设备、端口、LLDP 链路、FDB 地址表与告警快照；v2.5.0 增加终端接入端口定位。采集、RRD 趋势与告警规则由 LibreNMS 负责，Furnace 提供资产/IPAM/终端关联与统一门户。所有接口需要管理员 Basic 认证，写操作写入管理审计日志。
+v2.4.0 起 `/api/admin/nms/*` 对接现有 LibreNMS 只读 API，同步设备、端口、LLDP 链路、FDB 地址表与告警快照；v2.5.0 增加终端接入端口定位，v2.5.1 增加接入终端的具体使用人关联。采集、RRD 趋势与告警规则由 LibreNMS 负责，Furnace 提供资产/IPAM/终端关联与统一门户。所有接口需要管理员 Basic 认证，写操作写入管理审计日志。
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/nms/overview` | 总览：`settings`、`devices{total,up,down,linked_assets}`、`interfaces{physical_total,physical_up,physical_down}`、`links{active}`、`alerts{active,acknowledged}`、`access{fdb_entries,mac_addresses,active_ports,known_macs,total_client_macs,coverage_percent,fdb_synced_at}`、`recent_devices`、`recent_alerts`、`down_ports`、`synced_at` |
+| GET | `/nms/overview` | 总览：`settings`、`devices{total,up,down,linked_assets}`、`interfaces{physical_total,physical_up,physical_down}`、`links{active}`、`alerts{active,acknowledged}`、`access{fdb_entries,mac_addresses,active_ports,known_macs,total_client_macs,owner_matched_macs,coverage_percent,fdb_synced_at}`、`recent_devices`、`recent_alerts`、`down_ports`、`synced_at` |
 | GET | `/nms/devices` | 同步设备列表；查询 `q`、`status=up|down`、`type=switch|router|firewall|ap|server|other`、`linked=yes|no`；返回 `{items, total}` |
 | GET | `/nms/devices/{id}` | 设备详情 `{device, device_url, ports_url}`；`device_url` / `ports_url` 为 LibreNMS Web 深链 |
 | PUT | `/nms/devices/{id}/asset` | 人工关联/解除资产；请求 `{asset_code}`（匹配 `it_assets.asset_code` 或 `epandian_id`，留空表示解除），置 `asset_override=1` 不被同步覆盖 |
@@ -321,7 +321,7 @@ v2.4.0 起 `/api/admin/nms/*` 对接现有 LibreNMS 只读 API，同步设备、
 | GET | `/nms/alerts` | 告警列表；`status=active|acknowledged|resolved|all`（默认 `active`）、`severity`、`device_id`；返回 `{items, total, active}`，最多 500 条 |
 | POST | `/nms/alerts/{id}/ack` | 本地确认活动告警；请求 `{note?}`（最多 500 字），只记录确认人与时间，不关闭 LibreNMS 告警 |
 | GET | `/nms/links` | LLDP 链路列表；`device_id` 可选，返回 `{items, total}` |
-| GET | `/nms/access` | 终端 → 接入交换机端口定位；`q` 为终端 IP、MAC（任意分隔符）、主机名或 IPAM/资产线索，`limit` 1–200（默认 50）；返回 `{query, summary, total, items}` |
+| GET | `/nms/access` | 终端 → 接入交换机端口与使用人定位；`q` 为 IP、MAC（任意分隔符）、主机名、使用人/工号/部门或资产线索，`limit` 1–200（默认 50）；返回 `{query, summary, total, primary_total, items}` |
 | GET | `/nms/devices/{id}/access` | 单台交换机端口 → 终端反查；`limit` 1–200（默认 50）；返回 `{device_id, total, active_ports, items}` |
 | GET/PUT | `/nms/settings` | 读取/保存接入配置：请求 `{base_url, sync_interval_sec, token?}`；返回 `base_url`、`sync_interval_sec`、`token_configured`、`token_masked`、`last_sync_at`、`last_sync_status`、`last_sync_error`、`server_version`、`server_devices`、`server_ports`、`server_sensors`、`encryption`、`api_mode` |
 | POST | `/nms/settings/test` | 测试 LibreNMS 连接；请求 `{base_url?, token?}`（留空使用已保存配置），返回 `{ok, version, devices, ports, sensors}` |
@@ -331,7 +331,11 @@ v2.4.0 起 `/api/admin/nms/*` 对接现有 LibreNMS 只读 API，同步设备、
 
 **只读快照与资产关联**：数据库表为 `nms_integration_secrets`、`nms_devices`、`nms_interfaces`、`nms_links`、`nms_alerts`、`nms_fdb`；升级时检测到 v2.3.0 旧架构（`credential_id`/`deleted_at`）自动清理旧凭证/采样/告警表，重复启动不清空同步缓存。设备字段包含 `id, hostname, mgmt_ip, name, system_name, vendor, model, serial, sys_descr, sys_contact, sys_object_id, os, os_version, device_type, location, status, uptime_sec, last_polled_at, notes, disabled, ignored, asset_id, asset_code, asset_name, asset_match, ipam_notes, asset_override, synced_at, ports_down, ports_total, active_alerts`。自动关联按顺序：① `it_assets.serial_no` 与 `serial` 精确匹配；② 资产名称包含管理 IP 或系统名；③ 从 `ipam_addresses.notes` 补 IPAM 备注。端口项包含 `if_index, name, description, interface_type, is_physical, admin_status, oper_status, speed_bps, mac, vlan, in_bps, out_bps, in_perc, out_perc, in_errors_delta, out_errors_delta, last_polled_at`。告警项包含 `rule_id, rule_name, severity, state, message, timestamp, notes, detail_json, active, ack_note, ack_by, ack_at, device_name, device_ip`；链路项包含 `local_device_id, local_port_id, remote_device_id, remote_hostname, remote_port, protocol, active, local_device_name, remote_device_name, local_port_name, local_device_status`。
 
-**终端接入定位与 FDB**：`/api/v0/resources/fdb` 返回 `ports_fdb`（`ports_fdb_id, port_id, mac_address, vlan, device_id, updated_at`），解析层归一化 MAC 为 12 位小写十六进制并过滤全零/非法地址，落库 `nms_fdb`；旧版 LibreNMS 无该端点时降级为空表，不影响其他同步。FDB 是纯快照，在同步事务内全量替换以避免数万条 id 触发 SQLite 参数上限。`access` 项包含 `fdb_id, mac, mac_formatted, client_id, hostname, ip_addresses, confidence, confidence_label, evidence, last_seen, port{id, device_id, device_name, device_ip, device_asset_code, device_asset_name, name, description, oper_status, speed_bps, vlan, is_physical, fdb_updated_at}`。身份线索来自 `device_ip_bindings`（排除 `released`）与 `ipam_addresses.mac`，证据标签为「终端网卡绑定」「IPAM 地址台账」「LibreNMS FDB」等；置信度基础分 agent 95 / 人工 92 / ARP 84 / IPAM 90 / 仅 FDB 70，Down 端口 −15、非物理端口 −20、同 MAC 多端口命中 −5，区间 30–99，≥90「高」、≥70「中」、其余「低」。定位结果只读，不写回终端绑定或 IPAM 台账。
+**终端接入定位、使用人关联与 FDB**：`/api/v0/resources/fdb` 返回 `ports_fdb`（`ports_fdb_id, port_id, mac_address, vlan, device_id, updated_at`），解析层归一化 MAC 为 12 位小写十六进制并过滤全零/非法地址，落库 `nms_fdb`；旧版 LibreNMS 无该端点时降级为空表，不影响其他同步。FDB 是纯快照，在同步事务内全量替换以避免数万条 id 触发 SQLite 参数上限。`access` 项包含 `fdb_id, mac, mac_formatted, client_id, hostname, ip_addresses, owner, owner_department, owner_email, owner_code, client_asset_code, owner_match, owner_confidence, owner_evidence, confidence, confidence_label, primary, evidence, last_seen, port{id, device_id, device_name, device_ip, device_asset_code, device_asset_name, name, description, oper_status, speed_bps, vlan, is_physical, mac_count, fdb_updated_at}`。
+
+身份线索来自 `device_ip_bindings`（排除 `released`）与 `ipam_addresses.mac`，证据标签为「终端网卡绑定」「IPAM 地址台账」「LibreNMS FDB」等；端口置信度基础分 agent 95 / 人工 92 / ARP 84 / IPAM 90 / 仅 FDB 70，Down 端口 −15、非物理端口 −20、同 MAC 多端口命中 −5、端口学习 MAC 超过 50 个时按 `ceil(log2(mac_count/50))` 最多再 −20，区间 30–99（≥90「高」、≥70「中」、其余「低」）；同一 MAC 多端口时按 `(confidence, -mac_count)` 选最佳端口标记 `primary=true`，`primary_total` 为最佳匹配终端数，前端默认仅显示最佳匹配。
+
+使用人关联独立于端口置信度：主路径为 `MAC → device_ip_bindings(client_id) → device_asset_links → it_assets.user_name`（优先 `confirmed`/`manual`，取值 98/94/90/82/70），其次 `ipam_addresses.mac → owner`，再次以终端 IP 桥接 `ipam_addresses.address → owner`，输出 `owner_match`（`人工确认|自动建议|IPAM 登记|历史关联|多使用人候选|未匹配`）、`owner_confidence` 与 `owner_evidence`。匹配不到时 `owner=""`、`owner_match="未匹配"`、`owner_confidence=0`；无 FDB 命中时 `total=0`、`items=[]`。定位结果只读，不写回终端绑定、IPAM 或资产台账。
 
 **调度与维护**：调度器启动 15 秒后首次同步，之后按 `sync_interval_sec` 周期同步；同步失败保留上一次成功快照并在 `last_sync_error` 显示原因。本地 NMS 采样表已移除，每日维护不再处理 `FURNACE_NMS_METRICS_RETENTION_DAYS`。
 
@@ -374,7 +378,7 @@ Content-Type: application/json
 - 路由、鉴权、OpenAPI：`crates/server/src/api.rs`
 - 内置资产系统与 IP 管理：`crates/server/src/assets.rs`、`crates/server/src/assets/epandian.rs`、`crates/server/src/ipam.rs`
 - 设备 / 资产 / IP 联动：`crates/server/src/linkage.rs`
-- 网络管理（NMS，LibreNMS 集成）：`crates/server/src/nms.rs`（接入配置、令牌加密、只读同步、资产关联与接口）、`crates/server/src/nms/librenms.rs`（LibreNMS v1/v0 API 客户端与白名单解析）、`crates/server/src/nms/access.rs`（FDB 与终端绑定/IPAM 融合定位）
+- 网络管理（NMS，LibreNMS 集成）：`crates/server/src/nms.rs`（接入配置、令牌加密、只读同步、资产关联与接口）、`crates/server/src/nms/librenms.rs`（LibreNMS v1/v0 API 客户端与白名单解析）、`crates/server/src/nms/access.rs`（FDB、终端绑定、IPAM 与资产使用人融合定位）
 - 四大子系统总览：`crates/server/src/subsystems.rs`
 - 请求/响应协议：`crates/protocol/src/lib.rs`
 - 硬件和序列号结构：`crates/hwinfo/src/model.rs`、`crates/hwinfo/src/serial.rs`

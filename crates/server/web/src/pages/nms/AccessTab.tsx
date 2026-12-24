@@ -10,6 +10,7 @@ import {
   evidenceMeta,
   formatSpeed,
   operStatusMeta,
+  ownerMatchMeta,
   type NmsAccessHit,
   type NmsAccessResponse,
   type NmsAccessSummary,
@@ -93,6 +94,20 @@ export default function AccessTab({ api, baseUrl = '', initialQuery = '', onOpen
       render: (_: unknown, row: NmsAccessHit) => <span className="nms-ellipsis" title={row.mac}>{row.mac_formatted || row.mac}</span>,
     },
     {
+      title: '使用人',
+      width: 180,
+      render: (_: unknown, row: NmsAccessHit) => {
+        const meta = ownerMatchMeta(row.owner_match);
+        return (
+          <div>
+            {row.owner ? <b title={row.owner_email || undefined}>{row.owner}</b> : <Text type="secondary">未匹配</Text>}
+            <div><Text type="secondary">{row.owner_department || row.client_asset_code || row.owner_code || '—'}</Text></div>
+            <Tag color={meta.color} style={{ marginTop: 2 }}>{meta.label}</Tag>
+          </div>
+        );
+      },
+    },
+    {
       title: '接入交换机',
       width: 190,
       render: (_: unknown, row: NmsAccessHit) => (
@@ -169,7 +184,7 @@ export default function AccessTab({ api, baseUrl = '', initialQuery = '', onOpen
       <div className="stat-grid">
         <Stat label="FDB 学习记录" value={summary.fdb_entries} description={`${summary.mac_addresses} 个终端 MAC`} />
         <Stat label="活跃接入端口" value={summary.active_ports} description="有 MAC 学习记录的端口" />
-        <Stat label="已识别终端" value={summary.known_macs} description={`共 ${summary.total_client_macs} 个终端网卡 MAC`} />
+        <Stat label="已识别终端" value={summary.known_macs} description={`已关联使用人 ${summary.owner_matched_macs ?? 0} 个 MAC`} />
         <Stat label="定位覆盖率" value={`${summary.coverage_percent}%`} description={`FDB 同步 ${relativeTime(summary.fdb_synced_at)}`} />
       </div>
       <div className="nms-toolbar">
@@ -177,7 +192,7 @@ export default function AccessTab({ api, baseUrl = '', initialQuery = '', onOpen
           <Input.Search
             allowClear
             enterButton={<><SearchOutlined /> 定位</>}
-            placeholder="输入终端 IP、MAC、主机名或 IPAM / 资产线索"
+            placeholder="输入 IP、MAC、主机名、使用人或资产编码"
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onSearch={(value) => setQuery(value)}
@@ -211,11 +226,11 @@ export default function AccessTab({ api, baseUrl = '', initialQuery = '', onOpen
         rowKey="fdb_id"
         loading={loading}
         pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOpts: ['10', '20', '50', '100'], stateKey: 'furnace.nms.access.page', showTotal: true }}
-        scroll={{ x: 1620 }}
-        empty={query ? '未找到该终端的 FDB 接入记录；请核对 IP / MAC 或执行立即同步' : '暂无 FDB 数据；同步 LibreNMS 后即可查询终端接入端口'}
+        scroll={{ x: 1800 }}
+        empty={query ? '未找到该终端的 FDB 接入记录；请核对 IP / MAC / 使用人或执行立即同步' : '暂无 FDB 数据；同步 LibreNMS 后即可查询终端接入端口'}
       />
       <Text type="secondary" className="nms-form-hint">
-        定位依据：LibreNMS 已采集的交换机 FDB（端口 MAC 学习表）与 Furnace 终端网卡绑定、IPAM 地址台账融合；置信度综合证据来源、端口状态、上联/聚合口 MAC 学习规模与多端口命中情况计算，默认仅显示每个终端的最佳接入端口，可展开查看全部候选。结果仅作只读参考。
+        定位依据：LibreNMS 已采集的交换机 FDB（端口 MAC 学习表）与 Furnace 终端网卡绑定、IPAM 地址台账融合；使用人来自「终端 → 资产关联 → IT 资产台账」或 IPAM 登记，优先人工确认。端口置信度综合证据来源、端口状态、上联/聚合口 MAC 学习规模与多端口命中情况计算，默认仅显示每个终端的最佳接入端口，可展开查看全部候选；匹配不到使用人时显示「未匹配」。结果仅作只读参考。
       </Text>
     </Card>
   );

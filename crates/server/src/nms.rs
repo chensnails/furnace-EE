@@ -2114,8 +2114,8 @@ mod tests {
 
         // 预置资产台账，验证序列号自动关联
         db.execute(
-            "INSERT INTO it_assets(epandian_id, asset_code, asset_name, serial_no, synced_at, raw_json)
-             VALUES('A-1', 'AST-0001', '核心交换机', 'SN-CORE-0001', '2026-12-24T00:00:00Z', '{}')",
+            "INSERT INTO it_assets(epandian_id, asset_code, asset_name, serial_no, user_name, user_department, user_email, sync_presence, synced_at, raw_json)
+             VALUES('A-1', 'AST-0001', '核心交换机', 'SN-CORE-0001', '张芸', '信息部', 'zhangyun@example.com', 'present', '2026-12-24T00:00:00Z', '{}')",
             [],
         )
         .unwrap();
@@ -2146,6 +2146,12 @@ mod tests {
             "INSERT INTO device_ip_bindings(client_id, address, mac, source, state, confidence, first_seen, last_seen)
              VALUES('CL-1', '10.100.32.51', 'AA:BB:CC:DD:EE:01', 'agent', 'active', 100,
                     '2026-12-24T00:00:00Z', '2026-12-24T01:00:00Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO device_asset_links(client_id, scope, epandian_id, asset_code, source, confidence, state, updated_at)
+             VALUES('CL-1', 'host', 'A-1', 'AST-0001', 'manual', 100, 'confirmed', '2026-12-24T01:00:00Z')",
             [],
         )
         .unwrap();
@@ -2279,6 +2285,7 @@ mod tests {
         assert_eq!(overview["access"]["fdb_entries"], 2);
         assert_eq!(overview["access"]["known_macs"], 1);
         assert_eq!(overview["access"]["total_client_macs"], 1);
+        assert_eq!(overview["access"]["owner_matched_macs"], 1);
         assert_eq!(overview["access"]["coverage_percent"], 100.0);
 
         // 终端 → 接入端口定位：按 IP、MAC、主机名与设备反查
@@ -2295,10 +2302,18 @@ mod tests {
         assert_eq!(located["items"][0]["port"]["mac_count"], 1);
         assert_eq!(located["items"][0]["primary"], true);
         assert_eq!(located["primary_total"], 1);
+        assert_eq!(located["items"][0]["owner"], "张芸");
+        assert_eq!(located["items"][0]["owner_department"], "信息部");
+        assert_eq!(located["items"][0]["owner_email"], "zhangyun@example.com");
+        assert_eq!(located["items"][0]["client_asset_code"], "AST-0001");
+        assert_eq!(located["items"][0]["owner_match"], "人工确认");
+        assert_eq!(located["items"][0]["owner_confidence"], 98);
         let evidence = located["items"][0]["evidence"].as_array().unwrap();
         assert!(evidence.contains(&json!("终端网卡绑定")));
         assert!(evidence.contains(&json!("IPAM 地址台账")));
         assert!(evidence.contains(&json!("LibreNMS FDB")));
+        let owner_evidence = located["items"][0]["owner_evidence"].as_array().unwrap();
+        assert!(owner_evidence.contains(&json!("资产使用人（人工确认）")));
 
         let (status, by_mac) = send_json(
             &app,
@@ -2312,11 +2327,26 @@ mod tests {
         // 无身份线索且落在 Down 端口，置信度由 70 降为 55
         assert_eq!(by_mac["items"][0]["confidence"], 55);
         assert_eq!(by_mac["items"][0]["evidence"], json!(["LibreNMS FDB"]));
+        assert_eq!(by_mac["items"][0]["owner"], "");
+        assert_eq!(by_mac["items"][0]["owner_match"], "未匹配");
+        assert_eq!(by_mac["items"][0]["owner_confidence"], 0);
 
         let (status, by_host) =
             send_json(&app, "GET", "/api/admin/nms/access?q=DESKTOP-FURNACE", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(by_host["total"], 1);
+
+        let (status, by_owner) = send_json(
+            &app,
+            "GET",
+            "/api/admin/nms/access?q=%E5%BC%A0%E8%8A%B8",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(by_owner["query"], "张芸");
+        assert_eq!(by_owner["total"], 1);
+        assert_eq!(by_owner["items"][0]["owner"], "张芸");
 
         let (status, all_access) = send_json(&app, "GET", "/api/admin/nms/access", None).await;
         assert_eq!(status, StatusCode::OK);
@@ -2421,5 +2451,92 @@ mod tests {
         assert_eq!(items[1]["port"]["name"], "Eth-Trunk0");
         assert_eq!(items[1]["port"]["mac_count"], 101);
         assert_eq!(items[1]["confidence"], 68);
+    }
+
+    #[test]
+    fn 终端定位关联使用人_人工确认与_ipam补匹配及未匹配() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&temp.path().join("owner.db")).unwrap();
+        db.execute_batch(
+            "INSERT INTO nms_devices(id, hostname, display_name, mgmt_ip, synced_at)
+             VALUES(1, '10.0.0.1', '接入交换机', '10.0.0.1', '2026-12-24T00:00:00Z');
+             INSERT INTO nms_interfaces(id, device_id, name, is_physical, oper_status, synced_at)
+             VALUES(100, 1, 'GE1/0/1', 1, 'up', '2026-12-24T00:00:00Z'),
+                   (200, 1, 'Eth-Trunk0', 0, 'up', '2026-12-24T00:00:00Z');
+             INSERT INTO clients(client_id, hostname, first_seen, last_seen)
+             VALUES('CL-1', 'DESKTOP-1', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z'),
+                   ('CL-2', 'DESKTOP-2', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z'),
+                   ('CL-3', 'DESKTOP-3', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z');
+             INSERT INTO device_ip_bindings(client_id, address, mac, source, state, confidence, first_seen, last_seen)
+             VALUES('CL-1', '10.100.32.51', 'aa:bb:cc:dd:ee:01', 'agent', 'active', 100,
+                    '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z'),
+                   ('CL-2', '10.100.32.52', 'aa:bb:cc:dd:ee:02', 'agent', 'active', 100,
+                    '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z'),
+                   ('CL-3', '10.100.32.53', 'aa:bb:cc:dd:ee:03', 'agent', 'active', 100,
+                    '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z');
+             INSERT INTO it_assets(epandian_id, asset_code, user_name, user_department, synced_at, raw_json)
+             VALUES('AUTO-1', 'AST-AUTO', '自动人', '一部', '2026-12-24T00:00:00Z', '{}'),
+                   ('CONF-1', 'AST-CONF', '陈应强', '信息部', '2026-12-24T00:00:00Z', '{}');
+             INSERT INTO device_asset_links(client_id, scope, serial_norm, epandian_id, source, confidence, state, updated_at)
+             VALUES('CL-1', 'host', 'SN-AUTO', 'AUTO-1', 'auto', 90, 'suggested', '2026-12-24T00:00:00Z');
+             INSERT INTO ipam_networks(cidr, name, created_at)
+             VALUES('10.100.32.0/24', '办公网段', '2026-12-24T00:00:00Z');
+             INSERT INTO ipam_addresses(address, network_id, owner, updated_at)
+             VALUES('10.100.32.52', 1, '徐盼平', '2026-12-24T00:00:00Z');",
+        )
+        .unwrap();
+        // 人工确认应覆盖自动建议；同一终端另一个 IP 有 IPAM 使用人时应按 IP 补匹配
+        db.execute(
+            "INSERT INTO device_asset_links(client_id, scope, serial_norm, epandian_id, source, confidence, state, updated_at)
+             VALUES('CL-1', 'host', 'SN-CONF', 'CONF-1', 'manual', 100, 'confirmed', '2026-12-24T00:10:00Z')",
+            [],
+        )
+        .unwrap();
+        let mut stmt = db
+            .prepare(
+                "INSERT INTO nms_fdb(id, device_id, port_id, mac, vlan, updated_at, synced_at)
+                 VALUES(?1, 1, ?2, ?3, 10, '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')",
+            )
+            .unwrap();
+        stmt.execute(params![1, 100, "aabbccddee01"]).unwrap();
+        stmt.execute(params![2, 200, "aabbccddee01"]).unwrap();
+        stmt.execute(params![3, 100, "aabbccddee02"]).unwrap();
+        stmt.execute(params![4, 100, "aabbccddee03"]).unwrap();
+        for index in 0..100 {
+            stmt.execute(params![10 + index, 200, format!("00112233{index:04x}")])
+                .unwrap();
+        }
+        drop(stmt);
+
+        let result = access::query_access(&db, "10.100.32.51", 50).unwrap();
+        assert_eq!(result["total"], 2);
+        assert_eq!(result["primary_total"], 1);
+        assert_eq!(result["items"][0]["owner"], "陈应强");
+        assert_eq!(result["items"][0]["owner_department"], "信息部");
+        assert_eq!(result["items"][0]["client_asset_code"], "AST-CONF");
+        assert_eq!(result["items"][0]["owner_match"], "人工确认");
+        assert_eq!(result["items"][0]["owner_confidence"], 98);
+        assert_eq!(result["items"][0]["primary"], true);
+        let evidence = result["items"][0]["owner_evidence"].as_array().unwrap();
+        assert!(evidence.contains(&json!("资产使用人（人工确认）")));
+        assert_eq!(result["items"][1]["primary"], false);
+        assert_eq!(result["items"][1]["owner"], "陈应强");
+
+        let by_owner = access::query_access(&db, "陈应强", 50).unwrap();
+        assert_eq!(by_owner["total"], 2);
+        assert_eq!(by_owner["primary_total"], 1);
+
+        let by_ipam = access::query_access(&db, "10.100.32.52", 50).unwrap();
+        assert_eq!(by_ipam["total"], 1);
+        assert_eq!(by_ipam["items"][0]["owner"], "徐盼平");
+        assert_eq!(by_ipam["items"][0]["owner_match"], "IPAM 登记");
+        assert_eq!(by_ipam["items"][0]["owner_confidence"], 90);
+
+        let unmatched = access::query_access(&db, "10.100.32.53", 50).unwrap();
+        assert_eq!(unmatched["total"], 1);
+        assert_eq!(unmatched["items"][0]["owner"], "");
+        assert_eq!(unmatched["items"][0]["owner_match"], "未匹配");
+        assert_eq!(unmatched["items"][0]["owner_confidence"], 0);
+        assert_eq!(unmatched["items"][0]["owner_evidence"], json!([]));
     }
 }

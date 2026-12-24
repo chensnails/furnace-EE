@@ -2,6 +2,14 @@
 
 ## 2026-12-24
 
+### 接入终端使用人关联（2.5.1）
+- **使用人融合链路**：`crates/server/src/nms/access.rs` 接入 `device_asset_links → it_assets` 人员主数据，按「人工确认 > 自动建议 > 历史关联」择优，并兼容 `ipam_addresses.owner`（按 MAC 或经终端 IP 绑定按 IP 补匹配）。输出 `owner`、`owner_department`、`owner_email`、`owner_code`、`client_asset_code`、`owner_match`、`owner_confidence`、`owner_evidence`，与端口置信度独立呈现；`/nms/overview` 的 `access` 增加 `owner_matched_macs`。
+- **搜索与异常口径**：支持按使用人姓名、工号、部门与资产编码搜索；未匹配使用人显示「未匹配」，多人冲突显示「多使用人候选」，无 FDB 命中返回空结果并提示核对或立即同步；多端口仍按置信度与端口扇出选 `primary=true` 最佳接入端口，可展开全部候选。完整数据来源、关联方式与处理口径见 `docs/nms-development-plan.md` 第 3 章。
+- **管理端与文档**：「接入定位」与设备详情「接入终端」新增使用人列与匹配方式标签；更新 `docs/api-reference.md`、`docs/program-guide.md`；新增后端人工确认覆盖自动建议、IPAM 按 IP 补匹配与未匹配测试。全工作区 `cargo test`、Clippy、`pnpm verify` 通过。
+- 版本提升至 2.5.1。
+
+## 2026-12-24
+
 ### 终端接入端口定位（2.5.0）
 - **FDB 只读同步**：LibreNMS 适配器新增 `/api/v0/resources/fdb` 解析（白名单归一化 MAC、VLAN、端口 ID、更新时间；旧版本无该端点时降级为空），新增 `nms_fdb` 表并在单次同步事务内全量替换；同步报告与 `nms.sync` 审计增加 FDB 条数。现场实测 31885 条 FDB、3212 个终端 MAC、979 个活跃接入端口，端口 ID 与 `nms_interfaces.id` 100% 对齐。
 - **融合定位引擎**：新增 `crates/server/src/nms/access.rs`，只读融合 LibreNMS FDB 与 `device_ip_bindings`、`clients`、`ipam_addresses`，按 IP / MAC（任意分隔符）/ 主机名 / IPAM 与资产线索查询「终端 → 接入交换机端口」；输出端口、VLAN、速率、状态、证据链与置信度（终端 agent 95 / 人工 92 / IPAM 90 / 仅 FDB 70，Down 端口 −15、非物理端口 −20、多端口 −5，区间 30–99）。空查询返回已识别终端与最近活跃匿名 FDB；总览增加 `access` 覆盖率统计。

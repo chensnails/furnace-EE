@@ -31,6 +31,7 @@ const overview = {
     active_ports: 979,
     known_macs: 32,
     total_client_macs: 57,
+    owner_matched_macs: 21,
     coverage_percent: 56.1,
     fdb_synced_at: '2026-12-24T01:00:00Z',
   },
@@ -90,6 +91,14 @@ const accessData = {
     client_id: 'CL-1',
     hostname: 'DESKTOP-FURNACE',
     ip_addresses: ['10.100.32.51'],
+    owner: '张芸',
+    owner_department: '信息部',
+    owner_email: 'zhangyun@example.com',
+    owner_code: '',
+    client_asset_code: 'AST-CONF',
+    owner_match: '人工确认',
+    owner_confidence: 98,
+    owner_evidence: ['资产使用人（人工确认）'],
     confidence: 95,
     confidence_label: '高',
     evidence: ['终端网卡绑定', 'LibreNMS FDB'],
@@ -137,6 +146,8 @@ describe('NmsPage（LibreNMS 集成模式）', () => {
     expect(screen.getByText('9c:65:eb:f1:7c:00')).toBeInTheDocument();
     expect(screen.getByText('GigabitEthernet1/0/5')).toBeInTheDocument();
     expect(screen.getByText('终端网卡绑定')).toBeInTheDocument();
+    expect(screen.getByText('张芸')).toBeInTheDocument();
+    expect(screen.getByText('人工确认')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('查询终端接入端口'), { target: { value: '10.100.32.51' } });
     fireEvent.click(screen.getByRole('button', { name: /定位/ }));
     await waitFor(() => expect(api.mock.calls.some(([path]) => path === '/api/admin/nms/access?q=10.100.32.51')).toBe(true));

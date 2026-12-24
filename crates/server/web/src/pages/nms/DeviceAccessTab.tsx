@@ -9,6 +9,7 @@ import {
   evidenceMeta,
   formatSpeed,
   operStatusMeta,
+  ownerMatchMeta,
   type NmsAccessHit,
   type NmsDeviceAccessResponse,
 } from '../../lib/nms';
@@ -88,6 +89,20 @@ export default function DeviceAccessTab({ api, deviceId, version = 0 }: DeviceAc
         : <Text type="secondary">—</Text>,
     },
     {
+      title: '使用人',
+      width: 170,
+      render: (_: unknown, row: NmsAccessHit) => {
+        const meta = ownerMatchMeta(row.owner_match);
+        return (
+          <div>
+            {row.owner ? <b title={row.owner_email || undefined}>{row.owner}</b> : <Text type="secondary">未匹配</Text>}
+            <div><Text type="secondary">{row.owner_department || row.client_asset_code || row.owner_code || '—'}</Text></div>
+            <Tag color={meta.color} style={{ marginTop: 2 }}>{meta.label}</Tag>
+          </div>
+        );
+      },
+    },
+    {
       title: '置信度',
       width: 100,
       render: (_: unknown, row: NmsAccessHit) => {
@@ -136,11 +151,11 @@ export default function DeviceAccessTab({ api, deviceId, version = 0 }: DeviceAc
         rowKey="fdb_id"
         loading={loading}
         pagination={{ pageSize: 20, showSizeChanger: true, pageSizeOpts: ['10', '20', '50', '100'], stateKey: 'furnace.nms.device-access.page', showTotal: true }}
-        scroll={{ x: 1230 }}
+        scroll={{ x: 1400 }}
         empty="该设备暂无 FDB 终端学习记录；交换机需开启 MAC 地址表学习并由 LibreNMS 采集"
       />
       <Text type="secondary" className="nms-form-hint">
-        接入终端由 LibreNMS FDB 与 Furnace 终端网卡绑定 / IPAM 台账融合推断；可在全局「接入定位」标签按 IP 或主机名反查端口。
+        接入终端由 LibreNMS FDB 与 Furnace 终端网卡绑定 / IPAM 台账融合推断，使用人来自终端↔资产关联（人工确认优先）或 IPAM 登记；可在全局「接入定位」标签按 IP、MAC 或使用人反查端口。
       </Text>
     </Card>
   );
