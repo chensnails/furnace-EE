@@ -40,6 +40,7 @@ struct FdbHit {
     device_ip: String,
     device_asset_code: String,
     device_asset_name: String,
+    mac_count: i64,
 }
 
 fn normalize_mac(value: &str) -> Option<String> {
@@ -224,6 +225,15 @@ fn load_identities(db: &Connection) -> Result<HashMap<String, Identity>, ApiErro
 }
 
 fn load_fdb(db: &Connection, device_id: Option<i64>) -> Result<Vec<FdbHit>, ApiError> {
+    let mut port_counts: HashMap<i64, i64> = HashMap::new();
+    {
+        let mut stmt = db.prepare("SELECT port_id, count(*) FROM nms_fdb GROUP BY port_id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (port_id, count) = row?;
+            port_counts.insert(port_id, count);
+        }
+    }
     let sql = "SELECT f.id, f.device_id, f.port_id, f.mac, f.vlan, f.updated_at,
                       coalesce(i.name,''), coalesce(i.description,''), coalesce(i.oper_status,'unknown'),
                       coalesce(i.speed_bps,0), coalesce(i.is_physical,1),
@@ -235,8 +245,11 @@ fn load_fdb(db: &Connection, device_id: Option<i64>) -> Result<Vec<FdbHit>, ApiE
                WHERE (?1 IS NULL OR f.device_id=?1)";
     let mut stmt = db.prepare(sql)?;
     let rows = stmt.query_map(params![device_id], fdb_row)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    let mut hits = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    for hit in &mut hits {
+        hit.mac_count = port_counts.get(&hit.port_id).copied().unwrap_or(1);
+    }
+    Ok(hits)
 }
 
 fn fdb_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FdbHit> {
@@ -256,6 +269,7 @@ fn fdb_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FdbHit> {
         device_ip: row.get(12)?,
         device_asset_code: row.get(13)?,
         device_asset_name: row.get(14)?,
+        mac_count: 1,
     })
 }
 
@@ -270,6 +284,11 @@ fn hit_confidence(base: i64, hit: &FdbHit, multi_port: bool) -> i64 {
     if multi_port {
         score -= 5;
     }
+    // 上联/聚合口会学习到成百上千个终端 MAC；学习规模越大，越不可能是终端直连接入口。
+    if hit.mac_count > 50 {
+        let ratio = (hit.mac_count as f64 / 50.0).log2().ceil() as i64;
+        score -= ratio.min(20);
+    }
     score.clamp(30, 99)
 }
 
@@ -283,7 +302,7 @@ fn confidence_label(score: i64) -> &'static str {
     }
 }
 
-fn hit_json(hit: &FdbHit, identity: Option<&Identity>, score: i64) -> Value {
+fn hit_json(hit: &FdbHit, identity: Option<&Identity>, score: i64, primary: bool) -> Value {
     let mut evidence: BTreeSet<String> = identity
         .map(|item| item.evidence.clone())
         .unwrap_or_default();
@@ -305,6 +324,7 @@ fn hit_json(hit: &FdbHit, identity: Option<&Identity>, score: i64) -> Value {
         "ip_addresses": ip_addresses,
         "confidence": score,
         "confidence_label": confidence_label(score),
+        "primary": primary,
         "evidence": evidence.into_iter().collect::<Vec<_>>(),
         "last_seen": identity.map(|item| item.last_seen.clone()).unwrap_or_default(),
         "port": {
@@ -320,6 +340,7 @@ fn hit_json(hit: &FdbHit, identity: Option<&Identity>, score: i64) -> Value {
             "speed_bps": hit.speed_bps,
             "vlan": hit.vlan,
             "is_physical": hit.is_physical,
+            "mac_count": hit.mac_count,
             "fdb_updated_at": hit.updated_at,
         }
     })
@@ -396,7 +417,7 @@ pub fn query_access(db: &Connection, query: &str, limit: usize) -> Result<Value,
         macs
     };
 
-    let mut hits = Vec::new();
+    let mut candidates: Vec<(String, Option<&Identity>, &FdbHit, i64)> = Vec::new();
     for mac in selected_macs.into_iter().take(limit) {
         let identity = identities.get(&mac);
         let port_hits = by_mac.get(&mac).map(Vec::as_slice).unwrap_or(&[]);
@@ -404,14 +425,41 @@ pub fn query_access(db: &Connection, query: &str, limit: usize) -> Result<Value,
         let base = identity.map(|item| item.confidence).unwrap_or(70);
         for hit in port_hits {
             let score = hit_confidence(base, hit, multi_port);
-            hits.push(hit_json(hit, identity, score));
+            candidates.push((mac.clone(), identity, hit, score));
         }
     }
+    // 同一 MAC 可能因上联/聚合口被多台交换机同时学习；按置信度与端口扇出选最佳接入端口。
+    let mut best: HashMap<String, (i64, i64)> = HashMap::new();
+    for (mac, _, hit, score) in &candidates {
+        let key = (*score, -hit.mac_count);
+        best.entry(mac.clone())
+            .and_modify(|current| {
+                if key > *current {
+                    *current = key;
+                }
+            })
+            .or_insert(key);
+    }
+    let mut hits: Vec<Value> = candidates
+        .into_iter()
+        .map(|(mac, identity, hit, score)| {
+            let primary = best.get(&mac).is_some_and(|&(best_score, best_neg)| {
+                (score, -hit.mac_count) == (best_score, best_neg)
+            });
+            hit_json(hit, identity, score, primary)
+        })
+        .collect();
     hits.sort_by(|left, right| {
         right["confidence"]
             .as_i64()
             .unwrap_or(0)
             .cmp(&left["confidence"].as_i64().unwrap_or(0))
+            .then_with(|| {
+                left["port"]["mac_count"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .cmp(&right["port"]["mac_count"].as_i64().unwrap_or(0))
+            })
             .then_with(|| {
                 right["last_seen"]
                     .as_str()
@@ -432,11 +480,13 @@ pub fn query_access(db: &Connection, query: &str, limit: usize) -> Result<Value,
             })
     });
     let total = hits.len();
+    let primary_total = hits.iter().filter(|item| item["primary"] == true).count();
     hits.truncate(limit);
     Ok(json!({
         "query": query.trim(),
         "summary": summary,
         "total": total,
+        "primary_total": primary_total,
         "items": hits,
     }))
 }
@@ -456,7 +506,7 @@ pub fn device_access(db: &Connection, device_id: i64, limit: usize) -> Result<Va
             let identity = identities.get(&hit.mac);
             let multi_port = by_mac.get(&hit.mac).is_some_and(|items| items.len() > 1);
             let base = identity.map(|item| item.confidence).unwrap_or(70);
-            hit_json(hit, identity, hit_confidence(base, hit, multi_port))
+            hit_json(hit, identity, hit_confidence(base, hit, multi_port), true)
         })
         .collect();
     hits.sort_by(|left, right| {

@@ -2292,6 +2292,9 @@ mod tests {
         assert_eq!(located["items"][0]["port"]["name"], "GigabitEthernet1/0/1");
         assert_eq!(located["items"][0]["port"]["device_id"], 1);
         assert_eq!(located["items"][0]["port"]["vlan"], 10);
+        assert_eq!(located["items"][0]["port"]["mac_count"], 1);
+        assert_eq!(located["items"][0]["primary"], true);
+        assert_eq!(located["primary_total"], 1);
         let evidence = located["items"][0]["evidence"].as_array().unwrap();
         assert!(evidence.contains(&json!("终端网卡绑定")));
         assert!(evidence.contains(&json!("IPAM 地址台账")));
@@ -2373,5 +2376,50 @@ mod tests {
             .query_row("SELECT count(*) FROM nms_devices", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1, "重复迁移不应清空同步缓存");
+    }
+
+    #[test]
+    fn 终端定位按端口扇出选出最佳接入端口() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&temp.path().join("access.db")).unwrap();
+        db.execute_batch(
+            "INSERT INTO nms_devices(id, hostname, display_name, mgmt_ip, synced_at)
+             VALUES(1, '10.0.0.1', '接入交换机', '10.0.0.1', '2026-12-24T00:00:00Z');
+             INSERT INTO nms_interfaces(id, device_id, name, is_physical, oper_status, synced_at)
+             VALUES(100, 1, 'GE1/0/1', 1, 'up', '2026-12-24T00:00:00Z'),
+                   (200, 1, 'Eth-Trunk0', 0, 'up', '2026-12-24T00:00:00Z');
+             INSERT INTO clients(client_id, hostname, first_seen, last_seen)
+             VALUES('CL-1', 'DESKTOP-1', '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z');
+             INSERT INTO device_ip_bindings(client_id, address, mac, source, state, confidence, first_seen, last_seen)
+             VALUES('CL-1', '10.100.32.51', 'aa:bb:cc:dd:ee:01', 'agent', 'active', 100,
+                    '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z');",
+        )
+        .unwrap();
+        // 终端 MAC 同时出现在接入物理口与上联聚合口，且上联口学习大量其他 MAC
+        let mut stmt = db
+            .prepare(
+                "INSERT INTO nms_fdb(id, device_id, port_id, mac, vlan, updated_at, synced_at)
+                 VALUES(?1, 1, ?2, ?3, 10, '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')",
+            )
+            .unwrap();
+        stmt.execute(params![1, 100, "aabbccddee01"]).unwrap();
+        stmt.execute(params![2, 200, "aabbccddee01"]).unwrap();
+        for index in 0..100 {
+            stmt.execute(params![10 + index, 200, format!("00112233{index:04x}")])
+                .unwrap();
+        }
+        drop(stmt);
+        let result = access::query_access(&db, "10.100.32.51", 50).unwrap();
+        assert_eq!(result["total"], 2);
+        assert_eq!(result["primary_total"], 1);
+        let items = result["items"].as_array().unwrap();
+        assert_eq!(items[0]["primary"], true);
+        assert_eq!(items[0]["port"]["name"], "GE1/0/1");
+        assert_eq!(items[0]["port"]["mac_count"], 1);
+        assert_eq!(items[0]["confidence"], 90);
+        assert_eq!(items[1]["primary"], false);
+        assert_eq!(items[1]["port"]["name"], "Eth-Trunk0");
+        assert_eq!(items[1]["port"]["mac_count"], 101);
+        assert_eq!(items[1]["confidence"], 68);
     }
 }

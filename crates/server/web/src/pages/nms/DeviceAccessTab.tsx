@@ -56,7 +56,7 @@ export default function DeviceAccessTab({ api, deviceId, version = 0 }: DeviceAc
       render: (_: unknown, row: NmsAccessHit) => (
         <div>
           <b>{row.port.name || `端口 #${row.port.id}`}</b>
-          <div><Text type="secondary">VLAN {row.port.vlan || '—'} · {formatSpeed(row.port.speed_bps)}</Text></div>
+          <div><Text type="secondary">VLAN {row.port.vlan || '—'} · {formatSpeed(row.port.speed_bps)} · 学习 {row.port.mac_count} 个 MAC</Text></div>
         </div>
       ),
     },

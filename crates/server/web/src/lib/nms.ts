@@ -167,6 +167,7 @@ export interface NmsAccessPort {
   speed_bps: number;
   vlan: number;
   is_physical: boolean;
+  mac_count: number;
   fdb_updated_at: string;
 }
 
@@ -179,6 +180,7 @@ export interface NmsAccessHit {
   ip_addresses: string[];
   confidence: number;
   confidence_label: string;
+  primary: boolean;
   evidence: string[];
   last_seen: string;
   port: NmsAccessPort;
@@ -188,6 +190,7 @@ export interface NmsAccessResponse {
   query: string;
   summary: NmsAccessSummary;
   total: number;
+  primary_total: number;
   items: NmsAccessHit[];
 }
 

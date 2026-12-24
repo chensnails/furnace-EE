@@ -81,8 +81,10 @@ const accessData = {
   query: '',
   summary: overview.access,
   total: 1,
+  primary_total: 1,
   items: [{
     fdb_id: 501,
+    primary: true,
     mac: '9c65ebf17c00',
     mac_formatted: '9c:65:eb:f1:7c:00',
     client_id: 'CL-1',
@@ -105,6 +107,7 @@ const accessData = {
       speed_bps: 1_000_000_000,
       vlan: 10,
       is_physical: true,
+      mac_count: 13,
       fdb_updated_at: '2026-12-24T01:00:00Z',
     },
   }],
