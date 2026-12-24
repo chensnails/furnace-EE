@@ -41,7 +41,7 @@
 
 - 新增 `crates/server/src/nms/operations.rs` 与「告警与对账」标签（`#/nms?tab=reconcile`）：
   - `GET /api/admin/nms/unified-alerts`：只读合并 LibreNMS 活动告警与终端 `device_alerts`，统一来源/状态/级别/确认入口与计数，支持来源、状态、关键词筛选；两类确认各自独立，仅记录本地知悉状态。
-  - `GET /api/admin/nms/operations`：Down 端口按「活动 LLDP 链路中断 / 曾有 FDB 学习 / 空闲预留」三级降噪（线上 1745 个物理 Down 口收敛至 55 个需关注项），并输出未关联资产明细、候选资产与台账差异汇总（人工覆盖、重复关联、序列号不一致）。
+  - `GET /api/admin/nms/operations`：Down 端口按「活动 LLDP 链路中断 / 曾有 FDB 学习 / 空闲预留」三级降噪（线上 1746 个物理 Down 口收敛至 56 个需关注项，折叠 1690 个空闲口），并输出未关联资产明细、候选资产与台账差异汇总（人工覆盖、重复关联、序列号不一致）。
   - `GET /api/admin/nms/high-utilization`：按需读取 LLDP 上联口与 FDB 高扇出端口（最多 60 个候选，复用 60 秒缓存）的实时利用率 TopN，不依赖同步快照中恒为空的利用率字段，也不轮询全部 3420 个端口。
 
 ## 3. 终端上线交换机定位与使用人关联（口径说明）
