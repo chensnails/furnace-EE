@@ -2,6 +2,15 @@
 
 ## 2026-12-24
 
+### P3 · LibreNMS snmptrapd trap 流量排查与治理（现场运维，不涉及 Furnace 版本）
+- **现象**：`librenms_snmptrapd` 长期占用约 1 核（98–99% CPU），主机负载抬升；`furnace-server` 正常健壮，两者无直接因果但争抢采集资源。
+- **根因链（两层放大）**：
+  1. 流量侧：设备 `192.168.60.1`（`cd-dc-rt-outlet-60.1`，H3C MSR2600 / Comware）经 `192.168.254.254:3269` 持续上送 SSH 登录/认证失败/断连审计 trap，约 3 条/秒（约 1.1 万条/小时）；其中 `SNMPv2-SMI::mib-2.192.0.1` 与 `SNMPv2-SMI::enterprises.25506.2.22.1.3.0.1` 两类合计占 99.7%，在 LibreNMS 中均无 handler（`Unhandled trap`），却每条都 fork `php /opt/librenms/snmptrap.php` 写 eventlog 并遍历 7 条告警规则。公网 IP 反复尝试 root 登录是这些事件的来源。
+  2. 处理侧：`snmptrapd -m ALL -M /opt/librenms/mibs:/opt/librenms/mibs/cisco` 向 traphandle 子进程导出 `MIBS=ALL`/`MIBDIRS`，PHP `snmp` 扩展在 MINIT 阶段每次重新解析全量 MIB（含 Cisco UCS 大 MIB，产生 `Duplicate TEXTUAL-CONVENTION 'CucsStorageControllerId'` 警告），单条 trap CPU 从约 0.20 秒放大至约 1.35 秒（实测 `php -r 'echo 1;'` 带该环境变量即耗时 1.26 秒）；处理不过来还导致 UDP 丢包，掩盖了真实流量。
+- **修复（持久化于 LibreNMS compose）**：在 `/etc/s6-overlay/scripts/config-snmptrapd` 的 P3 覆盖脚本中，把 `traphandle default` 调整为经 `/usr/bin/env -u MIBS -u MIBDIRS` 启动 PHP（保留 snmptrapd 自身 OID 文本化），并将上述两类高频无 handler OID（`.1.3.6.1.2.1.192.0.1`、`.1.3.6.1.4.1.25506.2.22.1.3.0.1`）定向交给 `/bin/true`；原始 trap 仍由 `-Lo` 写入容器日志供审计，其他 OID 的 LibreNMS 处理链不受影响。涉事文件：`compose.yml`、`config-snmptrapd-p3.sh`、`snmptrapd-p3.conf`（原 `compose.yml` 已备份为 `compose.yml.bak-p3-20261224`）。
+- **实测**：容器 CPU 98.9% → **0.5–1.4%**，单条 PHP trap 处理 1.35 秒 → 约 0.20 秒（吞吐由 0.7 条/秒恢复到 3 条/秒），eventlog 不再被无效 trap 刷屏；发送非过滤 OID 测试 trap 验证 PHP 分派与规则执行仍正常；`furnace-server` 与 LibreNMS 其余容器健康。
+- **后续建议（设备侧，需网络管理员确认）**：为 `192.168.60.1` 的 SSH 服务配置源地址 ACL（仅允许管理网段），从源头终止公网 root 爆破，并在 Comware `info-center` 侧关闭 SSHS 登录日志送 SNMP trap。
+
 ### 数据库与前端轮询性能加固（2.5.3）
 - **P1 低成本加固**：`device_ip_bindings`、`ipam_addresses` 增加归一化 MAC 表达式索引；`access_summary` 增加 30 秒共享缓存并在 LibreNMS 同步后失效；`/nms/access` 有查询词时按 `idx_nms_fdb_mac` 精确取候选 MAC 的 FDB 行，避免每次全量加载 3 万条；NMS 总览轮询降为 60 秒且仅在总览标签启用，`usePolling` 支持随机抖动防多标签集中撞锁。
 - **P2 结构性改造**：新增 `crates/server/src/db_pool.rs`，将全局单 `Mutex<Connection>` 改为 WAL 模式下 4 连接 RAII 池（标准库 Condvar 实现，内存库自动退化为单连接），慢查询不再阻塞全站接口与遥测写入；每日维护同步清理 `agnet_connectivity` 超保留期明细，避免高频明细表无上限增长。

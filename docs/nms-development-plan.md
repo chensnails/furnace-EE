@@ -136,6 +136,7 @@ LibreNMS 旧版本不提供 `/api/v0/resources/fdb` 时降级为空表，其余�
 - FDB 快照随周期同步全量替换（在单一事务内），约 3 万条记录写入开销可控；LibreNMS 旧版本无 `/api/v0/resources/fdb` 时降级为空表，不影响其余同步。
 - 接入定位结果为只读推断证据链，不写回终端绑定或 IPAM 台账；端口 Down、多端口命中会自动降低置信度。
 - 性能约束：数据库采用 WAL 模式 4 连接 RAII 池（`crates/server/src/db_pool.rs`），避免全局单锁；`device_ip_bindings`、`ipam_addresses` 建归一化 MAC 表达式索引；`access_summary` 30 秒共享缓存并在同步后失效；`/nms/access` 有查询词时按 `idx_nms_fdb_mac` 精确取候选 MAC 的 FDB 行；管理端总览 60 秒轮询且带随机抖动。**禁止**写回「按 FDB MAC 相关子查询 + `lower(replace(replace(...)))`」这类不可走索引的统计口径（v2.5.2 曾因此产生 8.8 秒全站阻塞）。
+- LibreNMS trap 侧运维（P3）：`snmptrapd -m ALL` 会向 traphandle 子进程导出 `MIBS=ALL`/`MIBDIRS`，导致 PHP `snmp` 扩展每条 trap 重新解析全量 MIB（约 1.2 秒 CPU 浪费）；现场已通过 `config-snmptrapd-p3.sh` 在 `traphandle default` 中加 `/usr/bin/env -u MIBS -u MIBDIRS` 消除该放大，并把设备 `192.168.60.1` 的两类高频无 handler SSH 审计 trap 定向丢弃（原始报文仍由 `-Lo` 记录）。后续如新增高频 trap，应先在 LibreNMS 侧按 OID 过滤或由设备侧抑制，避免事件日志与告警规则被刷屏。
 
 ## 8. 测试与验证策略
 
