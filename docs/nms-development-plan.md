@@ -141,7 +141,7 @@ LibreNMS 旧版本不提供 `/api/v0/resources/fdb` 时降级为空表，其余�
 
 ## 7. 安全与运维约束
 
-- LibreNMS API 令牌仅以 AES-256-GCM 密文存储，主密钥为数据卷内 `nms.key`（32 字节 0600）；接口只返回 `token_configured` / `token_masked`；**备份数据库时必须一并备份 `nms.key`**。令牌在对话或日志中泄露后应在 LibreNMS 侧轮换并重新录入。
+- LibreNMS API 令牌仅以 AES-256-GCM 密文存储，主密钥为数据卷内 `nms.key`（32 字节 0600）；接口只返回 `token_configured` / `token_masked`；**备份数据库时必须一并备份 `nms.key`**。令牌在对话或日志中泄露后应在 LibreNMS 侧轮换并重新录入（P0 已于 2026-12-24 轮换并撤销全部历史令牌）。VRP 设备的 `devices.serial` 可能为空但 `entPhysical` 已采集机箱序列号，可按实体序列号回填以启用自动资产关联；接入定位的 MAC/使用人还可从 `it_assets.raw_json` 结合 LibreNMS `ipv4_mac` 交叉验证后补录 IPAM，但不宜全量导入 ARP MAC 以免 `coverage_percent` 语义失真。
 - LibreNMS 侧始终只读：不修改设备、告警、通知或轮询配置；不保存 v0 响应中的 SNMP `community`。
 - FDB 快照随周期同步全量替换（在单一事务内），约 3 万条记录写入开销可控；LibreNMS 旧版本无 `/api/v0/resources/fdb` 时降级为空表，不影响其余同步。
 - 接入定位结果为只读推断证据链，不写回终端绑定或 IPAM 台账；端口 Down、多端口命中会自动降低置信度。

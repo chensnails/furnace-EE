@@ -2,6 +2,12 @@
 
 ## 2026-12-24
 
+### P0 · 数据与安全治理（现场运维，不涉及 Furnace 版本）
+- **LibreNMS API 令牌轮换**：撤销历史遗留的 3 条 `personal_access_tokens`（曾在对话中出现），在 LibreNMS 侧新建随机 40 字符令牌 `furnace-p0-20261224` 并经 Furnace `PUT /api/admin/nms/settings` 重新录入（AES-256-GCM 密文存于 `nms_integration_secrets`，接口不回传明文）；触发同步确认 `last_sync_status=ok`、64 台设备正常，`admin_audit_log` 的 `nms.settings.update` 仅记录 `token_updated=true`，无明文泄漏。
+- **未关联资产补齐**：11 台未关联设备均因 VRP 系列在 LibreNMS `devices.serial` 为空，而 `entPhysical` 表已采集机箱/主控板序列号；据此回填 10 台设备的 `devices.serial`（并同步到 `nms_devices`），触发同步后由 `auto_link_assets` 按序列号精确匹配，`linked_assets` **53 → 63**，且资产位置与设备 `location` 一致、无重复占用。仅剩 `10.130.20.6`（WiseWay UPS WEB 监控适配器，非网络设备、台账无对应资产）按人工例外置 `asset_override=1`，`operations` 中标注 `suspect_non_network=true`。
+- **接入定位覆盖率提升**：从 `it_assets.raw_json` 的自定义字段与 `deviceCode` 提取带使用人的 MAC，经 LibreNMS `ipv4_mac`（ARP 表）与 IPAM 地址交叉验证后，补录 12 条 `ipam_addresses.mac + owner + notes`（注明资产编码来源）；另将 23 条活跃终端 IPv4 绑定的 MAC 补入 IPAM 以保持台账一致。`known_macs` **33 → 45**、`owner_matched_macs` **19 → 31**、覆盖率 **53.2% → 72.6%**；实测 `袁慎希`（`14:b5:cd:6e:83:bf`）可定位到 `10.10-poe` `GigabitEthernet0/0/22`。未全量导入 `ipv4_mac` 中其余 1825 个 ARP MAC，避免网络设备 MAC 撑破 `coverage_percent`（终端绑定 MAC 数 62 为分母）的语义。
+- **备份**：变更前后分别备份 `furnace-server.db.bak-p0-20261224` 与 `furnace-server.db.bak-p0-ipam-20261224`；后续仍需人工补录 14 个 FDB 已知但资产台账无使用人的 agent 终端 MAC。
+
 ### 统一告警与资产对账（2.6.0）
 - **统一告警视图**：新增 `GET /api/admin/nms/unified-alerts`，只读合并 LibreNMS 活动告警快照（`nms_alerts`）与终端侧活动告警（`device_alerts` + `alert_acknowledgements`），统一输出 `source`(network/client)、`target`、`rule`、`severity`、`status`(pending/acknowledged)、`timestamp`、`ack_endpoint` 与分组计数；支持按来源、状态、关键词筛选。两类确认入口各自独立（`/nms/alerts/{id}/ack` 与 `/api/admin/alerts/{client_id}/{kind}/ack`），仅记录本地知悉状态，不修改 LibreNMS 或终端告警历史。
 - **运维清单与降噪**：新增 `GET /api/admin/nms/operations`，Down 物理端口按「活动 LLDP 链路中断 / 曾有 FDB 学习 / 空闲预留」分层，默认仅输出需关注项（线上 1746 个物理 Down 口收敛至 56 个需关注项，折叠 1690 个空闲口，−97%），支持 `include_idle=1` 展开全部；同时输出未关联资产明细（标注序列号缺失、疑似非网络设备与按资产名/IP 的候选资产）及台账差异汇总（人工覆盖、重复关联、序列号不一致）。
