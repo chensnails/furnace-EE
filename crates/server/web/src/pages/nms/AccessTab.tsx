@@ -44,6 +44,12 @@ export default function AccessTab({ api, baseUrl = '', initialQuery = '', onOpen
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  // 深链 q 参数变化时同步搜索词（同页内从 IP 管理/搜索再次跳转）；手动输入不会触发。
+  useEffect(() => {
+    setInput(initialQuery);
+    setQuery(initialQuery);
+  }, [initialQuery]);
+
   const load = useCallback(async (signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());

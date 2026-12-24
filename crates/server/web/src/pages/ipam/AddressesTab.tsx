@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Input, Modal, Select, Space, Tag, Typography } from 'antd';
-import { DownloadOutlined, PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
+import { Alert, Button, Card, Checkbox, Input, Modal, Select, Space, Tag, Tooltip, Typography } from 'antd';
+import { DownloadOutlined, EnvironmentOutlined, PlusOutlined, SearchOutlined, UploadOutlined } from '@ant-design/icons';
 import DataTable from '../../components/DataTable';
 import { credentialsRead, errorText, isAbortError } from '../../lib/api';
 import { Toast } from '../../lib/toast';
@@ -21,6 +21,8 @@ interface AddressesTabProps {
   conflicts: IpamConflict[];
   findDevice: (address: string, mac?: string) => DeviceLite | undefined;
   onOpenDevice?: (clientId: string) => void;
+  /** 跳转到 NMS 接入定位页并预填该 IP */
+  onOpenAccess?: (address: string) => void;
   /** 来自 URL 深链的搜索词（GlobalSearch 或设备详情跳转） */
   search?: string;
   onChanged: () => void;
@@ -35,6 +37,7 @@ export default function AddressesTab({
   conflicts,
   findDevice,
   onOpenDevice,
+  onOpenAccess,
   search: externalSearch,
   onChanged,
 }: AddressesTabProps) {
@@ -286,10 +289,21 @@ export default function AddressesTab({
   const columns = [
     {
       title: 'IP 地址',
-      width: 170,
+      width: 180,
       render: (_: unknown, row: IpamAddress) => (
-        <Space size={4} wrap>
+        <Space size={2} wrap>
           <Text copyable={{ text: row.address }}>{row.address}</Text>
+          {onOpenAccess && (
+            <Tooltip title="查看接入端口">
+              <Button
+                type="link"
+                size="small"
+                aria-label={`查看 ${row.address} 的接入端口`}
+                icon={<EnvironmentOutlined />}
+                onClick={() => onOpenAccess(row.address)}
+              />
+            </Tooltip>
+          )}
           {conflictSet.has(row.address) && <Tag color="red">冲突</Tag>}
         </Space>
       ),

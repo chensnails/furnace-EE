@@ -2,6 +2,18 @@
 
 ## 2026-12-24
 
+### 2.6.1 发布说明
+- 2.6.0 基础上合入两项补丁：agnet 缓存目录自动清理（防止历史安装包造成版本误判）与 IP 地址直达接入端口；版本号升至 2.6.1。
+
+### IP 地址直达接入端口
+- IP 管理 →「IP 地址」清单每行 IP 旁新增定位按钮，点击跳转到 `#/nms?tab=access&q=<IP>`，直接按该 IP 查询接入交换机端口、VLAN、使用人与证据链；`AccessTab` 同步深链 `q` 参数变化。涉及 `AddressesTab.tsx`、`IpamPage.tsx`、`App.tsx`、`AccessTab.tsx`，新增前端单测并更新 `docs/program-guide.md`；`pnpm verify`（lint / typecheck / test / 构建预算）全绿，JS 494.38 KB / 500 KB。
+
+### agnet 缓存目录自动清理与版本一致性
+- **现象与根因**：线上 `GET /api/probe/asset/metadata` 与 `/data/agnet-cache/manifest.json` 均为 `2.6.0`、21 台在线 agnet 全为 `2.6.0`，但 `/data/agnet-cache` 长期累积 `1.0.23`–`2.6.0` 共 23 个历史安装包（约 150 MB，含 `furnace-agnet_2.0.6_...exe`），目录浏览时容易误判“服务器缓存仍是 2.0.6”；`2.0.6` 另见于 12 月 17 日历史快照及 15 台离线终端的旧版本。`2.0.6` 并未被当前服务分发。
+- **修复**：`crates/server/src/update.rs` 新增 `prune_agnet_cache()` 与 `parse_manifest_version()`，缓存刷新时先按 `manifest.json` 记录的版本清理 `/data/agnet-cache` 中非当前版本的 `furnace-agnet_*.exe` 与残留 `.tmp`（即使当前安装包缺失或 GitHub 不可达，也会清掉孤儿文件），下载新版本写入清单后再清理一次；严格保留 `manifest.json`、当前版本安装包及其他业务文件；新增 `should_prune_cache_file()` 与 `parse_manifest_version()` 单测。`docs/probe.md` 明确「manifest / metadata 接口为唯一版本依据」。
+- **线上一次性清理**：重启 `furnace-server` 后任意触发一次缓存检查即自动清理；也可手工执行 `find /data/agnet-cache -maxdepth 1 -type f -name 'furnace-agnet_*_x86_64-pc-windows-msvc.exe' ! -name "furnace-agnet_$(python3 -c 'import json;print(json.load(open("/data/agnet-cache/manifest.json"))["version"])')_x86_64-pc-windows-msvc.exe" -delete` 立即释放约 150 MB。**注意**：保留文件名必须以 `manifest.json` 的 `version` 为准，不能按目录里任意 exe 保留；若误删当前版本 exe 而留下旧版，`cached_agnet()` 会因 SHA-256 不匹配返回空，导致 `/api/probe/asset/metadata` 404，需按 `manifest.json` 的 `sha256` 补回对应版本 exe 并删除孤儿文件。离线终端的旧版本需按管理端生成的安装命令逐台升级。
+- **验证**：全工作区 `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test --workspace --locked` 全绿。
+
 ### 路线调整 · 取消拓扑可视化（不涉及 Furnace 版本）
 - 按现场决策**不做拓扑可视化**，原 v2.6.1 分层 SVG 拓扑方案取消；Furnace 继续以「链路」标签与 `GET /api/admin/nms/links` 提供 LLDP 链路查询，拓扑视图直接使用 LibreNMS 自带页面。后续候选项调整为「告警通知与协同」「配置备份（Oxidized/Rancid 评估）」「运维增强」，详见 `docs/nms-development-plan.md` 第 4 节。
 

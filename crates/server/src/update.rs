@@ -10,6 +10,28 @@ use furnace_protocol::version_newer;
 use serde::Serialize;
 use std::time::Duration;
 
+fn is_semver(version: &str) -> bool {
+    version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// 宽松读取清单中的版本号，不校验安装包是否存在或哈希是否匹配。
+/// 用于在缓存缺失/损坏时仍能清理目录中的历史版本孤儿文件。
+fn parse_manifest_version(data: &[u8]) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_slice(data).ok()?;
+    let version = manifest.get("version")?.as_str()?;
+    is_semver(version).then(|| version.to_owned())
+}
+
+async fn cached_manifest_version() -> Option<String> {
+    let data = tokio::fs::read("/data/agnet-cache/manifest.json")
+        .await
+        .ok()?;
+    parse_manifest_version(&data)
+}
+
 /// The server's previously verified Windows agnet release, persisted in its data volume.
 pub async fn cached_agnet() -> Option<(String, String)> {
     let data = tokio::fs::read("/data/agnet-cache/manifest.json")
@@ -18,13 +40,7 @@ pub async fn cached_agnet() -> Option<(String, String)> {
     let manifest: serde_json::Value = serde_json::from_slice(&data).ok()?;
     let version = manifest.get("version")?.as_str()?;
     let hash = manifest.get("sha256")?.as_str()?;
-    if version.split('.').count() != 3
-        || !version
-            .split('.')
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        || hash.len() != 64
-        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if !is_semver(version) || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let path = format!("/data/agnet-cache/furnace-agnet_{version}_x86_64-pc-windows-msvc.exe");
@@ -42,8 +58,51 @@ pub async fn cached_agnet() -> Option<(String, String)> {
     Some((version.to_owned(), actual))
 }
 
+/// 仅清理本系统生成的旧版 agnet 缓存与临时文件，保留当前版本与清单。
+fn should_prune_cache_file(name: &str, keep_version: &str) -> bool {
+    if name == "manifest.json" {
+        return false;
+    }
+    if name == "manifest.tmp" {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix("furnace-agnet_") else {
+        return false;
+    };
+    if name.ends_with(".exe.tmp") {
+        return true;
+    }
+    let Some(version) = rest.strip_suffix("_x86_64-pc-windows-msvc.exe") else {
+        return false;
+    };
+    !version.is_empty() && version != keep_version
+}
+
+/// 清理 `/data/agnet-cache` 中非当前版本的安装包与残留临时文件。
+/// 失败只记录告警，不影响缓存刷新主流程。
+pub async fn prune_agnet_cache(keep_version: &str) {
+    let Ok(mut entries) = tokio::fs::read_dir("/data/agnet-cache").await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if should_prune_cache_file(&name, keep_version)
+            && let Err(error) = tokio::fs::remove_file(entry.path()).await
+        {
+            eprintln!("清理旧版 agnet 缓存失败（{name}）：{error}");
+        }
+    }
+}
+
 /// Download only the exact published asset and retain it only after SHA-256 verification.
 pub async fn refresh_agnet_cache(proxy: Option<&str>) -> Result<(), ApiError> {
+    // 先按清单记录的版本清理历史安装包：即使当前 exe 缺失或哈希不匹配、
+    // 或 GitHub 不可达，也不会留下与清单不一致的旧版本孤儿文件。
+    if let Some(manifest_version) = cached_manifest_version().await {
+        prune_agnet_cache(&manifest_version).await;
+    }
     let (version, expected) = agnet_release_metadata().await?;
     if let Some((cached_version, cached_hash)) = cached_agnet().await {
         // A manually staged local release can be newer than GitHub's latest
@@ -135,6 +194,7 @@ pub async fn refresh_agnet_cache(proxy: Option<&str>) -> Result<(), ApiError> {
     )
     .await
     .map_err(ApiError::internal)?;
+    prune_agnet_cache(&version).await;
     Ok(())
 }
 
@@ -317,6 +377,48 @@ mod tests {
         use furnace_protocol::version_parts;
         assert_eq!(version_parts("v0.1.8+build"), vec![0, 1, 8]);
         assert_eq!(version_parts("0.1.8-rc1"), vec![0, 1, 8]);
+    }
+
+    #[test]
+    fn 清单版本解析不依赖安装包() {
+        assert_eq!(
+            parse_manifest_version(
+                br#"{"sha256":"e431ca558e20540b3d58d0b71922f75a35d166b001304419f93f07c601b185b1","version":"2.6.0"}"#
+            ),
+            Some("2.6.0".to_owned())
+        );
+        assert_eq!(
+            parse_manifest_version(br#"{"version":"2.0.6"}"#),
+            Some("2.0.6".to_owned())
+        );
+        assert_eq!(parse_manifest_version(br#"{"sha256":"abc"}"#), None);
+        assert_eq!(parse_manifest_version(br#"{"version":"v2.6.0"}"#), None);
+        assert_eq!(parse_manifest_version(b"not json"), None);
+    }
+
+    #[test]
+    fn 仅清理旧版agnet缓存与临时文件() {
+        let keep = "2.6.0";
+        assert!(should_prune_cache_file(
+            "furnace-agnet_2.0.6_x86_64-pc-windows-msvc.exe",
+            keep
+        ));
+        assert!(should_prune_cache_file(
+            "furnace-agnet_1.0.23_x86_64-pc-windows-msvc.exe",
+            keep
+        ));
+        assert!(!should_prune_cache_file(
+            "furnace-agnet_2.6.0_x86_64-pc-windows-msvc.exe",
+            keep
+        ));
+        assert!(!should_prune_cache_file("manifest.json", keep));
+        assert!(should_prune_cache_file("manifest.tmp", keep));
+        assert!(should_prune_cache_file(
+            "furnace-agnet_2.6.0_x86_64-pc-windows-msvc.exe.tmp",
+            keep
+        ));
+        assert!(!should_prune_cache_file("nms.key", keep));
+        assert!(!should_prune_cache_file("other-file.bin", keep));
     }
 
     #[test]

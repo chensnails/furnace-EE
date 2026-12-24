@@ -50,4 +50,37 @@ describe('AddressesTab（IP 台账联动）', () => {
     fireEvent.click(screen.getByText('财务电脑'));
     expect(onOpenDevice).toHaveBeenCalledWith('c1');
   });
+
+  it('点击 IP 旁的定位按钮可跳转到该地址的接入位置', async () => {
+    const now = new Date().toISOString();
+    const api = vi.fn((path) => {
+      if (String(path).startsWith('/api/admin/ipam/addresses?')) {
+        return Promise.resolve({
+          total: 1,
+          items: [{
+            id: 2, address: '10.100.137.46', network_id: 1, network: '10.100.136.0/22', status: 'allocated',
+            hostname: '', owner: '', mac: '6c:0b:5e:45:10:e5', probe_method: '', updated_at: now,
+          }],
+        });
+      }
+      return Promise.resolve({});
+    });
+    const onOpenAccess = vi.fn();
+    render(
+      <AddressesTab
+        api={api}
+        networks={[]}
+        networkId="all"
+        onNetworkChange={() => {}}
+        version={0}
+        conflicts={[]}
+        findDevice={() => undefined}
+        onOpenAccess={onOpenAccess}
+        onChanged={() => {}}
+      />,
+    );
+    expect(await screen.findByText('10.100.137.46')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('查看 10.100.137.46 的接入端口'));
+    expect(onOpenAccess).toHaveBeenCalledWith('10.100.137.46');
+  });
 });

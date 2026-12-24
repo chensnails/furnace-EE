@@ -139,6 +139,7 @@ export default function App() {
   const current = devices.find((device) => device.client_id === selectedId);
 
   function openDevice(id) { navigate('devices', { deviceId: id, params: active === 'devices' ? route.params : undefined }); }
+  function openAccess(address) { navigate('nms', { params: { tab: 'access', q: address } }); }
   function closeDevice() {
     const { tab: _tab, ...listParams } = route.params;
     navigate('devices', { params: listParams }, true);
@@ -366,7 +367,7 @@ export default function App() {
                 {active === 'agents' && <AgentsPage api={api} />}
                 {active === 'identity' && <IdentityPage api={api} devices={devices} refresh={refresh} />}
                 {active === 'assets' && <AssetsPage api={api} devices={devices} onOpenDevice={openDevice} params={route.params} />}
-                {active === 'ipam' && <IpamPage api={api} devices={devices} onOpenDevice={openDevice} params={route.params} />}
+                {active === 'ipam' && <IpamPage api={api} devices={devices} onOpenDevice={openDevice} onOpenAccess={openAccess} params={route.params} />}
                 {active === 'api' && <ApiPage api={api} />}
                 {active === 'nms' && <NmsPage api={api} params={route.params} deviceId={route.deviceId} tab={route.tab} onNavigate={navigate} />}
               </Suspense>

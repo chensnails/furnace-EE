@@ -29,7 +29,7 @@ function normalizeMac(value?: string): string {
   return String(value || '').trim().toLowerCase().replace(/-/g, ':');
 }
 
-export default function IpamPage({ api, devices, onOpenDevice, params = {} }: any) {
+export default function IpamPage({ api, devices, onOpenDevice, onOpenAccess, params = {} }: any) {
   const tabParam = TAB_KEYS.includes(params?.tab) ? (params.tab as TabKey) : null;
   const searchParam = String(params?.search || params?.address || '').trim();
   const [tab, setTab] = useState<TabKey>(() => tabParam || 'overview');
@@ -289,6 +289,7 @@ export default function IpamPage({ api, devices, onOpenDevice, params = {} }: an
                 conflicts={conflicts}
                 findDevice={findDevice}
                 onOpenDevice={onOpenDevice}
+                onOpenAccess={onOpenAccess}
                 search={searchParam}
                 onChanged={refreshAll}
               />
