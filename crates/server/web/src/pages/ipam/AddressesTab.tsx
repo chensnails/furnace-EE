@@ -6,6 +6,7 @@ import { credentialsRead, errorText, isAbortError } from '../../lib/api';
 import { Toast } from '../../lib/toast';
 import { PAGE_SIZE_OPTIONS } from '../../lib/constants';
 import { humanTime } from '../../lib/format';
+import { linkStateMeta } from '../../lib/linkage';
 import type { DeviceLite, IpamAddress, IpamConflict, IpamNetwork } from './types';
 import { BINDING_SOURCE_LABEL, importReasonLabel, methodLabel, STATUS_OPTIONS, statusMeta } from './types';
 
@@ -333,6 +334,9 @@ export default function AddressesTab({
                   {link.device_name || link.client_id}
                 </Button>
                 <Tag color={link.online ? 'green' : 'default'}>{link.online ? '在线' : '离线'}</Tag>
+                {link.state && link.state !== 'active' && (
+                  <Tag color={linkStateMeta(link.state).color}>{linkStateMeta(link.state).label}</Tag>
+                )}
                 {link.virtual && <Tag color="purple">虚拟网卡</Tag>}
               </span>
               {meta && <Text type="secondary" className="ipam-link-meta" title={meta}>{meta}</Text>}

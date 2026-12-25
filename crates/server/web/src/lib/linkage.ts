@@ -31,6 +31,15 @@ export const LINK_ANOMALY_STATUS_META: Record<string, { label: string; color: st
   ignored: { label: '已忽略', color: 'default' },
 };
 
+/** 资产是否已被其他设备人工确认占用；与后端 /linkage/device-asset 的 409 冲突判定同口径。 */
+export function assetOccupiedBy(linkage: any, clientId: string): string {
+  if (!linkage || !linkage.client_id || linkage.client_id === clientId) return '';
+  if (linkage.state === 'confirmed' && linkage.source === 'manual') {
+    return linkage.device_name || linkage.client_id;
+  }
+  return '';
+}
+
 /** 异常主体（设备 / 资产 / 地址）的深链地址。 */
 export function anomalySubjectHref(anomaly: any): string {
   const id = encodeURIComponent(String(anomaly?.subject_id || ''));

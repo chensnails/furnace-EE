@@ -4,7 +4,7 @@
 
 服务端管理界面按四大子系统组织：桌面运维系统、资产系统、IP 管理系统与网络管理系统，均内置在同一 Rust 服务与 SQLite 数据库中，共享管理端登录鉴权与只读 API 令牌。桌面运维、资产与 IP 三个子系统通过服务端联动层打通：设备-资产关联、设备-IP 绑定与联动异常统一对账，设备详情、资产查询与 IP 台账互相展示关联视图，顶栏支持跨系统全局搜索；联动异常提供全局处置页，虚拟/隧道网卡地址不参与 IP 冲突判定。网络管理系统对接已有 LibreNMS 采集与告警引擎，同步设备、端口、LLDP 链路、FDB 地址表与告警只读快照，并提供资产/IPAM 关联、终端接入端口定位与统一中文门户。
 
-项目文档：[API 说明](docs/api-reference.md) · [程序说明](docs/program-guide.md) · [agnet 文档](docs/probe.md) · [Docker 部署说明](docs/docker-deploy.md)
+项目文档：[API 说明](docs/api-reference.md) · [程序说明](docs/program-guide.md) · [子系统关系与联动产品文档](docs/subsystem-relations.md) · [agnet 文档](docs/probe.md) · [Docker 部署说明](docs/docker-deploy.md)
 
 ## Windows 离线便携客户端
 

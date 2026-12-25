@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2026-12-25
+
+### 数据关联逻辑与交互逻辑对齐（v2.6.1 补丁，不涉及版本号变更）
+- **状态流转**：联动异常限定 `open↔ignored`、`open→resolved`，已恢复终态禁止忽略/重新打开（409）；异常列表返回真实 `total` 与 `truncated`。`crates/server/src/linkage.rs`。
+- **地址绑定**：人工重绑未传 MAC 时沿用既有 `mac`/`virtual`，前置占用校验与冲突检测同口径，虚拟网卡不误判冲突；绑定+冲突检测+审计纳入同一事务。
+- **资产关联**：解除人工主机关联同步清空 `clients` override 与 `client_assets` 旧值回显，响应返回 `auto_reattach`；`host_candidates` 注入 `linkage` 摘要供前端提前拦截占用冲突。
+- **前端同步**：`LinkagePage` 移除已恢复异常的无效操作并展示真实总数/截断提示；`LinkageView` 补齐自动建议的「解除建议」、候选资产占用禁用、当前 IP 的「查看接入端口」「解除绑定」「绑定地址」；`AddressesTab` 展示非活跃绑定状态；`lib/linkage.ts` 新增 `assetOccupiedBy`。
+- **验证与文档**：新增 4 个后端单测与 4 个前端用例，全工作区 `cargo fmt/clippy/test` 与 `pnpm verify` 全绿（JS 495.21 KB / 500 KB）；问题点、交互流程对齐表与回归要点见 `docs/subsystem-relations.md` 第 12 节。
+
 ## 2026-12-24
 
 ### 2.6.1 发布说明

@@ -1770,6 +1770,19 @@ fn host_candidates(
     }
     candidates.sort_by_key(|item| std::cmp::Reverse(item["score"].as_i64().unwrap_or_default()));
     candidates.truncate(10);
+    // 附带候选资产当前关联摘要，前端可提前拦截「已被其他设备人工确认」的 409 冲突。
+    let ids: Vec<String> = candidates
+        .iter()
+        .filter_map(|item| item["epandian_id"].as_str().map(str::to_string))
+        .collect();
+    let links = asset_links_for(db, &ids)?;
+    for item in &mut candidates {
+        if let Some(id) = item["epandian_id"].as_str()
+            && let Some(link) = links.get(id)
+        {
+            item["linkage"] = link.clone();
+        }
+    }
     Ok(candidates)
 }
 
@@ -2560,18 +2573,24 @@ fn release_link_sync(db: &Connection, request: &ReleaseLinkRequest) -> Result<Va
     }
     let now = now_rfc3339();
     let tx = db.unchecked_transaction()?;
-    let rows: Vec<(i64, String, String, String)> = tx
+    let rows: Vec<(i64, String, String, String, String)> = tx
         .prepare(
-            "SELECT id, scope, part_kind, serial_norm FROM device_asset_links
+            "SELECT id, scope, part_kind, serial_norm, source FROM device_asset_links
              WHERE client_id=?1 AND epandian_id=?2 AND state <> 'released'",
         )?
         .query_map(params![client_id, epandian_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let targets: Vec<(i64, String, String, String)> = rows
+    let targets: Vec<(i64, String, String, String, String)> = rows
         .into_iter()
-        .filter(|(_, scope, part_kind, serial_norm)| {
+        .filter(|(_, scope, part_kind, serial_norm, _)| {
             request.scope.as_deref().is_none_or(|value| value == scope)
                 && request
                     .part_kind
@@ -2586,7 +2605,10 @@ fn release_link_sync(db: &Connection, request: &ReleaseLinkRequest) -> Result<Va
     if targets.is_empty() {
         return Err(ApiError::not_found("关联"));
     }
-    for (id, scope, part_kind, _) in &targets {
+    let auto_reattach = targets
+        .iter()
+        .any(|(_, scope, _, _, source)| scope == "host" && source == "auto");
+    for (id, scope, part_kind, _, _) in &targets {
         tx.execute(
             "UPDATE device_asset_links SET state='released', updated_at=?1 WHERE id=?2",
             params![now, id],
@@ -2597,18 +2619,25 @@ fn release_link_sync(db: &Connection, request: &ReleaseLinkRequest) -> Result<Va
             params![client_id, part_kind, epandian_id],
         )?;
         if scope == "host" {
-            let asset_code: Option<String> = tx
+            let code: String = tx
                 .query_row(
-                    "SELECT asset_code FROM it_assets WHERE epandian_id=?1",
+                    "SELECT COALESCE(asset_code, '') FROM it_assets WHERE epandian_id=?1",
                     params![epandian_id],
                     |row| row.get(0),
                 )
                 .optional()?
-                .flatten();
-            if let Some(code) = asset_code {
+                .flatten()
+                .unwrap_or_default();
+            tx.execute(
+                "UPDATE clients SET asset_code_override='', user_name_override=''
+                 WHERE client_id=?1 AND (asset_code_override=?2 OR ?2='')",
+                params![client_id, code],
+            )?;
+            // client_assets 仍是设备详情与全局搜索的兜底来源，同步清理以免解除后旧编码/使用人回显。
+            if !code.is_empty() {
                 tx.execute(
-                    "UPDATE clients SET asset_code_override='', user_name_override=''
-                     WHERE client_id=?1 AND asset_code_override=?2",
+                    "UPDATE client_assets SET asset_code='', user_name=''
+                     WHERE client_id=?1 AND asset_code=?2",
                     params![client_id, code],
                 )?;
             }
@@ -2621,7 +2650,11 @@ fn release_link_sync(db: &Connection, request: &ReleaseLinkRequest) -> Result<Va
         client_id,
         &format!("asset={epandian_id}"),
     )?;
-    Ok(json!({"ok": true, "released": targets.len()}))
+    Ok(json!({
+        "ok": true,
+        "released": targets.len(),
+        "auto_reattach": auto_reattach,
+    }))
 }
 
 fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Value, ApiError> {
@@ -2640,14 +2673,40 @@ fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Va
     if !client_exists {
         return Err(ApiError::not_found("设备"));
     }
-    if let Some(other) = db
-        .query_row(
-            "SELECT client_id FROM device_ip_bindings
-             WHERE address=?1 AND client_id<>?2 AND state='active' AND virtual=0 LIMIT 1",
-            params![address, client_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
+    let mac = request
+        .mac
+        .as_deref()
+        .map(|value| value.trim().to_lowercase())
+        .unwrap_or_default();
+    let now = now_rfc3339();
+    let tx = db.unchecked_transaction()?;
+    // 未传 MAC 的人工重绑必须沿用既有网卡属性，否则会把虚拟网卡降级成物理网卡，
+    // 在下一次对账中产生假 ip_conflict / shared_mac。
+    let (effective_mac, virtual_nic) = if mac.is_empty() {
+        let existing: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT mac, virtual FROM device_ip_bindings WHERE client_id=?1 AND address=?2",
+                params![client_id, address],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match existing {
+            Some((old_mac, old_virtual)) => (old_mac, old_virtual),
+            None => (String::new(), i64::from(is_virtual_interface("", ""))),
+        }
+    } else {
+        (mac.clone(), i64::from(is_virtual_interface("", &mac)))
+    };
+    // 虚拟/隧道网卡不参与 IP 冲突判定，前置占用校验须与 check_address_conflict 同口径。
+    if virtual_nic == 0
+        && let Some(other) = tx
+            .query_row(
+                "SELECT client_id FROM device_ip_bindings
+                 WHERE address=?1 AND client_id<>?2 AND state='active' AND virtual=0 LIMIT 1",
+                params![address, client_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
     {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -2656,7 +2715,7 @@ fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Va
     }
     let network_id = match request.network_id {
         Some(id) => {
-            let exists: bool = db.query_row(
+            let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM ipam_networks WHERE id=?1)",
                 params![id],
                 |row| row.get(0),
@@ -2666,22 +2725,16 @@ fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Va
             }
             Some(id)
         }
-        None => network_for_address(db, &address)?,
+        None => network_for_address(&tx, &address)?,
     };
-    let mac = request
-        .mac
-        .as_deref()
-        .map(|value| value.trim().to_lowercase())
-        .unwrap_or_default();
-    let (now, virtual_nic) = (now_rfc3339(), is_virtual_interface("", &mac));
-    db.execute(
+    tx.execute(
         "INSERT INTO device_ip_bindings
             (client_id, address, network_id, mac, adapter, virtual, source, confidence, state,
              first_seen, last_seen)
          VALUES (?1, ?2, ?3, ?4, '', ?5, 'manual', 100, 'active', ?6, ?6)
          ON CONFLICT(client_id, address) DO UPDATE SET
             network_id = excluded.network_id,
-            mac = CASE WHEN excluded.mac <> '' THEN excluded.mac ELSE device_ip_bindings.mac END,
+            mac = excluded.mac,
             virtual = excluded.virtual,
             source = 'manual',
             confidence = 100,
@@ -2694,12 +2747,13 @@ fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Va
             client_id,
             address,
             network_id,
-            mac,
-            i64::from(virtual_nic),
+            effective_mac,
+            virtual_nic,
             now
         ],
     )?;
-    check_address_conflict(db, client_id, &address)?;
+    check_address_conflict(&tx, client_id, &address)?;
+    tx.commit()?;
     audit(
         db,
         "linkage.device_address.bind",
@@ -2710,7 +2764,8 @@ fn bind_address_sync(db: &Connection, request: &BindAddressRequest) -> Result<Va
         "client_id": client_id,
         "address": address,
         "network_id": network_id,
-        "mac": mac,
+        "mac": effective_mac,
+        "virtual": virtual_nic != 0,
         "state": "active",
         "source": "manual",
     }))
@@ -3198,8 +3253,17 @@ fn anomaly_list_value(db: &Connection, status: &str, limit: i64) -> Result<Value
             "resolved_at": resolved_at,
         }));
     }
-    let total = items.len();
-    Ok(json!({"items": items, "total": total}))
+    let total: i64 = db.query_row(
+        "SELECT count(*) FROM linkage_anomalies WHERE (?1='all' OR status=?1)",
+        params![status],
+        |row| row.get(0),
+    )?;
+    Ok(json!({
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "truncated": total > items.len() as i64,
+    }))
 }
 
 pub async fn anomalies(
@@ -3219,29 +3283,55 @@ pub async fn anomalies(
     Ok(Json(value))
 }
 
-fn set_anomaly_status_sync(db: &Connection, id: i64, ignored: bool) -> Result<Value, ApiError> {
-    let now = now_rfc3339();
-    let updated = if ignored {
-        db.execute(
-            "UPDATE linkage_anomalies SET status='ignored', resolved_at=?1 WHERE id=?2",
-            params![now, id],
-        )?
-    } else {
-        db.execute(
-            "UPDATE linkage_anomalies SET status='open', resolved_at=NULL WHERE id=?1",
+/// 异常状态流转：`open --ignore--> ignored --reopen--> open`，`open --reconcile--> resolved`。
+/// `resolved` 是自动对账的历史终态，禁止再忽略或重新打开，避免把已恢复记录翻回待处理造成闪现。
+fn set_anomaly_status_sync(db: &Connection, id: i64, ignore: bool) -> Result<Value, ApiError> {
+    let current: Option<String> = db
+        .query_row(
+            "SELECT status FROM linkage_anomalies WHERE id=?1",
             params![id],
-        )?
-    };
-    if updated == 0 {
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
         return Err(ApiError::not_found("联动异常"));
-    }
-    let (action, status) = if ignored {
-        ("linkage.anomaly.ignore", "ignored")
-    } else {
-        ("linkage.anomaly.reopen", "open")
     };
-    audit(db, action, &id.to_string(), status)?;
-    Ok(json!({"ok": true, "id": id, "status": status}))
+    let target = if ignore { "ignored" } else { "open" };
+    if current == "resolved" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "该异常已自动恢复，无需忽略或重新打开",
+        ));
+    }
+    if current != target {
+        let now = now_rfc3339();
+        let updated = if ignore {
+            db.execute(
+                "UPDATE linkage_anomalies SET status='ignored', resolved_at=?1
+                 WHERE id=?2 AND status='open'",
+                params![now, id],
+            )?
+        } else {
+            db.execute(
+                "UPDATE linkage_anomalies SET status='open', resolved_at=NULL
+                 WHERE id=?1 AND status='ignored'",
+                params![id],
+            )?
+        };
+        if updated == 0 {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "异常状态已变化，请刷新后重试",
+            ));
+        }
+        let action = if ignore {
+            "linkage.anomaly.ignore"
+        } else {
+            "linkage.anomaly.reopen"
+        };
+        audit(db, action, &id.to_string(), target)?;
+    }
+    Ok(json!({"ok": true, "id": id, "status": target}))
 }
 
 pub async fn ignore_anomaly(
@@ -4143,5 +4233,178 @@ mod tests {
             )
             .unwrap();
         assert_eq!(owner, "c2");
+    }
+
+    #[test]
+    fn 已恢复异常禁止忽略或重新打开且列表总数不受截断() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "c2", "PC2", &now);
+        record_address_observation(&db, "c1", &["10.0.0.9".into()], &[], &now).unwrap();
+        record_address_observation(&db, "c2", &["10.0.0.9".into()], &[], &now).unwrap();
+        reconcile(&db).unwrap();
+        let id: i64 = db
+            .query_row(
+                "SELECT id FROM linkage_anomalies WHERE kind='ip_conflict'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        // 冲突消失后自动恢复为历史终态。
+        db.execute(
+            "UPDATE device_ip_bindings SET state='released' WHERE client_id='c2'",
+            [],
+        )
+        .unwrap();
+        reconcile(&db).unwrap();
+        let status: String = db
+            .query_row(
+                "SELECT status FROM linkage_anomalies WHERE id=?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "resolved");
+
+        assert_eq!(
+            set_anomaly_status_sync(&db, id, true).unwrap_err().status,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            set_anomaly_status_sync(&db, id, false).unwrap_err().status,
+            StatusCode::CONFLICT
+        );
+        let listed = anomaly_list_value(&db, "all", 1).unwrap();
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["total"], 1);
+        assert_eq!(listed["truncated"], false);
+    }
+
+    #[test]
+    fn 人工重绑地址保留虚拟网卡标记且不产生假冲突() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "PC1", &now);
+        insert_client(&db, "c2", "PC2", &now);
+        // VirtualBox Host-Only 的 MAC 前缀，名称被 Windows 重命名为普通以太网口。
+        record_address_observation(
+            &db,
+            "c1",
+            &["10.0.0.7".into()],
+            &["08:00:27:11:22:33".into()],
+            &now,
+        )
+        .unwrap();
+        record_address_observation(&db, "c2", &["10.0.0.7".into()], &[], &now).unwrap();
+        let bound = bind_address_sync(
+            &db,
+            &BindAddressRequest {
+                client_id: "c1".into(),
+                address: "10.0.0.7".into(),
+                network_id: None,
+                mac: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(bound["virtual"], true);
+        let (virtual_nic, source): (i64, String) = db
+            .query_row(
+                "SELECT virtual, source FROM device_ip_bindings
+                 WHERE client_id='c1' AND address='10.0.0.7'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(virtual_nic, 1);
+        assert_eq!(source, "manual");
+        reconcile(&db).unwrap();
+        let conflicts: i64 = db
+            .query_row(
+                "SELECT count(*) FROM linkage_anomalies
+                 WHERE kind='ip_conflict' AND status='open'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflicts, 0);
+    }
+
+    #[test]
+    fn 解除人工主机关联同步清理旧表回显() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "DESKTOP-1", &now);
+        insert_snapshot(&db, "c1", "SN-ABC-123456");
+        insert_asset(&db, "a1", "IT-001", "台式机", "SN-ABC-123456", "张三");
+        db.execute(
+            "INSERT INTO client_assets(client_id, asset_code, user_name, match_state, synced_at)
+             VALUES('c1', 'IT-001', '张三', 'matched', 'now')",
+            [],
+        )
+        .unwrap();
+        confirm_link_sync(
+            &db,
+            &ConfirmLinkRequest {
+                client_id: "c1".into(),
+                epandian_id: "a1".into(),
+                scope: Some("host".into()),
+                part_kind: None,
+                serial: None,
+            },
+        )
+        .unwrap();
+        let released = release_link_sync(
+            &db,
+            &ReleaseLinkRequest {
+                client_id: "c1".into(),
+                epandian_id: "a1".into(),
+                scope: Some("host".into()),
+                part_kind: None,
+                serial: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(released["auto_reattach"], false);
+        let entity = device_entity_value(&db, "c1").unwrap();
+        assert_eq!(entity["device"]["asset_code"], "");
+        assert_eq!(entity["device"]["user_name"], "");
+
+        // 人工确认解除后再次对账不会重新自动建议，直到序列号变化或人工重新关联。
+        reconcile(&db).unwrap();
+        let entity = device_entity_value(&db, "c1").unwrap();
+        assert!(entity["host_assets"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn 解除自动建议关联后对账仍按序列号重新建议() {
+        let (_temp, db) = temp_db();
+        let now = now_rfc3339();
+        insert_client(&db, "c1", "DESKTOP-1", &now);
+        insert_snapshot(&db, "c1", "SN-ABC-123456");
+        insert_asset(&db, "a1", "IT-001", "台式机", "SN-ABC-123456", "张三");
+        reconcile(&db).unwrap();
+        let released = release_link_sync(
+            &db,
+            &ReleaseLinkRequest {
+                client_id: "c1".into(),
+                epandian_id: "a1".into(),
+                scope: Some("host".into()),
+                part_kind: None,
+                serial: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(released["auto_reattach"], true);
+        reconcile(&db).unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT state FROM device_asset_links
+                 WHERE client_id='c1' AND epandian_id='a1' AND scope='host'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "suggested");
     }
 }

@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import DeviceDetail from './DeviceDetail';
 
 afterEach(cleanup);
@@ -145,5 +145,69 @@ describe('资产与地址联动视图', () => {
     finish();
     expect((await screen.findAllByText(/资产已人工关联设备「旧设备」/)).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.getByRole('button', { name: /重新对账/ })).not.toBeDisabled());
+  });
+
+  it('候选资产已被其他设备人工确认占用时禁用确认并提示', async () => {
+    const api = vi.fn(() => Promise.resolve({
+      device: { client_id: 'c1', name: '测试设备' }, host_assets: [], component_count: 0,
+      components: [],
+      candidate_assets: [{
+        epandian_id: 'a2', asset_name: '在役设备', asset_code: 'IT-002', serial_no: 'SN-88888888',
+        score: 95, reason: '序列号一致，待确认',
+        linkage: { client_id: 'other', device_name: '旧设备', state: 'confirmed', source: 'manual' },
+      }],
+      current_ips: [], history_ips: [], anomalies: [],
+    }));
+    renderTab('linkage', api);
+    expect(await screen.findByText('已人工关联设备「旧设备」，需先解除原关联')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '确认为主机资产' })).toBeDisabled();
+  });
+
+  it('解除自动建议关联提示下次对账可能重新建议', async () => {
+    const api = vi.fn((path, options) => {
+      if (path === '/api/admin/linkage/device-asset' && options?.method === 'DELETE') {
+        return Promise.resolve({ ok: true, released: 1, auto_reattach: true });
+      }
+      return Promise.resolve({
+        device: { client_id: 'c1', name: '测试设备' },
+        host_assets: [{ epandian_id: 'a1', asset_name: '主力笔记本', asset_code: 'PC-1', source: 'auto', state: 'suggested', sync_presence: 'present' }],
+        component_count: 0, components: [], candidate_assets: [],
+        current_ips: [], history_ips: [], anomalies: [],
+      });
+    });
+    renderTab('linkage', api);
+    fireEvent.click(await screen.findByRole('button', { name: '解除建议' }));
+    expect(await screen.findByText(/下次对账若序列号仍匹配会重新生成建议/)).toBeInTheDocument();
+  });
+
+  it('当前 IP 支持接入端口跳转、解除绑定与手工绑定', async () => {
+    const now = new Date().toISOString();
+    const api = vi.fn((path, options) => {
+      if (path === '/api/admin/linkage/device-address' && options?.method === 'DELETE') {
+        return Promise.resolve({ ok: true });
+      }
+      if (path === '/api/admin/linkage/device-address' && options?.method === 'POST') {
+        return Promise.resolve({ ok: true, virtual: true });
+      }
+      return Promise.resolve({
+        device: { client_id: 'c1', name: '测试设备' }, host_assets: [], component_count: 0,
+        components: [], candidate_assets: [],
+        current_ips: [{ address: '10.100.137.46', mac: '08:00:27:11:22:33', state: 'active', source: 'agent', virtual: true, last_seen: now, first_seen: now }],
+        history_ips: [], anomalies: [],
+      });
+    });
+    renderTab('linkage', api);
+    expect(await screen.findByText('10.100.137.46')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看接入端口' })).toHaveAttribute('href', '#/nms?tab=access&q=10.100.137.46');
+    fireEvent.click(screen.getByRole('button', { name: '解除绑定' }));
+    expect(await screen.findByText(/已解除地址 10.100.137.46 的绑定/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /绑\s*定\s*地\s*址/ }));
+    fireEvent.change(screen.getByPlaceholderText('IP 地址，如 10.100.137.46'), { target: { value: '10.100.137.47' } });
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '绑定地址' }));
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/api/admin/linkage/device-address', {
+      method: 'POST',
+      json: { client_id: 'c1', address: '10.100.137.47', mac: undefined },
+    }));
   });
 });

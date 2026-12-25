@@ -38,6 +38,8 @@ function subjectTypeLabel(value?: string): string {
 export default function LinkagePage({ api }: { api: any }) {
   const [status, setStatus] = useState('open');
   const [items, setItems] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -47,7 +49,10 @@ export default function LinkagePage({ api }: { api: any }) {
     try {
       const result = await api(`/api/admin/linkage/anomalies?status=${status}&limit=500`, signal ? { signal } : undefined);
       if (!signal?.aborted) {
-        setItems(Array.isArray(result?.items) ? result.items : []);
+        const rows = Array.isArray(result?.items) ? result.items : [];
+        setItems(rows);
+        setTotal(Number.isFinite(Number(result?.total)) ? Number(result.total) : rows.length);
+        setTruncated(Boolean(result?.truncated));
         setError('');
       }
     } catch (reason) {
@@ -127,14 +132,11 @@ export default function LinkagePage({ api }: { api: any }) {
       width: 180,
       render: (_: unknown, row: any) => (
         <Space size={4} wrap>
-          {row.status !== 'ignored' && (
-            <Button size="small" loading={busy === `status:${row.id}:ignore`} onClick={() => void setAnomalyStatus(row.id, 'ignore')}>忽略</Button>
+          {row.status === 'open' && (
+            <Button size="small" loading={busy === `status:${row.id}:ignore`} disabled={Boolean(busy)} onClick={() => void setAnomalyStatus(row.id, 'ignore')}>忽略</Button>
           )}
           {row.status === 'ignored' && (
-            <Button size="small" loading={busy === `status:${row.id}:reopen`} onClick={() => void setAnomalyStatus(row.id, 'reopen')}>恢复</Button>
-          )}
-          {row.status === 'resolved' && (
-            <Button size="small" loading={busy === `status:${row.id}:reopen`} onClick={() => void setAnomalyStatus(row.id, 'reopen')}>重新检查</Button>
+            <Button size="small" loading={busy === `status:${row.id}:reopen`} disabled={Boolean(busy)} onClick={() => void setAnomalyStatus(row.id, 'reopen')}>恢复检查</Button>
           )}
           <a href={anomalySubjectHref(row)}>查看对象</a>
         </Space>
@@ -158,7 +160,9 @@ export default function LinkagePage({ api }: { api: any }) {
       <Card className="inner-card" size="small">
         <div className="linkage-toolbar" style={{ marginBottom: 10 }}>
           <Segmented value={status} onChange={(value) => setStatus(String(value))} options={STATUS_OPTIONS} />
-          <Typography.Text type="secondary">共 {items.length} 条</Typography.Text>
+          <Typography.Text type="secondary">
+            共 {total} 条{truncated ? `（仅显示前 ${items.length} 条）` : ''}
+          </Typography.Text>
         </div>
         {error && (
           <Alert

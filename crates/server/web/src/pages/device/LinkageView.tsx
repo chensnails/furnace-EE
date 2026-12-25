@@ -4,7 +4,7 @@ import { PlusOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import SectionTitle from '../../components/SectionTitle';
 import { errorText, isAbortError } from '../../lib/api';
 import { humanTime } from '../../lib/format';
-import { LINK_ANOMALY_LABEL, LINK_SOURCE_LABEL, linkAnomalyText, linkStateMeta } from '../../lib/linkage';
+import { LINK_ANOMALY_LABEL, LINK_SOURCE_LABEL, assetOccupiedBy, linkAnomalyText, linkStateMeta } from '../../lib/linkage';
 import { Toast } from '../../lib/toast';
 
 function stateTag(state?: string) {
@@ -26,6 +26,9 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
   const [manualLoading, setManualLoading] = useState(false);
   const [manualError, setManualError] = useState('');
   const [manualSelected, setManualSelected] = useState('');
+  const [bindOpen, setBindOpen] = useState(false);
+  const [bindAddress, setBindAddress] = useState('');
+  const [bindMac, setBindMac] = useState('');
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -50,15 +53,15 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
     return () => controller.abort();
   }, [load]);
 
-  async function run(key: string, task: () => Promise<any>, message: string, onSuccess?: () => any, feedbackText?: string) {
+  async function run(key: string, task: () => Promise<any>, message: string, onSuccess?: (result: any) => any, feedbackText?: string | ((result: any) => string)) {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(key);
     try {
-      await task();
+      const result = await task();
       Toast.success({ content: message });
-      setFeedback({ type: 'success', text: feedbackText || message });
-      await Promise.all([onSuccess?.(), load()]);
+      setFeedback({ type: 'success', text: typeof feedbackText === 'function' ? feedbackText(result) : (feedbackText || message) });
+      await Promise.all([onSuccess?.(result), load()]);
     } catch (reason) {
       const text = errorText(reason);
       Toast.error({ content: text });
@@ -80,7 +83,26 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
     return run(`release:${epandianId}`, () => api('/api/admin/linkage/device-asset', {
       method: 'DELETE',
       json: { client_id: clientId, epandian_id: epandianId, scope: 'host' },
-    }), '已解除资产关联', onRefresh, `已解除与「${assetName || epandianId}」的关联，设备资产编码与使用人已清空`);
+    }), '已解除资产关联', onRefresh, (result) => result?.auto_reattach
+      ? `已解除自动建议「${assetName || epandianId}」；下次对账若序列号仍匹配会重新生成建议，如需长期排除请改关联其他资产`
+      : `已解除与「${assetName || epandianId}」的人工关联，设备资产编码与使用人已清空`);
+  }
+
+  function releaseIp(address: string) {
+    return run(`release-ip:${address}`, () => api('/api/admin/linkage/device-address', {
+      method: 'DELETE',
+      json: { client_id: clientId, address },
+    }), '已解除地址绑定', onRefresh, `已解除地址 ${address} 的绑定；设备继续上报该地址也不会自动恢复，需手工重新绑定`);
+  }
+
+  function submitBind() {
+    const address = bindAddress.trim();
+    if (!address || busyRef.current) return;
+    return run('bind-ip', () => api('/api/admin/linkage/device-address', {
+      method: 'POST',
+      json: { client_id: clientId, address, mac: bindMac.trim() || undefined },
+    }), '已手工绑定地址', () => { setBindOpen(false); setBindAddress(''); setBindMac(''); return onRefresh?.(); },
+    (result) => `已绑定地址 ${address} 为人工来源${result?.virtual ? '（虚拟网卡，不参与 IP 冲突判定）' : ''}`);
   }
 
   function reconcile() {
@@ -165,12 +187,7 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
   const anomalies: any[] = data?.anomalies || [];
   const componentUrl = `#/assets?tab=components&client_id=${encodeURIComponent(clientId)}`;
   const selectedAsset = manualItems.find((item) => item.epandian_id === manualSelected);
-  const occupiedBy = selectedAsset?.linkage
-    && selectedAsset.linkage.client_id !== clientId
-    && selectedAsset.linkage.state === 'confirmed'
-    && selectedAsset.linkage.source === 'manual'
-    ? selectedAsset.linkage.device_name
-    : '';
+  const occupiedBy = assetOccupiedBy(selectedAsset?.linkage, clientId);
   const manualColumns: any[] = [
     {
       title: '资产名称 / 编号',
@@ -197,7 +214,7 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
       render: (_: unknown, row: any) => {
         const link = row.linkage;
         if (!link) return <Typography.Text type="secondary">未关联设备</Typography.Text>;
-        const conflict = link.client_id !== clientId && link.state === 'confirmed' && link.source === 'manual';
+        const conflict = Boolean(assetOccupiedBy(link, clientId));
         return <Tag color={conflict ? 'orange' : 'blue'}>{link.device_name}（{linkStateMeta(link.state)?.label || link.state}）</Tag>;
       },
     },
@@ -257,9 +274,9 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
                     {item.state === 'suggested' && (
                       <Button size="small" type="primary" loading={busy === `confirm:${item.epandian_id}`} disabled={Boolean(busy)} onClick={() => void confirmHost(item.epandian_id, item.asset_name || item.asset_code)}>确认关联</Button>
                     )}
-                    {item.state !== 'suggested' && (
-                      <Button size="small" loading={busy === `release:${item.epandian_id}`} disabled={Boolean(busy)} onClick={() => void releaseHost(item.epandian_id, item.asset_name || item.asset_code)}>解除关联</Button>
-                    )}
+                    <Button size="small" loading={busy === `release:${item.epandian_id}`} disabled={Boolean(busy)} onClick={() => void releaseHost(item.epandian_id, item.asset_name || item.asset_code)}>
+                      {item.source === 'auto' ? '解除建议' : '解除关联'}
+                    </Button>
                   </Space>
                 </li>
               ))}
@@ -275,27 +292,42 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
             <Typography.Text type="secondary">没有相似度达到阈值的候选资产。</Typography.Text>
           ) : (
             <ul className="linkage-list">
-              {candidates.map((item) => (
-                <li className="linkage-item" key={item.epandian_id}>
-                  <div className="linkage-item-head">
-                    <b>{item.asset_name || item.asset_code || item.epandian_id}</b>
-                    <Tag color="orange">相似度 {item.score}</Tag>
-                  </div>
-                  <div className="linkage-item-meta">
-                    编码 {item.asset_code || '—'} · 资产序列号 {item.serial_no || '—'}
-                    {item.user_name ? ` · 使用人 ${item.user_name}` : ''} · {item.reason || '序列号相似'}
-                  </div>
-                  <Space wrap size={6} className="linkage-item-actions">
-                    <a href={`#/assets?tab=query&asset_id=${encodeURIComponent(item.epandian_id)}`}>查看资产</a>
-                    <Button size="small" type="primary" loading={busy === `confirm:${item.epandian_id}`} disabled={Boolean(busy)} onClick={() => void confirmHost(item.epandian_id, item.asset_name || item.asset_code)}>确认为主机资产</Button>
-                  </Space>
-                </li>
-              ))}
+              {candidates.map((item) => {
+                const candidateOccupiedBy = assetOccupiedBy(item.linkage, clientId);
+                return (
+                  <li className="linkage-item" key={item.epandian_id}>
+                    <div className="linkage-item-head">
+                      <b>{item.asset_name || item.asset_code || item.epandian_id}</b>
+                      <Tag color="orange">相似度 {item.score}</Tag>
+                    </div>
+                    <div className="linkage-item-meta">
+                      编码 {item.asset_code || '—'} · 资产序列号 {item.serial_no || '—'}
+                      {item.user_name ? ` · 使用人 ${item.user_name}` : ''} · {item.reason || '序列号相似'}
+                    </div>
+                    {candidateOccupiedBy && (
+                      <Typography.Text type="warning" className="linkage-item-meta">
+                        已人工关联设备「{candidateOccupiedBy}」，需先解除原关联
+                      </Typography.Text>
+                    )}
+                    <Space wrap size={6} className="linkage-item-actions">
+                      <a href={`#/assets?tab=query&asset_id=${encodeURIComponent(item.epandian_id)}`}>查看资产</a>
+                      <Button size="small" type="primary" loading={busy === `confirm:${item.epandian_id}`} disabled={Boolean(busy) || Boolean(candidateOccupiedBy)} onClick={() => void confirmHost(item.epandian_id, item.asset_name || item.asset_code)}>确认为主机资产</Button>
+                    </Space>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>
 
-        <Card className="inner-card" size="small" title="当前 IP">
+        <Card
+          className="inner-card"
+          size="small"
+          title="当前 IP"
+          extra={(
+            <Button size="small" icon={<PlusOutlined />} disabled={Boolean(busy)} onClick={() => { setBindAddress(''); setBindMac(''); setBindOpen(true); }}>绑定地址</Button>
+          )}
+        >
           {currentIps.length === 0 ? (
             <Typography.Text type="secondary">暂无活跃地址绑定；最近一次观测地址见下方历史地址。</Typography.Text>
           ) : (
@@ -313,6 +345,10 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
                     {item.network ? `网段 ${item.network} · ` : ''}
                     MAC {item.mac || '—'} · 最近观测 {humanTime(item.last_seen)} · 首次 {humanTime(item.first_seen)}
                   </div>
+                  <Space wrap size={6} className="linkage-item-actions">
+                    <a href={`#/nms?tab=access&q=${encodeURIComponent(item.address)}`}>查看接入端口</a>
+                    <Button size="small" loading={busy === `release-ip:${item.address}`} disabled={Boolean(busy)} onClick={() => void releaseIp(item.address)}>解除绑定</Button>
+                  </Space>
                 </li>
               ))}
             </ul>
@@ -377,7 +413,7 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
         okText="关联资产"
         cancelText="取消"
         confirmLoading={busy === 'manual' && manualOpen}
-        okButtonProps={{ disabled: !manualSelected || busy === 'manual' }}
+        okButtonProps={{ disabled: !manualSelected || Boolean(occupiedBy) || busy === 'manual' }}
         cancelButtonProps={{ disabled: busy === 'manual' }}
         width={760}
         destroyOnHidden
@@ -422,6 +458,36 @@ export default function LinkageView({ api, clientId, onRefresh }: { api: any; cl
           onRow={(row: any) => ({
             onClick: () => setManualSelected(row.epandian_id),
           })}
+        />
+      </Modal>
+      <Modal
+        title="手工绑定地址"
+        open={bindOpen}
+        onCancel={() => { if (busy !== 'bind-ip') setBindOpen(false); }}
+        onOk={() => void submitBind()}
+        okText="绑定地址"
+        cancelText="取消"
+        confirmLoading={busy === 'bind-ip' && bindOpen}
+        okButtonProps={{ disabled: !bindAddress.trim() || busy === 'bind-ip' }}
+        cancelButtonProps={{ disabled: busy === 'bind-ip' }}
+        width={460}
+        destroyOnHidden
+      >
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 10 }}>
+          以人工来源写入地址绑定（置信度 100）。虚拟/隧道网卡 MAC 不参与 IP 冲突判定；已解除的绑定不会被设备上报自动恢复，需手工重新绑定。
+        </Typography.Paragraph>
+        <Input
+          allowClear
+          value={bindAddress}
+          onChange={(event) => setBindAddress(event.target.value)}
+          placeholder="IP 地址，如 10.100.137.46"
+        />
+        <Input
+          allowClear
+          value={bindMac}
+          onChange={(event) => setBindMac(event.target.value)}
+          placeholder="MAC 地址（可选，留空沿用既有网卡属性）"
+          style={{ marginTop: 8 }}
         />
       </Modal>
     </div>

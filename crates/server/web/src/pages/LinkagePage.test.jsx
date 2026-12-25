@@ -36,8 +36,8 @@ describe('LinkagePage（联动异常）', () => {
   it('切换已忽略后展示恢复按钮并调用恢复接口', async () => {
     const api = vi.fn((path) => {
       if (path.includes('/reopen')) return Promise.resolve({ ok: true });
-      if (path.includes('status=ignored')) return Promise.resolve({ items: [{ ...openItem, status: 'ignored' }] });
-      return Promise.resolve({ items: [] });
+      if (path.includes('status=ignored')) return Promise.resolve({ items: [{ ...openItem, status: 'ignored' }], total: 1 });
+      return Promise.resolve({ items: [], total: 0 });
     });
     render(<LinkagePage api={api} />);
     expect(await screen.findByText('当前没有待处理的联动异常')).toBeInTheDocument();
@@ -48,5 +48,21 @@ describe('LinkagePage（联动异常）', () => {
       '/api/admin/linkage/anomalies/7/reopen',
       expect.objectContaining({ method: 'POST' }),
     ));
+  });
+
+  it('已恢复异常不提供忽略或重新检查且总数按后端真实值展示', async () => {
+    const api = vi.fn((path) => {
+      if (path.includes('status=resolved')) {
+        return Promise.resolve({ items: [{ ...openItem, status: 'resolved' }], total: 12, limit: 1, truncated: true });
+      }
+      return Promise.resolve({ items: [], total: 0 });
+    });
+    render(<LinkagePage api={api} />);
+    expect(await screen.findByText('当前没有待处理的联动异常')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByText('已恢复')[0]);
+    expect(await screen.findByText('共 12 条（仅显示前 1 条）')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /忽\s*略/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /重新检查/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看对象' })).toBeInTheDocument();
   });
 });
