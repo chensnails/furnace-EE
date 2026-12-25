@@ -95,6 +95,28 @@ pub struct FdbRow {
     pub updated_at: String,
 }
 
+/// LibreNMS `/api/v0/resources/ip/networks/ipv4` 中的网段观测行。
+#[derive(Debug, Clone)]
+pub struct IpNetworkRow {
+    pub id: i64,
+    pub cidr: String,
+}
+
+/// LibreNMS `/api/v0/resources/ip/addresses/ipv4` 中的接口 IP 观测行。
+#[derive(Debug, Clone)]
+pub struct IpAddressRow {
+    pub address: String,
+    pub network_id: i64,
+}
+
+/// LibreNMS `/api/v0/resources/ip/arp/all` 中的网关 ARP 观测行。
+#[derive(Debug, Clone)]
+pub struct ArpRow {
+    pub address: String,
+    pub mac: String,
+    pub device_id: i64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PortLive {
     pub oper_status: String,
@@ -458,6 +480,65 @@ pub fn parse_fdb(body: &Value) -> Vec<FdbRow> {
         .collect()
 }
 
+pub fn parse_ip_networks(body: &Value) -> Vec<IpNetworkRow> {
+    let Some(items) = body.get("ip_networks").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let cidr = str_value(item, "ipv4_network");
+            if cidr.is_empty() {
+                return None;
+            }
+            Some(IpNetworkRow {
+                id: i64_value(item, "ipv4_network_id"),
+                cidr,
+            })
+        })
+        .collect()
+}
+
+pub fn parse_ip_addresses(body: &Value) -> Vec<IpAddressRow> {
+    let Some(items) = body.get("ip_addresses").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let address = str_value(item, "ipv4_address");
+            if address.is_empty() {
+                return None;
+            }
+            Some(IpAddressRow {
+                address,
+                network_id: i64_value(item, "ipv4_network_id"),
+            })
+        })
+        .collect()
+}
+
+pub fn parse_arp(body: &Value) -> Vec<ArpRow> {
+    let Some(items) = body.get("arp").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let address = str_value(item, "ipv4_address");
+            let mac = normalize_mac(&str_value(item, "mac_address"));
+            if address.is_empty() || mac.is_empty() {
+                return None;
+            }
+            Some(ArpRow {
+                address,
+                mac,
+                device_id: i64_value(item, "device_id"),
+            })
+        })
+        .collect()
+}
+
 pub fn parse_alerts(body: &Value) -> Vec<AlertRow> {
     let Some(items) = body.get("alerts").and_then(Value::as_array) else {
         return Vec::new();
@@ -667,6 +748,39 @@ impl LibreNmsClient {
     pub async fn fdb(&self) -> Result<Vec<FdbRow>, ApiError> {
         match self.get_json("/api/v0/resources/fdb", true).await {
             Ok(body) => Ok(parse_fdb(&body)),
+            Err(error) if error.message.contains("HTTP 404") => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// LibreNMS 已发现的 IPv4 网段（来自设备接口 IP 与掩码聚合）。
+    pub async fn ip_networks(&self) -> Result<Vec<IpNetworkRow>, ApiError> {
+        match self
+            .get_json("/api/v0/resources/ip/networks/ipv4", true)
+            .await
+        {
+            Ok(body) => Ok(parse_ip_networks(&body)),
+            Err(error) if error.message.contains("HTTP 404") => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// LibreNMS 采集到的设备接口 IPv4 地址。
+    pub async fn ip_addresses(&self) -> Result<Vec<IpAddressRow>, ApiError> {
+        match self
+            .get_json("/api/v0/resources/ip/addresses/ipv4", true)
+            .await
+        {
+            Ok(body) => Ok(parse_ip_addresses(&body)),
+            Err(error) if error.message.contains("HTTP 404") => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// LibreNMS 从网关学习的 ARP 表（IP → MAC）。
+    pub async fn arp_all(&self) -> Result<Vec<ArpRow>, ApiError> {
+        match self.get_json("/api/v0/resources/ip/arp/all", true).await {
+            Ok(body) => Ok(parse_arp(&body)),
             Err(error) if error.message.contains("HTTP 404") => Ok(Vec::new()),
             Err(error) => Err(error),
         }

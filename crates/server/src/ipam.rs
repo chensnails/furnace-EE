@@ -3,7 +3,7 @@
 //! 所有数据存放在 furnace 同一个 SQLite 数据库的 `ipam_*` 表中，鉴权复用管理端 Basic 会话；
 //! 不再依赖独立的 Python 服务或反向代理。
 
-mod cidr;
+pub mod cidr;
 mod scan;
 
 use crate::api::{AppState, JsonPath, JsonQuery, audit};
@@ -12,7 +12,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use cidr::{Cidr, sort_key};
+pub use cidr::Cidr;
+use cidr::sort_key;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::{Deserialize, Serialize};

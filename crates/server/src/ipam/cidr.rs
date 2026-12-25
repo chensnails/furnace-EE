@@ -38,6 +38,10 @@ impl Cidr {
         self.prefix
     }
 
+    pub fn address(&self) -> IpAddr {
+        self.address
+    }
+
     pub fn max_prefix_for(address: IpAddr) -> u8 {
         if address.is_ipv4() { 32 } else { 128 }
     }

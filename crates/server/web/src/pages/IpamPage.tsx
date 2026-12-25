@@ -7,6 +7,7 @@ import { Toast } from '../lib/toast';
 import { usePolling } from '../hooks/usePolling';
 import OverviewTab from './ipam/OverviewTab';
 import NetworksTab from './ipam/NetworksTab';
+import DiscoveryTab from './ipam/DiscoveryTab';
 import AddressesTab from './ipam/AddressesTab';
 import ProbeTab from './ipam/ProbeTab';
 import PoliciesTab from './ipam/PoliciesTab';
@@ -22,8 +23,8 @@ import type {
   IpamThreshold,
 } from './ipam/types';
 
-type TabKey = 'overview' | 'networks' | 'addresses' | 'probe' | 'policies';
-const TAB_KEYS: TabKey[] = ['overview', 'networks', 'addresses', 'probe', 'policies'];
+type TabKey = 'overview' | 'networks' | 'discovery' | 'addresses' | 'probe' | 'policies';
+const TAB_KEYS: TabKey[] = ['overview', 'networks', 'discovery', 'addresses', 'probe', 'policies'];
 
 function normalizeMac(value?: string): string {
   return String(value || '').trim().toLowerCase().replace(/-/g, ':');
@@ -273,6 +274,17 @@ export default function IpamPage({ api, devices, onOpenDevice, onOpenAccess, par
                 onOpenAddresses={(networkId) => goTab('addresses', networkId)}
                 onScan={startScan}
                 scanSaving={scanSaving}
+              />
+            ),
+          },
+          {
+            key: 'discovery',
+            label: 'NMS 网段发现',
+            children: (
+              <DiscoveryTab
+                api={api}
+                networks={networks}
+                onChanged={refreshAll}
               />
             ),
           },

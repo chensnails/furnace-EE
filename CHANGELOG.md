@@ -2,6 +2,13 @@
 
 ## 2026-12-25
 
+### NMS 网段发现与 ARP 证据回填（v2.6.1 补丁，不涉及版本号变更）
+- **发现数据源**：`crates/server/src/nms/librenms.rs` 新增 LibreNMS v0 只读端点解析与客户端方法：`/api/v0/resources/ip/networks/ipv4`（网段）、`/api/v0/resources/ip/addresses/ipv4`（接口 IP）、`/api/v0/resources/ip/arp/all`（网关 ARP），按 120s TTL 缓存在 `NmsRuntime`；404 兼容旧版，令牌加密与只读边界不变。
+- **候选与过滤**：`crates/server/src/nms/discovery.rs` 提供 `GET /api/admin/nms/subnets?status=all|new|matched|filtered&min_arp=2&refresh=1`，按 RFC1918、前缀 ≤/24、与 IPAM 精确匹配/重叠、ARP 活跃主机数对 NMS 网段分类，输出待导入/已匹配/需过滤清单、仅 IPAM 规划网段及 ARP 补全潜力；过滤原因覆盖回环、特殊地址、公网、互联段、小掩码、ARP 稀疏与 IPAM 重叠。
+- **人工确认导入与回填**：`POST /api/admin/nms/subnets/import` 仅接受 NMS 发现的 RFC1918 ≤/24 候选，跳过已存在与重叠网段，按 IPAM 上限展开地址池并可选回填 ARP；`POST /api/admin/nms/arp/backfill` 仅补空 MAC 与可用地址的占用状态（`probe_method='nms_arp'`），不覆盖人工使用人/备注/MAC，冲突与多 MAC 跳过并计数。所有写操作记入 `admin_audit_log`。
+- **管理端**：IP 管理新增「NMS 网段发现」标签（`#/ipam?tab=discovery`），展示统计、差异清单、网段筛选、批量导入与 ARP 回填；保留现有深链与 DOM/API 结构。
+- **验证**：新增后端全链路测试 `NMS网段发现候选过滤导入与ARP回填` 与前端 `DiscoveryTab.test.jsx`；`cargo fmt/clippy/test --workspace --locked`、`pnpm verify`（JS 497.47 KB / 500 KB）、Playwright 25 passed 全绿。规范见 `docs/subsystem-relations.md` 第 13 节。
+
 ### 数据关联逻辑与交互逻辑对齐（v2.6.1 补丁，不涉及版本号变更）
 - **状态流转**：联动异常限定 `open↔ignored`、`open→resolved`，已恢复终态禁止忽略/重新打开（409）；异常列表返回真实 `total` 与 `truncated`。`crates/server/src/linkage.rs`。
 - **地址绑定**：人工重绑未传 MAC 时沿用既有 `mac`/`virtual`，前置占用校验与冲突检测同口径，虚拟网卡不误判冲突；绑定+冲突检测+审计纳入同一事务。

@@ -386,3 +386,23 @@ sequenceDiagram
    - 在联动异常页切换「已恢复」→ 无「忽略/重新检查」按钮；构造 >500 条记录时展示真实总数与截断提示。
    - 从「当前 IP」点「查看接入端口」→ 跳转 `#/nms?tab=access&q=<IP>` 并带出证据链。
 
+
+## 13. NMS 网段发现与 IPAM 主数据边界（v2.6.1 补丁）
+
+### 13.1 定位
+LibreNMS 的 `ipv4_networks` / `ipv4_addresses` / `ipv4_mac` 是**设备接口与网关 ARP 视角**，不是终端地址池台账；NMS 网段发现承担「候选网段建议 + 差异对账 + MAC/占用证据补全」，**不替代 IPAM 的网段规划、使用人/备注与扫描任务**。
+
+### 13.2 数据源与口径
+- 只读 API（现有 `X-Auth-Token`，路径必须带 `resources` 前缀）：`/api/v0/resources/ip/networks/ipv4`、`/api/v0/resources/ip/addresses/ipv4`、`/api/v0/resources/ip/arp/all`；按 120s TTL 缓存在 `NmsRuntime`，`PUT /api/admin/nms/settings` 时失效。
+- 分类优先级：非 RFC1918（回环/特殊/公网）→ 互联段（≥/29）→ 小掩码（/25–/28）→ 精确匹配 IPAM（`matched`）→ 与 IPAM 重叠（`ipam_overlap`）→ ARP 主机数 < `min_arp`（`sparse_arp`）→ 否则 `new` 待导入。
+- 导入仅接受 `new` 网段，按 `ipam::Cidr::hosts(MAX_HOSTS_PER_NETWORK=4094)` 展开地址池；已存在或重叠均跳过并回报原因。
+- ARP 回填仅作用于 `mac=''` 且 `status IN ('available','allocated')` 的行；同一 IP 存在多个不同 MAC 或已有 MAC 与 ARP 不一致时跳过并计数，不覆盖人工维护值；写入来源标记 `probe_method='nms_arp'` 与审计 `nms.arp.backfill` / `nms.subnet.import`。
+
+### 13.3 接口与界面
+| 接口 | 用途 |
+|---|---|
+| `GET /api/admin/nms/subnets?status=all\|new\|matched\|filtered&min_arp=2&refresh=1` | 候选网段、差异统计、仅 IPAM 规划网段与 ARP 补全潜力 |
+| `POST /api/admin/nms/subnets/import` | 人工确认导入选中候选网段（可附名称前缀/站点/VLAN/备注与 `backfill`） |
+| `POST /api/admin/nms/arp/backfill` | 按 ARP 证据补空 MAC 与可用地址占用（可选 `cidr` 过滤） |
+
+前端入口：`#/ipam?tab=discovery`（`pages/ipam/DiscoveryTab.tsx`），支持按状态/ CIDR 筛选、勾选待导入网段、批量导入及一键 ARP 回填；不改变既有深链参数与接口结构。

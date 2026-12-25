@@ -626,6 +626,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/nms/settings/test", post(crate::nms::test_settings))
         .route("/nms/sync", post(crate::nms::sync_now))
+        .route("/nms/subnets", get(crate::nms::discovery::discover))
+        .route("/nms/subnets/import", post(crate::nms::discovery::import))
+        .route("/nms/arp/backfill", post(crate::nms::discovery::backfill))
         .fallback(not_found)
         .method_not_allowed_fallback(not_found)
         // 管理端接口只接收很小的 JSON（备注、更新触发），限制请求体

@@ -9,6 +9,7 @@
 //! - v0 设备响应中的 SNMP `community` 字段不解析、不落库、不进入日志。
 
 pub mod access;
+pub mod discovery;
 pub mod librenms;
 pub mod operations;
 
@@ -37,9 +38,11 @@ const SECRETS_ROW_ID: i64 = 1;
 const SCHEDULER_STARTUP_DELAY_SEC: u64 = 15;
 const LIVE_CACHE_TTL_SEC: u64 = 60;
 const ACCESS_SUMMARY_TTL_SEC: u64 = 30;
+const SUBNET_SOURCE_TTL_SEC: u64 = 120;
 
 type LiveCache = Arc<std::sync::Mutex<HashMap<(i64, String), (Instant, PortLive)>>>;
 type AccessSummaryCache = Arc<std::sync::Mutex<Option<(Instant, Value)>>>;
+type SubnetSourceCache = Arc<std::sync::Mutex<Option<(Instant, discovery::SubnetSource)>>>;
 
 // ---------------------------------------------------------------------------
 // 运行时与令牌加密
@@ -50,6 +53,7 @@ pub struct NmsRuntime {
     key: Arc<[u8; 32]>,
     live_cache: LiveCache,
     access_summary_cache: AccessSummaryCache,
+    subnet_source_cache: SubnetSourceCache,
     syncing: Arc<AtomicBool>,
 }
 
@@ -66,6 +70,7 @@ impl NmsRuntime {
             key: Arc::new(key),
             live_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
             access_summary_cache: Arc::new(std::sync::Mutex::new(None)),
+            subnet_source_cache: Arc::new(std::sync::Mutex::new(None)),
             syncing: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -90,6 +95,25 @@ impl NmsRuntime {
 
     pub fn invalidate_access_summary(&self) {
         if let Ok(mut guard) = self.access_summary_cache.lock() {
+            *guard = None;
+        }
+    }
+
+    /// NMS 网段发现快照缓存：网段/接口/ARP 只读拉取按 TTL 复用。
+    pub fn cached_subnet_source(&self) -> Option<discovery::SubnetSource> {
+        let guard = self.subnet_source_cache.lock().ok()?;
+        let (at, value) = guard.as_ref()?;
+        (at.elapsed() < Duration::from_secs(SUBNET_SOURCE_TTL_SEC)).then(|| value.clone())
+    }
+
+    pub fn set_subnet_source(&self, source: discovery::SubnetSource) {
+        if let Ok(mut guard) = self.subnet_source_cache.lock() {
+            *guard = Some((Instant::now(), source));
+        }
+    }
+
+    pub fn invalidate_subnet_source(&self) {
+        if let Ok(mut guard) = self.subnet_source_cache.lock() {
             *guard = None;
         }
     }
@@ -317,11 +341,14 @@ fn write_sync_status(db: &Connection, status: &SyncStatus) -> Result<(), ApiErro
     write_meta(db, SYNC_STATUS_META_KEY, status)
 }
 
-fn now_text() -> String {
+pub(crate) fn now_text() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn client_from_db(db: &Connection, runtime: &NmsRuntime) -> Result<LibreNmsClient, ApiError> {
+pub(crate) fn client_from_db(
+    db: &Connection,
+    runtime: &NmsRuntime,
+) -> Result<LibreNmsClient, ApiError> {
     let stored = load_stored_settings(db)?;
     if stored.base_url.is_empty() {
         return Err(ApiError::bad_request("尚未配置 LibreNMS 地址"));
@@ -1660,7 +1687,7 @@ pub async fn update_settings(
         return Err(ApiError::bad_request("LibreNMS API 令牌不超过 512 个字符"));
     }
     let runtime = state.nms.clone();
-    state
+    let settings = state
         .with_database(move |db| {
             write_meta(
                 db,
@@ -1686,7 +1713,9 @@ pub async fn update_settings(
             )?;
             Ok(Json(settings_json(db)?))
         })
-        .await
+        .await?;
+    state.nms.invalidate_subnet_source();
+    Ok(settings)
 }
 
 #[derive(Deserialize)]
@@ -1976,6 +2005,44 @@ mod tests {
         })))
     }
 
+    async fn mock_ip_networks(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+        check_legacy(&headers)?;
+        Ok(Json(json!({
+            "status": "ok",
+            "ip_networks": [
+                {"ipv4_network_id": 1, "ipv4_network": "10.100.10.0/24", "context_name": ""},
+                {"ipv4_network_id": 2, "ipv4_network": "192.168.16.0/24", "context_name": ""},
+                {"ipv4_network_id": 3, "ipv4_network": "127.0.0.0/8", "context_name": ""},
+                {"ipv4_network_id": 4, "ipv4_network": "10.100.248.0/30", "context_name": ""},
+                {"ipv4_network_id": 5, "ipv4_network": "192.168.99.0/24", "context_name": ""},
+                {"ipv4_network_id": 6, "ipv4_network": "10.100.10.0/23", "context_name": ""}
+            ],
+        })))
+    }
+
+    async fn mock_ip_addresses(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+        check_legacy(&headers)?;
+        Ok(Json(json!({
+            "status": "ok",
+            "ip_addresses": [
+                {"ipv4_address_id": 1, "ipv4_address": "10.100.10.1", "ipv4_prefixlen": 24, "ipv4_network_id": 1, "port_id": 10},
+                {"ipv4_address_id": 2, "ipv4_address": "192.168.16.1", "ipv4_prefixlen": 24, "ipv4_network_id": 2, "port_id": 11}
+            ],
+        })))
+    }
+
+    async fn mock_arp(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+        check_legacy(&headers)?;
+        Ok(Json(json!({
+            "status": "ok",
+            "arp": [
+                {"id": 1, "device_id": 1, "port_id": 10, "mac_address": "112233445566", "ipv4_address": "10.100.10.50"},
+                {"id": 2, "device_id": 1, "port_id": 11, "mac_address": "aabbccddee01", "ipv4_address": "192.168.16.10"},
+                {"id": 3, "device_id": 1, "port_id": 11, "mac_address": "aabbccddee02", "ipv4_address": "192.168.16.11"}
+            ],
+        })))
+    }
+
     async fn spawn_mock() -> (String, tokio::task::JoinHandle<()>) {
         let app = axum::Router::new()
             .route("/api/v1/system", get(mock_system))
@@ -1983,6 +2050,12 @@ mod tests {
             .route("/api/v1/devices/{id}/ports", get(mock_ports))
             .route("/api/v0/resources/links", get(mock_links))
             .route("/api/v0/resources/fdb", get(mock_fdb))
+            .route("/api/v0/resources/ip/networks/ipv4", get(mock_ip_networks))
+            .route(
+                "/api/v0/resources/ip/addresses/ipv4",
+                get(mock_ip_addresses),
+            )
+            .route("/api/v0/resources/ip/arp/all", get(mock_arp))
             .route("/api/v0/alerts", get(mock_alerts))
             .route(
                 "/api/v0/devices/{host}/ports/{*if_name}",
@@ -2675,5 +2748,127 @@ mod tests {
         )
         .await;
         assert_eq!(ops_all["down_ports"]["items"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn nms网段发现候选过滤导入与arp回填() {
+        let (base_url, mock) = spawn_mock().await;
+        let (app, directory) = test_router();
+        {
+            let db = crate::db::open(&directory.path().join("nms-api.db")).unwrap();
+            db.execute_batch(
+                "INSERT INTO ipam_networks(cidr,name,site,vlan,description,created_at)
+                 VALUES('10.100.10.0/24','办公网','','','','2026-12-25T00:00:00Z');
+                 INSERT INTO ipam_addresses(address,network_id,status,mac,probe_method,updated_at)
+                 VALUES('10.100.10.50',1,'allocated','','','2026-12-25T00:00:00Z'),
+                       ('10.100.10.51',1,'allocated','aa:aa:aa:aa:aa:aa','manual','2026-12-25T00:00:00Z');",
+            )
+            .unwrap();
+        }
+        let (status, _) = send_json(
+            &app,
+            "PUT",
+            "/api/admin/nms/settings",
+            Some(json!({"base_url": base_url, "sync_interval_sec": 300, "token": TEST_TOKEN})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, discovered) =
+            send_json(&app, "GET", "/api/admin/nms/subnets?status=all", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(discovered["summary"]["nms_total"], 6);
+        assert_eq!(discovered["summary"]["matched"], 1);
+        assert_eq!(discovered["summary"]["new"], 1);
+        assert_eq!(discovered["summary"]["filtered"], 4);
+        assert_eq!(discovered["summary"]["arp_fillable"], 1);
+        assert_eq!(discovered["summary"]["arp_mac_conflict"], 0);
+        assert_eq!(discovered["items"][0]["cidr"], "192.168.16.0/24");
+        assert_eq!(discovered["items"][0]["arp_hosts"], 2);
+
+        let (_, only_new) = send_json(&app, "GET", "/api/admin/nms/subnets?status=new", None).await;
+        assert_eq!(only_new["items"].as_array().unwrap().len(), 1);
+        let (_, only_filtered) =
+            send_json(&app, "GET", "/api/admin/nms/subnets?status=filtered", None).await;
+        assert_eq!(only_filtered["items"].as_array().unwrap().len(), 4);
+        let reasons: Vec<&str> = only_filtered["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["reason"].as_str())
+            .collect();
+        assert!(reasons.contains(&"loopback"));
+        assert!(reasons.contains(&"interconnect"));
+        assert!(reasons.contains(&"sparse_arp"));
+        assert!(reasons.contains(&"ipam_overlap"));
+
+        let (status, rejected) = send_json(
+            &app,
+            "POST",
+            "/api/admin/nms/subnets/import",
+            Some(json!({"cidrs": ["127.0.0.0/8"]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(rejected["error"].to_string().contains("RFC1918"));
+
+        let (status, imported) = send_json(
+            &app,
+            "POST",
+            "/api/admin/nms/subnets/import",
+            Some(json!({"cidrs": ["192.168.16.0/24"]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(imported["imported"].as_array().unwrap().len(), 1);
+        assert_eq!(imported["hosts_created"], 254);
+        assert_eq!(imported["backfill"]["status_allocated"], 2);
+
+        let (status, backfill) =
+            send_json(&app, "POST", "/api/admin/nms/arp/backfill", Some(json!({}))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(backfill["mac_filled"], 1);
+        assert_eq!(backfill["status_allocated"], 0);
+
+        let db = crate::db::open(&directory.path().join("nms-api.db")).unwrap();
+        let (mac, method): (String, String) = db
+            .query_row(
+                "SELECT mac, probe_method FROM ipam_addresses WHERE address='10.100.10.50'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(mac, "11:22:33:44:55:66");
+        assert_eq!(method, "nms_arp");
+        let manual_mac: String = db
+            .query_row(
+                "SELECT mac FROM ipam_addresses WHERE address='10.100.10.51'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(manual_mac, "aa:aa:aa:aa:aa:aa");
+        let (status, arp_mac): (String, String) = db
+            .query_row(
+                "SELECT status, mac FROM ipam_addresses WHERE address='192.168.16.10'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "allocated");
+        assert_eq!(arp_mac, "aa:bb:cc:dd:ee:01");
+
+        let (_, repeated) = send_json(
+            &app,
+            "POST",
+            "/api/admin/nms/subnets/import",
+            Some(json!({"cidrs": ["192.168.16.0/24"]})),
+        )
+        .await;
+        assert_eq!(repeated["imported"].as_array().unwrap().len(), 0);
+        assert_eq!(repeated["skipped_existing"].as_array().unwrap().len(), 1);
+
+        drop(db);
+        mock.abort();
     }
 }
